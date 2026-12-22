@@ -3,7 +3,6 @@ package streamdec
 import (
 	"github.com/thesyncim/gopus/internal/celt"
 	"github.com/thesyncim/gopus/internal/extsupport"
-	"github.com/thesyncim/gopus/internal/opuspacket"
 	"github.com/thesyncim/gopus/internal/rangecoding"
 	"github.com/thesyncim/gopus/internal/silk"
 )
@@ -457,53 +456,11 @@ func (d *Decoder) decodeOpusFrameIntoWithStatePolicyAndQEXT(
 					}
 				}
 
-				if transition && !redundancy && len(pcmTransition) == 0 {
-					transSize := min(F5, audiosize)
-					// Mirror the reference transition decode on the integer CELT
-					// decoder (5 ms CELT PLC, start band 0) before the main hybrid
-					// accum; the accum's OPUS_RESET_STATE then discards its
-					// decode_mem, exactly as in opus_decode_frame.
-					d.fixedDecodeTransitionPLC(transSize)
-					// The recursive float PLC decode declines the integer
-					// accumulation; preserve the main hybrid frame's integer
-					// status across it, since the integer transition crossfade
-					// recovers the frame bit-exact. Suppress the integer
-					// celt_decode_lost hook for the recursive data==nil decode:
-					// fixedDecodeTransitionPLC already advanced the integer CELT
-					// PLC state, so the recursive decode must only fill the float
-					// pcmTransition buffer.
-					n := transSize
-					usedNeuralTransition := false
-					if d.PrevMode == ModeCELT && d.complexity >= 5 && d.DREDNeuralConcealmentAvailable() {
-						d.prepareDREDHistoryForCELTTransition()
-						var transitionErr error
-						n, usedNeuralTransition, transitionErr = d.decodeCELTNeuralPLCInto(d.scratch.transition, transSize, PLCDecodeState{
-							PacketFrameSize: packetFrameSize,
-							Mode:            d.PrevMode,
-							Bandwidth:       d.LastBandwidth,
-							PacketStereo:    d.PrevPacketStereo,
-							UseDecoderState: true,
-						})
-						if transitionErr != nil {
-							return 0, transitionErr
-						}
-					}
-					if !usedNeuralTransition {
-						handled := d.fixedSnapshotHandled()
-						suppressed := d.fixedSuppressCELTPLC(true)
-						var err error
-						n, err = d.DecodeOpusFrameInto(d.scratch.transition, nil, transSize, packetFrameSize, d.PrevMode, d.LastBandwidth, d.PrevPacketStereo)
-						d.fixedSuppressCELTPLC(suppressed)
-						d.fixedRestoreHandled(handled)
-						if err != nil {
-							return 0, err
-						}
-					}
-					pcmTransition = d.scratch.transition[:n*channels]
-					// The recursive opus_decode_frame(NULL) applies decode_gain to the
-					// transition frame; the enclosing frame applies it again after the fade.
-					if !usedNeuralTransition {
-						d.applyOutputGain(pcmTransition)
+				if transition && !redundancy {
+					var err error
+					pcmTransition, err = d.decodeCELTToHybridTransition(min(F5, audiosize), packetFrameSize)
+					if err != nil {
+						return 0, err
 					}
 				}
 
@@ -699,60 +656,10 @@ func (d *Decoder) decodeOpusFrameIntoWithStatePolicyAndQEXT(
 		// redundancy post-processing rewrites its output buffer.
 		fixedSILKFrame = d.fixedCaptureSILKOutput(out[:audiosize*channels])
 
-		if transition && !redundancy && len(pcmTransition) == 0 {
-			transSize := min(F5, audiosize)
-			fixedCursor := d.fixedOutputCursor()
-			mainRng := d.MainRange
-			n := transSize
-			usedNeuralTransition := false
-			if d.PrevMode == ModeCELT && d.complexity >= 5 && d.DREDNeuralConcealmentAvailable() {
-				d.prepareDREDHistoryForCELTTransition()
-				n, usedNeuralTransition, err = d.decodeCELTNeuralPLCInto(d.scratch.transition, transSize, PLCDecodeState{
-					PacketFrameSize: packetFrameSize,
-					Mode:            d.PrevMode,
-					Bandwidth:       d.LastBandwidth,
-					PacketStereo:    d.PrevPacketStereo,
-					UseDecoderState: useDecoderPLCState,
-				})
-				if err != nil {
-					return 0, err
-				}
-			}
-			if usedNeuralTransition {
-				if extsupport.QEXT {
-					if !d.decodeFixedQEXTCELTLostFrame(transSize) {
-						d.markFixedUnhandled()
-					}
-				} else if !d.celtDecodeLostFixedAPIRate(transSize) {
-					d.markFixedUnhandled()
-				}
-			} else {
-				n, err = d.decodeOpusFrameIntoWithStatePolicy(
-					d.scratch.transition,
-					nil,
-					transSize,
-					packetFrameSize,
-					d.PrevMode,
-					d.LastBandwidth,
-					d.PrevPacketStereo,
-					useDecoderPLCState,
-				)
-				if err != nil {
-					return 0, err
-				}
-			}
-			// The recursive PLC frame has its own zero range; the enclosing
-			// packet reports the SILK range decoder's value.
-			d.MainRange = mainRng
-			if n < 0 || n*channels > len(d.scratch.transition) {
-				return 0, opuspacket.ErrInvalidPacket
-			}
-			d.fixedCaptureRecursiveTransition(fixedCursor, n*channels)
-			pcmTransition = d.scratch.transition[:n*channels]
-			// The recursive opus_decode_frame(NULL) applies decode_gain to the
-			// transition frame; the enclosing frame applies it again after the fade.
-			if !usedNeuralTransition {
-				d.applyOutputGain(pcmTransition)
+		if transition && !redundancy {
+			pcmTransition, err = d.decodeCELTTransition(min(F5, audiosize), packetFrameSize)
+			if err != nil {
+				return 0, err
 			}
 		}
 		if data != nil {
@@ -910,19 +817,7 @@ func (d *Decoder) decodeOpusFrameIntoWithStatePolicyAndQEXT(
 	}
 
 	if transition && len(pcmTransition) > 0 {
-		if fixedHybridFrame || d.fixedTransitionAvailable() {
-			d.fixedApplyTransition(frameSize, audiosize, fs)
-		} else {
-			// The transition crossfade rewrites the float out buffer after the
-			// main decode, so the integer-exact accumulation no longer matches.
-			d.markFixedUnhandled()
-		}
-		if audiosize >= F5 {
-			copy(out[:F2_5*channels], pcmTransition[:F2_5*channels])
-			SmoothFade(pcmTransition[F2_5*channels:], out[F2_5*channels:], out[F2_5*channels:], F2_5, channels, fs)
-		} else {
-			SmoothFade(pcmTransition, out, out, F2_5, channels, fs)
-		}
+		d.applyTransition(out, pcmTransition, audiosize, fixedHybridFrame)
 	}
 	if mode == ModeSILK && !fixedSILKFrame {
 		d.markFixedUnhandled()
