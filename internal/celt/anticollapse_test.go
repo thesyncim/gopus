@@ -476,3 +476,45 @@ func TestAntiCollapseAllSubBlocks(t *testing.T) {
 		}
 	}
 }
+
+// TestAntiCollapseUnderflowingGainClearsCollapsedBlocks checks a band whose
+// energy rose so far that the noise gain underflows to zero. anti_collapse()
+// (celt/bands.c) still replaces its collapsed short blocks, with zeros, and
+// renormalises what is left of the band.
+func TestAntiCollapseUnderflowingGainClearsCollapsedBlocks(t *testing.T) {
+	const (
+		lm   = 3
+		M    = 1 << lm
+		band = 5
+		mask = 0x0f // blocks 4 to 7 collapsed
+	)
+	coeffs := make([]celtNorm, 960)
+	first, last := EBands[band]<<lm, EBands[band+1]<<lm
+	for i := first; i < last; i++ {
+		coeffs[i] = 0.25
+	}
+	collapse := make([]byte, MaxBands)
+	for i := range collapse {
+		collapse[i] = 0xff
+	}
+	collapse[band] = mask
+	logE := make([]celtGLog, MaxBands)
+	prev := make([]celtGLog, 2*MaxBands)
+	for i := range prev {
+		prev[i] = -200
+	}
+
+	antiCollapseGLog(coeffs, nil, collapse, lm, 1, 0, MaxBands, logE, prev, prev, make([]int32, MaxBands), 1)
+
+	var energy float64
+	for i := first; i < last; i++ {
+		block := (i - first) % M
+		if mask&(1<<block) == 0 && coeffs[i] != 0 {
+			t.Errorf("coefficient %d of collapsed block %d = %g, want 0", i, block, coeffs[i])
+		}
+		energy += float64(coeffs[i]) * float64(coeffs[i])
+	}
+	if math.Abs(energy-1) > 1e-5 {
+		t.Errorf("band energy = %g, want 1", energy)
+	}
+}
