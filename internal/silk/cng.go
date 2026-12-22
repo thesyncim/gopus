@@ -1,6 +1,7 @@
 package silk
 
-// silkCNGReset mirrors libopus silk_CNG_Reset().
+// silkCNGReset mirrors libopus silk_CNG_Reset(), which keeps CNG_synth_state
+// and CNG_exc_buf_Q14.
 func silkCNGReset(st *decoderState) {
 	if st == nil {
 		return
@@ -14,10 +15,6 @@ func silkCNGReset(st *decoderState) {
 	for i := 0; i < order; i++ {
 		accQ15 += stepQ15
 		st.cng.smthNLSFQ15[i] = int16(accQ15)
-	}
-	for i := order; i < maxLPCOrder; i++ {
-		st.cng.smthNLSFQ15[i] = 0
-		st.cng.synthStateQ14[i] = 0
 	}
 	st.cng.smthGainQ16 = 0
 	st.cng.randSeed = 3176576
