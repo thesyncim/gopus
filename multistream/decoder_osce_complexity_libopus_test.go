@@ -291,6 +291,8 @@ func TestMultistreamOSCEExplicitLACEOverridePrecedence(t *testing.T) {
 		t.Fatal("explicit true below complexity 6 selected a method")
 	}
 	dec.Reset()
+	// The automatic setting is off at complexity 5, so only the explicit control
+	// can keep LACE on.
 	if !dec.OSCELACE() {
 		t.Fatalf("Reset changed explicit LACE precedence at complexity %d", dec.Complexity())
 	}

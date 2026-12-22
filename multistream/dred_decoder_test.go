@@ -690,85 +690,85 @@ func TestDecoderPublicSetDNNBlobDoesNotArmDREDDecoderWhenBlobContainsModel(t *te
 	}
 }
 
-func TestDecoderDecodeNilConsumesMultistreamDREDNeuralStream(t *testing.T) {
+func TestDecoderDecodeNilConcealsMultistreamDREDNeuralStream(t *testing.T) {
 	const channels = 3
 	const targetStream = 1
 	body := makeExperimentalDREDPayloadBodyForTest(t, 0, 4)
 	packet := makeCELTMultistreamPacketWithDREDForTest(t, channels, targetStream, body)
 
-	assertDecoderDecodeNilConsumesMultistreamDREDNeuralMode(t, "celt mono", packet, channels, targetStream)
+	assertDecoderDecodeNilConcealsMultistreamDREDNeuralMode(t, "celt mono", packet, channels, targetStream)
 }
 
-func TestDecoderDecodeNilConsumesMultistreamDREDNeuralHybridMonoStream(t *testing.T) {
+func TestDecoderDecodeNilConcealsMultistreamDREDNeuralHybridMonoStream(t *testing.T) {
 	const channels = 3
 	const targetStream = 1
 	body := makeExperimentalDREDPayloadBodyForTest(t, 0, 4)
 	packet := makeModeMultistreamPacketWithDREDForTest(t, channels, targetStream, internalenc.ModeHybrid, types.BandwidthFullband, 128000, body)
 
-	assertDecoderDecodeNilConsumesMultistreamDREDNeuralMode(t, "hybrid mono", packet, channels, targetStream)
+	assertDecoderDecodeNilConcealsMultistreamDREDNeuralMode(t, "hybrid mono", packet, channels, targetStream)
 }
 
-func TestDecoderDecodeNilConsumesMultistreamDREDNeuralSILKMonoStream(t *testing.T) {
+func TestDecoderDecodeNilConcealsMultistreamDREDNeuralSILKMonoStream(t *testing.T) {
 	const channels = 3
 	const targetStream = 1
 	body := makeExperimentalDREDPayloadBodyForTest(t, 0, 4)
 	packet := makeModeMultistreamPacketWithDREDForTest(t, channels, targetStream, internalenc.ModeSILK, types.BandwidthWideband, 96000, body)
 
-	assertDecoderDecodeNilConsumesMultistreamDREDNeuralMode(t, "silk mono", packet, channels, targetStream)
+	assertDecoderDecodeNilConcealsMultistreamDREDNeuralMode(t, "silk mono", packet, channels, targetStream)
 }
 
-func TestDecoderDecodeNilConsumesMultistreamDREDNeuralCELTNonFinalMonoStream(t *testing.T) {
+func TestDecoderDecodeNilConcealsMultistreamDREDNeuralCELTNonFinalMonoStream(t *testing.T) {
 	const channels = 6
 	const targetStream = 2
 	body := makeExperimentalDREDPayloadBodyForTest(t, 0, 4)
 	packet := makeCELTMultistreamPacketWithDREDForTest(t, channels, targetStream, body)
 
-	assertDecoderDecodeNilConsumesMultistreamDREDNeuralMode(t, "celt non-final mono", packet, channels, targetStream)
+	assertDecoderDecodeNilConcealsMultistreamDREDNeuralMode(t, "celt non-final mono", packet, channels, targetStream)
 }
 
-func TestDecoderDecodeNilConsumesMultistreamDREDNeuralCELTFinalSecondMonoStream(t *testing.T) {
+func TestDecoderDecodeNilConcealsMultistreamDREDNeuralCELTFinalSecondMonoStream(t *testing.T) {
 	const channels = 6
 	const targetStream = 3
 	body := makeExperimentalDREDPayloadBodyForTest(t, 0, 4)
 	packet := makeCELTMultistreamPacketWithDREDForTest(t, channels, targetStream, body)
 
-	assertDecoderDecodeNilConsumesMultistreamDREDNeuralMode(t, "celt final second mono", packet, channels, targetStream)
+	assertDecoderDecodeNilConcealsMultistreamDREDNeuralMode(t, "celt final second mono", packet, channels, targetStream)
 }
 
-func TestDecoderDecodeNilConsumesMultistreamDREDNeuralHybridNonFinalMonoStream(t *testing.T) {
+func TestDecoderDecodeNilConcealsMultistreamDREDNeuralHybridNonFinalMonoStream(t *testing.T) {
 	const channels = 6
 	const targetStream = 2
 	body := makeExperimentalDREDPayloadBodyForTest(t, 0, 4)
 	packet := makeModeMultistreamPacketWithDREDForTest(t, channels, targetStream, internalenc.ModeHybrid, types.BandwidthFullband, 128000, body)
 
-	assertDecoderDecodeNilConsumesMultistreamDREDNeuralMode(t, "hybrid non-final mono", packet, channels, targetStream)
+	assertDecoderDecodeNilConcealsMultistreamDREDNeuralMode(t, "hybrid non-final mono", packet, channels, targetStream)
 }
 
-func TestDecoderDecodeNilConsumesMultistreamDREDNeuralHybridFinalSecondMonoStream(t *testing.T) {
+func TestDecoderDecodeNilConcealsMultistreamDREDNeuralHybridFinalSecondMonoStream(t *testing.T) {
 	const channels = 6
 	const targetStream = 3
 	body := makeExperimentalDREDPayloadBodyForTest(t, 0, 4)
 	packet := makeModeMultistreamPacketWithDREDForTest(t, channels, targetStream, internalenc.ModeHybrid, types.BandwidthFullband, 128000, body)
 
-	assertDecoderDecodeNilConsumesMultistreamDREDNeuralMode(t, "hybrid final second mono", packet, channels, targetStream)
+	assertDecoderDecodeNilConcealsMultistreamDREDNeuralMode(t, "hybrid final second mono", packet, channels, targetStream)
 }
 
-func TestDecoderDecodeNilConsumesMultistreamDREDNeuralSILKNonFinalMonoStream(t *testing.T) {
+func TestDecoderDecodeNilConcealsMultistreamDREDNeuralSILKNonFinalMonoStream(t *testing.T) {
 	const channels = 6
 	const targetStream = 2
 	body := makeExperimentalDREDPayloadBodyForTest(t, 0, 4)
 	packet := makeModeMultistreamPacketWithDREDForTest(t, channels, targetStream, internalenc.ModeSILK, types.BandwidthWideband, 96000, body)
 
-	assertDecoderDecodeNilConsumesMultistreamDREDNeuralMode(t, "silk non-final mono", packet, channels, targetStream)
+	assertDecoderDecodeNilConcealsMultistreamDREDNeuralMode(t, "silk non-final mono", packet, channels, targetStream)
 }
 
-func TestDecoderDecodeNilConsumesMultistreamDREDNeuralSILKFinalSecondMonoStream(t *testing.T) {
+func TestDecoderDecodeNilConcealsMultistreamDREDNeuralSILKFinalSecondMonoStream(t *testing.T) {
 	const channels = 6
 	const targetStream = 3
 	body := makeExperimentalDREDPayloadBodyForTest(t, 0, 4)
 	packet := makeModeMultistreamPacketWithDREDForTest(t, channels, targetStream, internalenc.ModeSILK, types.BandwidthWideband, 96000, body)
 
-	assertDecoderDecodeNilConsumesMultistreamDREDNeuralMode(t, "silk final second mono", packet, channels, targetStream)
+	assertDecoderDecodeNilConcealsMultistreamDREDNeuralMode(t, "silk final second mono", packet, channels, targetStream)
 }
 
 func extractMappedStreamSamplesForTest(t *testing.T, samples []float32, frameSize, outputChannels int, mapping []byte, coupledStreams, targetStream int) []float32 {
@@ -833,12 +833,12 @@ func assertFloat32ExactForTest(t *testing.T, got, want []float32, label string) 
 	}
 }
 
-func assertDecoderDecodeNilConsumesMultistreamDREDNeuralMode(t *testing.T, label string, packet []byte, channels, targetStream int) {
+func assertDecoderDecodeNilConcealsMultistreamDREDNeuralMode(t *testing.T, label string, packet []byte, channels, targetStream int) {
 	t.Helper()
-	assertDecoderDecodeNilConsumesMultistreamDREDNeuralModeAtRate(t, label, packet, channels, targetStream, 48000)
+	assertDecoderDecodeNilConcealsMultistreamDREDNeuralModeAtRate(t, label, packet, channels, targetStream, 48000)
 }
 
-func assertDecoderDecodeNilConsumesMultistreamDREDNeuralModeAtRate(t *testing.T, label string, packet []byte, channels, targetStream, sampleRate int) {
+func assertDecoderDecodeNilConcealsMultistreamDREDNeuralModeAtRate(t *testing.T, label string, packet []byte, channels, targetStream, sampleRate int) {
 	t.Helper()
 
 	streams, coupledStreams, mapping, err := DefaultMapping(channels)
@@ -922,43 +922,43 @@ func assertDecoderDecodeNilConsumesMultistreamDREDNeuralModeAtRate(t *testing.T,
 	}
 }
 
-func TestDecoderDecodeNilConsumesMultistreamDREDNeuralCELTStereoStream(t *testing.T) {
+func TestDecoderDecodeNilConcealsMultistreamDREDNeuralCELTStereoStream(t *testing.T) {
 	const channels = 3
 	const targetStream = 0
 	body := makeExperimentalDREDPayloadBodyForTest(t, 0, 4)
 	packet := makeCELTMultistreamPacketWithDREDForTest(t, channels, targetStream, body)
 
-	assertDecoderDecodeNilConsumesMultistreamDREDNeuralMode(t, "celt stereo", packet, channels, targetStream)
+	assertDecoderDecodeNilConcealsMultistreamDREDNeuralMode(t, "celt stereo", packet, channels, targetStream)
 }
 
-func TestDecoderDecodeNilConsumesMultistreamDREDNeuralCELTFinalStereoStream(t *testing.T) {
+func TestDecoderDecodeNilConcealsMultistreamDREDNeuralCELTFinalStereoStream(t *testing.T) {
 	const channels = 2
 	const targetStream = 0
 	body := makeExperimentalDREDPayloadBodyForTest(t, 0, 4)
 	packet := makeCELTMultistreamPacketWithDREDForTest(t, channels, targetStream, body)
 
-	assertDecoderDecodeNilConsumesMultistreamDREDNeuralMode(t, "celt final stereo", packet, channels, targetStream)
+	assertDecoderDecodeNilConcealsMultistreamDREDNeuralMode(t, "celt final stereo", packet, channels, targetStream)
 }
 
-func TestDecoderDecodeNilConsumesMultistreamDREDNeuralCELTSecondCoupledStream(t *testing.T) {
+func TestDecoderDecodeNilConcealsMultistreamDREDNeuralCELTSecondCoupledStream(t *testing.T) {
 	const channels = 5
 	const targetStream = 1
 	body := makeExperimentalDREDPayloadBodyForTest(t, 0, 4)
 	packet := makeCELTMultistreamPacketWithDREDForTest(t, channels, targetStream, body)
 
-	assertDecoderDecodeNilConsumesMultistreamDREDNeuralMode(t, "celt second coupled", packet, channels, targetStream)
+	assertDecoderDecodeNilConcealsMultistreamDREDNeuralMode(t, "celt second coupled", packet, channels, targetStream)
 }
 
-func TestDecoderDecodeNilConsumesMultistreamDREDNeuralCELTFinalSecondCoupledStream(t *testing.T) {
+func TestDecoderDecodeNilConcealsMultistreamDREDNeuralCELTFinalSecondCoupledStream(t *testing.T) {
 	const channels = 4
 	const targetStream = 1
 	body := makeExperimentalDREDPayloadBodyForTest(t, 0, 4)
 	packet := makeCELTMultistreamPacketWithDREDForTest(t, channels, targetStream, body)
 
-	assertDecoderDecodeNilConsumesMultistreamDREDNeuralMode(t, "celt final second coupled", packet, channels, targetStream)
+	assertDecoderDecodeNilConcealsMultistreamDREDNeuralMode(t, "celt final second coupled", packet, channels, targetStream)
 }
 
-func TestDecoderDecodeNilConsumesMultistreamDREDNeuralCELTAPIRateStream(t *testing.T) {
+func TestDecoderDecodeNilConcealsMultistreamDREDNeuralCELTAPIRateStream(t *testing.T) {
 	const channels = 3
 	const targetStream = 0
 	body := makeExperimentalDREDPayloadBodyForTest(t, 0, 4)
@@ -966,84 +966,84 @@ func TestDecoderDecodeNilConsumesMultistreamDREDNeuralCELTAPIRateStream(t *testi
 
 	for _, sampleRate := range []int{8000, 12000, 16000, 24000, 48000} {
 		t.Run(fmt.Sprintf("fs_%d", sampleRate), func(t *testing.T) {
-			assertDecoderDecodeNilConsumesMultistreamDREDNeuralModeAtRate(t, "celt api-rate", packet, channels, targetStream, sampleRate)
+			assertDecoderDecodeNilConcealsMultistreamDREDNeuralModeAtRate(t, "celt api-rate", packet, channels, targetStream, sampleRate)
 		})
 	}
 }
 
-func TestDecoderDecodeNilConsumesMultistreamDREDNeuralHybridStereoStream(t *testing.T) {
+func TestDecoderDecodeNilConcealsMultistreamDREDNeuralHybridStereoStream(t *testing.T) {
 	const channels = 3
 	const targetStream = 0
 	body := makeExperimentalDREDPayloadBodyForTest(t, 0, 4)
 	packet := makeModeMultistreamPacketWithDREDForTest(t, channels, targetStream, internalenc.ModeHybrid, types.BandwidthFullband, 128000, body)
 
-	assertDecoderDecodeNilConsumesMultistreamDREDNeuralMode(t, "hybrid stereo", packet, channels, targetStream)
+	assertDecoderDecodeNilConcealsMultistreamDREDNeuralMode(t, "hybrid stereo", packet, channels, targetStream)
 }
 
-func TestDecoderDecodeNilConsumesMultistreamDREDNeuralHybridFinalStereoStream(t *testing.T) {
+func TestDecoderDecodeNilConcealsMultistreamDREDNeuralHybridFinalStereoStream(t *testing.T) {
 	const channels = 2
 	const targetStream = 0
 	body := makeExperimentalDREDPayloadBodyForTest(t, 0, 4)
 	packet := makeModeMultistreamPacketWithDREDForTest(t, channels, targetStream, internalenc.ModeHybrid, types.BandwidthFullband, 128000, body)
 
-	assertDecoderDecodeNilConsumesMultistreamDREDNeuralMode(t, "hybrid final stereo", packet, channels, targetStream)
+	assertDecoderDecodeNilConcealsMultistreamDREDNeuralMode(t, "hybrid final stereo", packet, channels, targetStream)
 }
 
-func TestDecoderDecodeNilConsumesMultistreamDREDNeuralHybridSecondCoupledStream(t *testing.T) {
+func TestDecoderDecodeNilConcealsMultistreamDREDNeuralHybridSecondCoupledStream(t *testing.T) {
 	const channels = 5
 	const targetStream = 1
 	body := makeExperimentalDREDPayloadBodyForTest(t, 0, 4)
 	packet := makeModeMultistreamPacketWithDREDForTest(t, channels, targetStream, internalenc.ModeHybrid, types.BandwidthFullband, 128000, body)
 
-	assertDecoderDecodeNilConsumesMultistreamDREDNeuralMode(t, "hybrid second coupled", packet, channels, targetStream)
+	assertDecoderDecodeNilConcealsMultistreamDREDNeuralMode(t, "hybrid second coupled", packet, channels, targetStream)
 }
 
-func TestDecoderDecodeNilConsumesMultistreamDREDNeuralHybridFinalSecondCoupledStream(t *testing.T) {
+func TestDecoderDecodeNilConcealsMultistreamDREDNeuralHybridFinalSecondCoupledStream(t *testing.T) {
 	const channels = 4
 	const targetStream = 1
 	body := makeExperimentalDREDPayloadBodyForTest(t, 0, 4)
 	packet := makeModeMultistreamPacketWithDREDForTest(t, channels, targetStream, internalenc.ModeHybrid, types.BandwidthFullband, 128000, body)
 
-	assertDecoderDecodeNilConsumesMultistreamDREDNeuralMode(t, "hybrid final second coupled", packet, channels, targetStream)
+	assertDecoderDecodeNilConcealsMultistreamDREDNeuralMode(t, "hybrid final second coupled", packet, channels, targetStream)
 }
 
-func TestDecoderDecodeNilConsumesMultistreamDREDNeuralSILKStereoStream(t *testing.T) {
+func TestDecoderDecodeNilConcealsMultistreamDREDNeuralSILKStereoStream(t *testing.T) {
 	const channels = 3
 	const targetStream = 0
 	body := makeExperimentalDREDPayloadBodyForTest(t, 0, 4)
 	packet := makeModeMultistreamPacketWithDREDForTest(t, channels, targetStream, internalenc.ModeSILK, types.BandwidthWideband, 96000, body)
 
-	assertDecoderDecodeNilConsumesMultistreamDREDNeuralMode(t, "silk stereo", packet, channels, targetStream)
+	assertDecoderDecodeNilConcealsMultistreamDREDNeuralMode(t, "silk stereo", packet, channels, targetStream)
 }
 
-func TestDecoderDecodeNilConsumesMultistreamDREDNeuralSILKFinalStereoStream(t *testing.T) {
+func TestDecoderDecodeNilConcealsMultistreamDREDNeuralSILKFinalStereoStream(t *testing.T) {
 	const channels = 2
 	const targetStream = 0
 	body := makeExperimentalDREDPayloadBodyForTest(t, 0, 4)
 	packet := makeModeMultistreamPacketWithDREDForTest(t, channels, targetStream, internalenc.ModeSILK, types.BandwidthWideband, 96000, body)
 
-	assertDecoderDecodeNilConsumesMultistreamDREDNeuralMode(t, "silk final stereo", packet, channels, targetStream)
+	assertDecoderDecodeNilConcealsMultistreamDREDNeuralMode(t, "silk final stereo", packet, channels, targetStream)
 }
 
-func TestDecoderDecodeNilConsumesMultistreamDREDNeuralSILKSecondCoupledStream(t *testing.T) {
+func TestDecoderDecodeNilConcealsMultistreamDREDNeuralSILKSecondCoupledStream(t *testing.T) {
 	const channels = 5
 	const targetStream = 1
 	body := makeExperimentalDREDPayloadBodyForTest(t, 0, 4)
 	packet := makeModeMultistreamPacketWithDREDForTest(t, channels, targetStream, internalenc.ModeSILK, types.BandwidthWideband, 96000, body)
 
-	assertDecoderDecodeNilConsumesMultistreamDREDNeuralMode(t, "silk second coupled", packet, channels, targetStream)
+	assertDecoderDecodeNilConcealsMultistreamDREDNeuralMode(t, "silk second coupled", packet, channels, targetStream)
 }
 
-func TestDecoderDecodeNilConsumesMultistreamDREDNeuralSILKFinalSecondCoupledStream(t *testing.T) {
+func TestDecoderDecodeNilConcealsMultistreamDREDNeuralSILKFinalSecondCoupledStream(t *testing.T) {
 	const channels = 4
 	const targetStream = 1
 	body := makeExperimentalDREDPayloadBodyForTest(t, 0, 4)
 	packet := makeModeMultistreamPacketWithDREDForTest(t, channels, targetStream, internalenc.ModeSILK, types.BandwidthWideband, 96000, body)
 
-	assertDecoderDecodeNilConsumesMultistreamDREDNeuralMode(t, "silk final second coupled", packet, channels, targetStream)
+	assertDecoderDecodeNilConcealsMultistreamDREDNeuralMode(t, "silk final second coupled", packet, channels, targetStream)
 }
 
-func TestDecoderDecodeNilConsumesMultistreamDREDNeuralSILKAPIRateStream(t *testing.T) {
+func TestDecoderDecodeNilConcealsMultistreamDREDNeuralSILKAPIRateStream(t *testing.T) {
 	const channels = 3
 	const targetStream = 0
 	body := makeExperimentalDREDPayloadBodyForTest(t, 0, 4)
@@ -1051,7 +1051,7 @@ func TestDecoderDecodeNilConsumesMultistreamDREDNeuralSILKAPIRateStream(t *testi
 
 	for _, sampleRate := range []int{8000, 12000, 16000, 24000, 48000} {
 		t.Run(fmt.Sprintf("fs_%d", sampleRate), func(t *testing.T) {
-			assertDecoderDecodeNilConsumesMultistreamDREDNeuralModeAtRate(t, "silk api-rate", packet, channels, targetStream, sampleRate)
+			assertDecoderDecodeNilConcealsMultistreamDREDNeuralModeAtRate(t, "silk api-rate", packet, channels, targetStream, sampleRate)
 		})
 	}
 }

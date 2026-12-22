@@ -376,7 +376,7 @@ func itoa(n int) string {
 	return itoa(n/10) + itoa(n%10)
 }
 
-func TestMSPerStreamDREDQueueOnlyTargetStreamAdvances(t *testing.T) {
+func TestMSPerStreamDREDQueueKeptAcrossLoss(t *testing.T) {
 	const (
 		channels     = 3
 		targetStream = 1 // mono stream
@@ -496,9 +496,9 @@ func TestMSPerStreamDREDQueueTwoStreamsIndependent(t *testing.T) {
 	}
 }
 
-// TestMSPerStreamDREDQueueCursorAdvancesPerLoss verifies that consecutive
+// TestMSPerStreamDREDQueueCursorStaysAtZero verifies that consecutive
 // losses leave every recovery cursor at zero while the payload stays cached.
-func TestMSPerStreamDREDQueueCursorAdvancesPerLoss(t *testing.T) {
+func TestMSPerStreamDREDQueueCursorStaysAtZero(t *testing.T) {
 	const (
 		channels     = 3
 		targetStream = 1

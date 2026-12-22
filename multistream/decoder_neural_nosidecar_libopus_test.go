@@ -16,6 +16,7 @@ import (
 	"github.com/thesyncim/gopus/internal/dnnblob"
 	"github.com/thesyncim/gopus/internal/extsupport"
 	"github.com/thesyncim/gopus/internal/libopustest"
+	"github.com/thesyncim/gopus/internal/lpcnetplc"
 )
 
 const msNeuralNoSidecarFrameSize = 320
@@ -243,16 +244,21 @@ func TestMultistreamMainModelNeuralPLCWithoutDREDMatchesLibopus(t *testing.T) {
 					}
 				}
 				if stepIdx >= 1 {
-					// The PLC runtime is created by the first neural concealment, which
-					// needs complexity 5.
-					r := dec.decoders[0].DREDRecoveryState()
-					if r == nil {
-						if complexity == 0 && stepIdx == 1 {
-							continue
-						}
+					var state lpcnetplc.StateSnapshot
+					if r := dec.decoders[0].DREDRecoveryState(); r != nil {
+						state = r.PLC.Snapshot()
+					} else if complexity == 5 {
 						t.Fatalf("step %d missing main-model PLC runtime", stepIdx)
+					} else {
+						// Below complexity 5 the stream keeps the updated SILK frames and
+						// replays them when neural concealment first runs.
+						var replayed lpcnetplc.State
+						var frame [lpcnetplc.FrameSize]int16
+						for range dec.decoders[0].RawSILKHistoryFill / lpcnetplc.FrameSize {
+							replayed.MarkUpdatedFrameInt16(frame[:])
+						}
+						state = replayed.Snapshot()
 					}
-					state := r.PLC.Snapshot()
 					if state.Blend != ref.blend || state.AnalysisPos != ref.analysisPos || state.PredictPos != ref.predictPos {
 						t.Fatalf("step %d PLC blend/analysis/predict=%d/%d/%d C=%d/%d/%d", stepIdx, state.Blend, state.AnalysisPos, state.PredictPos, ref.blend, ref.analysisPos, ref.predictPos)
 					}
