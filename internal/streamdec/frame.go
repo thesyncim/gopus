@@ -238,6 +238,7 @@ func (d *Decoder) decodeOpusFrameIntoWithStatePolicyAndQEXT(
 				return 0, ErrBufferTooSmall
 			}
 			clear(out[:needed])
+			d.fixedAppendSilence(needed)
 			return audiosize, nil
 		}
 
