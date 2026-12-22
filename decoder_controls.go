@@ -118,8 +118,11 @@ func (d *Decoder) IgnoreExtensions() bool {
 // Pitch returns the decoded pitch period in 48 kHz-equivalent samples, matching
 // libopus OPUS_GET_PITCH. CELT reports its postfilter period; SILK reports a lag
 // only for voiced audio. It returns zero when neither decoder has a usable pitch.
+//
+// The mode is that of the last decoded or concealed frame (st->prev_mode), which
+// a DTX packet's TOC does not change.
 func (d *Decoder) Pitch() int {
-	if d.lastPacketMode == ModeCELT {
+	if d.prevMode == ModeCELT {
 		if d.celtDecoder == nil {
 			return 0
 		}
@@ -128,14 +131,16 @@ func (d *Decoder) Pitch() int {
 	if d.silkDecoder == nil || d.silkDecoder.GetLastSignalType() != 2 {
 		return 0
 	}
-	return d.silkDecoder.GetLagPrev() * silkPitchScale(d.lastBandwidth)
+	return d.silkDecoder.GetLagPrev() * silkPitchScale(d.silkDecoder.GetSampleRateKHz())
 }
 
-func silkPitchScale(bandwidth Bandwidth) int {
-	switch bandwidth {
-	case BandwidthNarrowband:
+// silkPitchScale converts a lag at the SILK internal rate to 48 kHz samples
+// (silk/dec_API.c: silk_Decode, mult_tab).
+func silkPitchScale(rateKHz int) int {
+	switch rateKHz {
+	case 8:
 		return 6
-	case BandwidthMediumband:
+	case 12:
 		return 4
 	default:
 		return 3
