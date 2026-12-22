@@ -41,14 +41,8 @@ func (d *Decoder) SnapshotDecoderState(bandwidth Bandwidth, channel int) Decoder
 	}
 	snap.SLPCQ14 = st.sLPCQ14Buf
 	snap.ExcQ14 = st.excQ14
-	var resampler *LibopusResampler
-	pair := &d.resamplers[resamplerIndex(bandwidth)]
-	if channel == 1 {
-		resampler = pair.right
-	} else {
-		resampler = pair.left
-	}
-	if resampler == nil {
+	resampler := &d.resamplers[channel]
+	if int(resampler.fsInKHz) != GetBandwidthConfig(bandwidth).SampleRate/1000 {
 		return snap
 	}
 	if resampler.down != nil {

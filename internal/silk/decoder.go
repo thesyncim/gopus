@@ -26,9 +26,9 @@ type Decoder struct {
 	rangeDecoder    *rangecoding.Decoder
 	fecRangeDecoder rangecoding.Decoder
 
-	// Resamplers for each bandwidth (NB=0, MB=1, WB=2), created on demand.
-	// Separate resampler state per channel to match libopus.
-	resamplers [3]resamplerPair
+	// One resampler per channel, as channel_state[n].resampler_state in
+	// silk/structs.h. A change of internal rate re-initializes both.
+	resamplers [2]LibopusResampler
 
 	// Per-decoder PLC state (do not share across decoder instances).
 	plcState *plc.State
@@ -195,7 +195,7 @@ func (d *Decoder) SetAPISampleRate(sampleRate int) {
 	default:
 		d.apiSampleRate = 48000
 	}
-	d.resamplers = [3]resamplerPair{}
+	d.initResamplers(BandwidthWideband)
 }
 
 func (d *Decoder) outputSampleRate() int {
@@ -250,13 +250,8 @@ func (d *Decoder) Reset() {
 	d.plcLowbandCaptureArm = false
 
 	// Reset resampler state for a clean stream start
-	for i := range d.resamplers {
-		if d.resamplers[i].left != nil {
-			d.resamplers[i].left.Reset()
-		}
-		if d.resamplers[i].right != nil {
-			d.resamplers[i].right.Reset()
-		}
+	for ch := range d.resamplers {
+		d.resamplers[ch].Reset()
 	}
 
 	// Reset mono delay buffer state
@@ -665,11 +660,6 @@ type RawMonoFrameHook func(samples []int16)
 // to retain for the next good packet.
 type DeepPLCLossMonoHook func(concealed []float32) (ok bool, lagPrev int)
 
-type resamplerPair struct {
-	left  *LibopusResampler
-	right *LibopusResampler
-}
-
 // DeepPLCLowbandSnapshot is an opaque capture of the mono low-band decoder
 // state (channel 0, including the wideband resampler and SILK PLC state) taken
 // before deep-PLC concealment so the decoder can be rolled back and advanced
@@ -696,33 +686,27 @@ func (d *Decoder) GetResamplerRightChannel(bandwidth Bandwidth) *LibopusResample
 	return d.GetResamplerForChannel(bandwidth, 1)
 }
 
-func resamplerIndex(bandwidth Bandwidth) int {
-	switch bandwidth {
-	case BandwidthNarrowband:
-		return 0
-	case BandwidthMediumband:
-		return 1
-	default:
-		return 2
+// GetResamplerForChannel returns the channel's resampler, configured for the
+// internal rate of bandwidth. silk_decoder_set_fs re-initializes it when that
+// rate changes.
+func (d *Decoder) GetResamplerForChannel(bandwidth Bandwidth, channel int) *LibopusResampler {
+	r := &d.resamplers[0]
+	if channel == 1 {
+		r = &d.resamplers[1]
 	}
+	if fsIn := GetBandwidthConfig(bandwidth).SampleRate; int(r.fsInKHz) != fsIn/1000 {
+		r.init(fsIn, d.outputSampleRate(), false)
+	}
+	return r
 }
 
-// GetResamplerForChannel returns the resampler for the specified channel and bandwidth.
-func (d *Decoder) GetResamplerForChannel(bandwidth Bandwidth, channel int) *LibopusResampler {
-	pair := &d.resamplers[resamplerIndex(bandwidth)]
-
-	config := GetBandwidthConfig(bandwidth)
-	if channel == 1 {
-		if pair.right == nil {
-			pair.right = NewLibopusResampler(config.SampleRate, d.outputSampleRate())
-		}
-		return pair.right
+// initResamplers clears both resamplers and configures them for the internal
+// rate of bandwidth.
+func (d *Decoder) initResamplers(bandwidth Bandwidth) {
+	fsIn := GetBandwidthConfig(bandwidth).SampleRate
+	for ch := range d.resamplers {
+		d.resamplers[ch].init(fsIn, d.outputSampleRate(), false)
 	}
-
-	if pair.left == nil {
-		pair.left = NewLibopusResampler(config.SampleRate, d.outputSampleRate())
-	}
-	return pair.left
 }
 
 // HandleBandwidthChange checks if bandwidth has changed.
@@ -909,11 +893,7 @@ func (d *Decoder) ResetSideChannel() {
 	}
 	d.stereo.predPrevQ13 = [2]int16{}
 	d.stereo.sSide = [2]int16{}
-	for i := range d.resamplers {
-		if d.resamplers[i].right != nil {
-			d.resamplers[i].right.Reset()
-		}
-	}
+	d.resamplers[1].Reset()
 }
 
 // InternalStereo reports SILK's active coded channel layout. It is independent
@@ -942,9 +922,9 @@ func (d *Decoder) ShouldUseStereoToMonoHistory(bandwidth Bandwidth, prevPacketSt
 	return d.state[0].fsKHz != 0 && config.SampleRate == int(d.state[0].fsKHz)*1000
 }
 
-// handleBandwidthChange detects sample rate changes and resets the appropriate resampler.
-// In libopus, when the internal sample rate changes (NB 8kHz <-> MB 12kHz <-> WB 16kHz),
-// the resampler for the NEW bandwidth needs to be reset to avoid using stale state.
+// handleBandwidthChange detects sample rate changes and re-initializes the resamplers.
+// libopus does so in silk_decoder_set_fs when the internal sample rate changes
+// (NB 8kHz <-> MB 12kHz <-> WB 16kHz).
 //
 // IMPORTANT: libopus does NOT reset sMid on bandwidth change - it keeps the previous
 // sample values. Only the resampler internal state (sIIR, sFIR, delayBuf) is zeroed via
@@ -956,15 +936,9 @@ func (d *Decoder) ShouldUseStereoToMonoHistory(bandwidth Bandwidth, prevPacketSt
 // proper resampler state management when mixing SILK-only and Hybrid packets.
 func (d *Decoder) handleBandwidthChange(bandwidth Bandwidth) {
 	if d.hasPrevBandwidth && d.prevBandwidth != bandwidth {
-		// Sample rate changed - reset the resampler for the NEW bandwidth
-		// but keep sMid values to match libopus behavior.
-		pair := &d.resamplers[resamplerIndex(bandwidth)]
-		if pair.left != nil {
-			pair.left.Reset()
-		}
-		if pair.right != nil {
-			pair.right.Reset()
-		}
+		// Sample rate changed - re-initialize the resamplers but keep sMid
+		// values to match libopus behavior.
+		d.initResamplers(bandwidth)
 	}
 	d.prevBandwidth = bandwidth
 	d.hasPrevBandwidth = true
@@ -976,8 +950,8 @@ func (d *Decoder) handleBandwidthChange(bandwidth Bandwidth) {
 //
 // When Hybrid mode uses SILK at BandwidthWideband, calling this method ensures that:
 // 1. The prevBandwidth is updated to WB
-// 2. If transitioning TO WB, the WB resampler is reset
-// 3. When later transitioning back to SILK NB/MB, the correct resampler will be reset
+// 2. If transitioning TO WB, the resamplers are re-initialized for WB
+// 3. When later transitioning back to SILK NB/MB, they are re-initialized again
 func (d *Decoder) NotifyBandwidthChange(bandwidth Bandwidth) {
 	d.handleBandwidthChange(bandwidth)
 }
