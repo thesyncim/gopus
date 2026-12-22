@@ -247,63 +247,23 @@ type SILKPLCScratch struct {
 	lpcQ12  [maxLPCOrder]int16
 }
 
-// NewSILKPLCState returns a SILKPLCState set up by Init.
+// NewSILKPLCState returns a SILKPLCState set up by Reset.
 func NewSILKPLCState() *SILKPLCState {
 	s := &SILKPLCState{}
-	s.Init()
+	s.Reset()
 	return s
 }
 
-// Init sets s to the zero-initialized decoder state followed by libopus
-// silk_PLC_Reset (unit gains, 16 kHz WB geometry, zero random scale and seed),
-// with the pitch lag pre-seeded to half a 16 kHz 20 ms frame.
-func (s *SILKPLCState) Init() {
+// Reset sets s to the state silk_reset_decoder (silk/init_decoder.c) leaves in
+// sPLC: zero, then silk_PLC_Reset with a zero frame_length. fs_kHz is zero, so
+// the first update or concealment runs silk_PLC_Reset again for the channel's
+// own rate and frame length.
+func (s *SILKPLCState) Reset() {
 	*s = SILKPLCState{
-		// Default pitch lag: half frame length in Q8
-		// 160 samples * 256 / 2 = 20480 (10ms at 16kHz)
-		PitchLQ8: 160 << 7, // 160 samples = 10ms at 16kHz
-
-		// Initialize gains to 1.0 (Q16)
 		PrevGainQ16: [2]int32{1 << 16, 1 << 16},
-
-		// Match libopus silk_PLC_Reset defaults.
 		SubfrLength: 20,
 		NbSubfr:     2,
-		FsKHz:       16,
-		LPCOrder:    16,
-
-		// silk_PLC_Reset leaves randScale_Q14 at the zero-initialized decoder value.
-		RandScaleQ14: 0,
-
-		// Match libopus zero-initialized PLC rand_seed cadence.
-		RandSeed: 0,
 	}
-}
-
-// Reset clears the PLC state for a new stream, matching the zero-initialized
-// decoder state followed by libopus silk_PLC_Reset. That C reset sets pitch,
-// gains, and geometry; randScale_Q14 remains zero until concealment updates it.
-func (s *SILKPLCState) Reset(frameLength int) {
-	s.PitchLQ8 = int32(frameLength) << 7 // Half frame length in Q8
-
-	s.PrevGainQ16[0] = 1 << 16
-	s.PrevGainQ16[1] = 1 << 16
-
-	s.SubfrLength = 20
-	s.NbSubfr = 2
-
-	for i := range s.LTPCoefQ14 {
-		s.LTPCoefQ14[i] = 0
-	}
-
-	for i := range s.PrevLPCQ12 {
-		s.PrevLPCQ12[i] = 0
-	}
-
-	s.PrevLTPScaleQ14 = 0
-	s.RandScaleQ14 = 0
-	s.RandSeed = 0
-	s.LastFrameLost = false
 }
 
 // UpdateFromGoodFrame refreshes the concealment state from a successfully

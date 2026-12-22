@@ -18,7 +18,7 @@ func (d *Decoder) ensureSILKPLCState(channel int) *plc.SILKPLCState {
 	}
 	if d.silkPLCState[channel] == nil {
 		d.silkPLCState[channel] = &d.silkPLCStateVal[channel]
-		d.silkPLCState[channel].Init()
+		d.silkPLCState[channel].Reset()
 	}
 	return d.silkPLCState[channel]
 }
