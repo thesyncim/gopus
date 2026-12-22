@@ -204,6 +204,7 @@ func (e *Encoder) SetFrameSize(samples int) error {
 		coreFrameSize = samples
 	}
 	e.enc.SetFrameSize(coreFrameSize)
+	e.reserve()
 	return nil
 }
 

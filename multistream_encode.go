@@ -105,6 +105,7 @@ func (e *MultistreamEncoder) SetFrameSize(samples int) error {
 		return err
 	}
 	e.frameSize = int32(samples)
+	e.reserve()
 	return nil
 }
 

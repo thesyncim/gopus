@@ -63,6 +63,7 @@ type Encoder struct {
 	projectionCols         int
 	projectionRows         int
 	projectionDemixingGain int
+	reservedFrameSize      int32 // largest frame size Reserve has sized the buffers for
 }
 
 const surroundBands = 21
@@ -902,10 +903,8 @@ func (e *Encoder) encodeNative(in encodeInput, frameSize int, analysisPCM []floa
 	if maxDataBytes < smallestPacket {
 		return 0, ErrBufferTooSmall
 	}
-	if in.i16 != nil {
-		for _, enc := range e.encoders {
-			enc.ReserveShortEncodeScratch(frameSize, maxDataBytes)
-		}
+	if frameSize > int(e.reservedFrameSize) {
+		e.Reserve(frameSize)
 	}
 
 	// Surround analysis and the per-stream OPUS_SET_* controls

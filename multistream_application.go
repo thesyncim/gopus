@@ -22,6 +22,7 @@ func (e *MultistreamEncoder) SetApplication(application Application) error {
 	e.enc.SetLowDelay(settings.lowDelay)
 	e.enc.SetVoIPApplication(settings.voip)
 	e.enc.SetRestrictedSilkApplication(false)
+	e.reserve()
 	return nil
 }
 

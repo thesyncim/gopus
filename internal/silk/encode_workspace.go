@@ -181,35 +181,75 @@ func NewEncodeWorkspace() *EncodeWorkspace {
 	ws.scratchLpcResidual = ws.encScratchF32.AllocN(maxLtpResLen)
 	ws.frameF32 = ws.encScratchF32.AllocN(maxFrameLength)
 
+	// detectPitch reads the LTP memory and the frame, 40 ms at 16 kHz.
+	const maxPitchFrameLen = (peLTPMemLengthMS + maxNbSubfr*peSubfrLengthMS) * maxFsKHz
+	// silk_VAD_GetSA_Q8 decimates a frame into 5/4 of its length.
+	const vadScratchLen = maxFrameLength + maxFrameLength/4
+
 	// Carve all int16 scratch from one contiguous noscan arena.
 	ws.encScratchI16.Ensure(
-		maxLPCOrder + maxFrameLength + maxFrameLength + maxFrameLength/2 +
+		maxPitchFrameLen + maxPitchFrameLen/2 + maxPitchFrameLen/4 +
 			dCompLen + maxFrameLength + maxNbSubfr*maxShapeLpcOrder +
-			maxNbSubfr*ltpOrderConst + 2*maxLPCOrder + maxLPCOrder +
-			5*maxLPCOrder + maxFrameLength,
+			maxNbSubfr*ltpOrderConst + 2*maxLPCOrder + vadScratchLen,
 	)
-	ws.scratchFrame16Fix = ws.encScratchI16.AllocN(maxFrameLength)
-	ws.scratchFrame8Fix = ws.encScratchI16.AllocN(maxFrameLength)
-	ws.scratchFrame4Fix = ws.encScratchI16.AllocN(maxFrameLength / 2)
+	ws.scratchFrame16Fix = ws.encScratchI16.AllocN(maxPitchFrameLen)
+	ws.scratchFrame8Fix = ws.encScratchI16.AllocN(maxPitchFrameLen / 2)
+	ws.scratchFrame4Fix = ws.encScratchI16.AllocN(maxPitchFrameLen / 4)
 	ws.scratchDComp = ws.encScratchI16.AllocN(dCompLen)
 	ws.scratchInputQ0 = ws.encScratchI16.AllocN(maxFrameLength)
 	ws.scratchArShpQ13 = ws.encScratchI16.AllocN(maxNbSubfr * maxShapeLpcOrder)
 	ws.scratchLtpCoefQ14 = ws.encScratchI16.AllocN(maxNbSubfr * ltpOrderConst)
 	ws.scratchPredCoefQ12 = ws.encScratchI16.AllocN(2 * maxLPCOrder)
-	ws.vadScratch = ws.encScratchI16.AllocN(maxFrameLength)
+	ws.vadScratch = ws.encScratchI16.AllocN(vadScratchLen)
 
 	// Carve all int32 scratch from one contiguous noscan arena.
 	ws.encScratchI32.Ensure(
-		maxFrameLength + 2*maxIter + maxLPCOrder + (maxFrameLength + 4) +
+		maxFrameLength + 2*maxIter + maxLPCOrder + (maxPitchFrameLen + 4) +
 			peDSrchLength + maxNbSubfr + 7*maxNbSubfr + maxLPCOrder,
 	)
 	ws.scratchAbsPulses = ws.encScratchI32.AllocN(maxFrameLength)
 	ws.scratchSumPulses = ws.encScratchI32.AllocN(maxIter)
 	ws.scratchNRshifts = ws.encScratchI32.AllocN(maxIter)
-	ws.scratchResampler = ws.encScratchI32.AllocN(maxFrameLength + 4)
+	ws.scratchResampler = ws.encScratchI32.AllocN(maxPitchFrameLen + 4)
 	ws.scratchDSrch = ws.encScratchI32.AllocN(peDSrchLength)
 	ws.scratchPitchLags = ws.encScratchI32.AllocN(maxNbSubfr)
 	ws.scratchLsfResiduals = ws.encScratchI32.AllocN(maxLPCOrder)
 
 	return ws
+}
+
+// silkInternalRatesHz lists the internal sampling rates SILK codes at.
+var silkInternalRatesHz = [...]int{8000, 12000, 16000}
+
+// Reserve sizes the workspace and the input resamplers of every channel, so
+// that no later Encode call grows them. See EncodeWorkspace.Reserve.
+func (s *PacketEncoder) Reserve(apiFsHz, frameSize, maxPayloadBytes int) {
+	s.ws.Reserve(apiFsHz, frameSize, maxPayloadBytes)
+	for _, enc := range s.state {
+		// setupResamplers initializes the resampler of an encoder that has no
+		// internal rate yet, so its state is free to size buffers with.
+		if enc == nil || enc.fsKHz != 0 {
+			continue
+		}
+		for _, fsHz := range silkInternalRatesHz {
+			enc.resampler.init(apiFsHz, fsHz, true)
+		}
+	}
+}
+
+// Reserve sizes the buffers whose length depends on the API sampling rate or on
+// the packet for frameSize samples per channel at apiFsHz and range
+// coder buffers of up to maxPayloadBytes, so that no later Encode call grows them.
+func (ws *EncodeWorkspace) Reserve(apiFsHz, frameSize, maxPayloadBytes int) {
+	// silk_setup_resamplers buffers bufLengthMs of x_buf.
+	const bufLengthMs = maxNbSubfr*5<<1 + laShapeMs
+	ensureInt16Slice(&ws.xBufFix, bufLengthMs*maxFsKHz)
+	ensureInt16Slice(&ws.xBufAPI, bufLengthMs*(apiFsHz/1000))
+	for _, fsHz := range silkInternalRatesHz {
+		ws.xBufAPIResample.init(fsHz, apiFsHz, false)
+	}
+	// silk_Encode buffers the input of a whole packet, at most 60 ms.
+	ensureInt16Slice(&ws.buf, min(frameSize, 60*(apiFsHz/1000)))
+	ensureInt16Slice(&ws.stereoScratch.slab, maxFrameLength+2+4*maxFrameLength)
+	ensureByteSlice(&ws.scratchEcBufCopy, maxPayloadBytes)
 }

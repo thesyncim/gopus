@@ -9,6 +9,14 @@ type MDCTForwardScratch struct {
 	fftTmp []float32
 }
 
+// Reserve sizes the scratch for transforms of up to frameSize coefficients.
+func (s *MDCTForwardScratch) Reserve(frameSize int) {
+	ensureFloat32Slice(&s.f, frameSize)
+	ensureComplex64Slice(&s.fftIn, frameSize/2)
+	ensureComplex64Slice(&s.fftOut, frameSize/2)
+	ensureFloat32Slice(&s.fftTmp, frameSize)
+}
+
 // ForwardWithOverlapFloat32Into writes the same coefficients as
 // MDCTForwardWithOverlapFloat32 into caller-owned storage. Once the scratch
 // has reached the required frame size, this path does not allocate.
