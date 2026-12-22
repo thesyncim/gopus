@@ -10,7 +10,9 @@ import (
 	"github.com/thesyncim/gopus/internal/celt"
 	internalenc "github.com/thesyncim/gopus/internal/encoder"
 	"github.com/thesyncim/gopus/internal/libopustest"
+	"github.com/thesyncim/gopus/internal/opuspacket"
 	"github.com/thesyncim/gopus/internal/rangecoding"
+	"github.com/thesyncim/gopus/internal/streamdec"
 	"github.com/thesyncim/gopus/types"
 	"math"
 	"os"
@@ -27,15 +29,15 @@ func TestDecode96kScratchBoundedOnLargeOutputBuffer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewDecoder(96k): %v", err)
 	}
-	initialCap := cap(dec.scratchPCM)
+	initialCap := cap(dec.scratch.PCM)
 
 	// Oversized packet must fail before touching scratchPCM.
 	hugeBuf16 := make([]int16, 100000)
 	if _, err := dec.DecodeInt16(make([]byte, cfg.MaxPacketBytes+1), hugeBuf16); err != ErrPacketTooLarge {
 		t.Fatalf("DecodeInt16 oversized packet err = %v, want ErrPacketTooLarge", err)
 	}
-	if cap(dec.scratchPCM) != initialCap {
-		t.Fatalf("DecodeInt16 grew scratchPCM cap from %d to %d on rejected packet", initialCap, cap(dec.scratchPCM))
+	if cap(dec.scratch.PCM) != initialCap {
+		t.Fatalf("DecodeInt16 grew scratchPCM cap from %d to %d on rejected packet", initialCap, cap(dec.scratch.PCM))
 	}
 
 	// Valid packet with oversized caller buffer must cap scratchPCM at maxPacketSamples*channels.
@@ -43,24 +45,24 @@ func TestDecode96kScratchBoundedOnLargeOutputBuffer(t *testing.T) {
 	if _, err := dec.DecodeInt16([]byte{0xf8}, hugeBuf16); err != nil {
 		t.Fatalf("DecodeInt16(96k) failed: %v", err)
 	}
-	if cap(dec.scratchPCM) != initialCap {
-		t.Fatalf("DecodeInt16 grew scratchPCM cap from %d to %d for oversized pcm buffer", initialCap, cap(dec.scratchPCM))
+	if cap(dec.scratch.PCM) != initialCap {
+		t.Fatalf("DecodeInt16 grew scratchPCM cap from %d to %d for oversized pcm buffer", initialCap, cap(dec.scratch.PCM))
 	}
 
 	hugeBuf24 := make([]int32, 100000)
 	if _, err := dec.DecodeInt24([]byte{0xf8}, hugeBuf24); err != nil {
 		t.Fatalf("DecodeInt24(96k) failed: %v", err)
 	}
-	if cap(dec.scratchPCM) != initialCap {
-		t.Fatalf("DecodeInt24 grew scratchPCM cap from %d to %d for oversized pcm buffer", initialCap, cap(dec.scratchPCM))
+	if cap(dec.scratch.PCM) != initialCap {
+		t.Fatalf("DecodeInt24 grew scratchPCM cap from %d to %d for oversized pcm buffer", initialCap, cap(dec.scratch.PCM))
 	}
 
 	// Invalid PLC buffer length (not a multiple of 2.5 ms) must not grow scratchPCM.
 	if _, err := dec.DecodeInt16(nil, make([]int16, 100002)); err != ErrInvalidFrameSize {
 		t.Fatalf("DecodeInt16 invalid PLC len err = %v, want ErrInvalidFrameSize", err)
 	}
-	if cap(dec.scratchPCM) != initialCap {
-		t.Fatalf("DecodeInt16 invalid PLC grew scratchPCM cap from %d to %d", initialCap, cap(dec.scratchPCM))
+	if cap(dec.scratch.PCM) != initialCap {
+		t.Fatalf("DecodeInt16 invalid PLC grew scratchPCM cap from %d to %d", initialCap, cap(dec.scratch.PCM))
 	}
 }
 
@@ -428,7 +430,7 @@ func TestDecodeLibopusQEXTPacketFinalRangeMatchesLibopus(t *testing.T) {
 			if len(frames) != 1 {
 				t.Fatalf("frame count=%d want 1", len(frames))
 			}
-			ext, ok, err := findPacketExtension(padding, nbFrames, qextPacketExtensionID)
+			ext, ok, err := findPacketExtension(padding, nbFrames, opuspacket.QEXTExtensionID)
 			if err != nil {
 				t.Fatalf("findPacketExtension: %v", err)
 			}
@@ -482,7 +484,7 @@ func TestDecodeLibopusQEXTPacketIgnoreExtensionsMatchesInactiveCELT(t *testing.T
 			if info.TOC.Mode != ModeCELT || len(frames) != 1 {
 				t.Fatalf("packet mode=%v frames=%d want CELT single frame", info.TOC.Mode, len(frames))
 			}
-			ext, ok, err := findPacketExtension(padding, nbFrames, qextPacketExtensionID)
+			ext, ok, err := findPacketExtension(padding, nbFrames, opuspacket.QEXTExtensionID)
 			if err != nil {
 				t.Fatalf("findPacketExtension: %v", err)
 			}
@@ -649,7 +651,7 @@ func TestDecodeLibopusQEXTIgnoreExtensionsToggleSequenceMatchesExplicitPayloads(
 		if len(frames) != 1 {
 			t.Fatalf("frame count[%d]=%d want 1", i, len(frames))
 		}
-		ext, ok, err := findPacketExtension(padding, nbFrames, qextPacketExtensionID)
+		ext, ok, err := findPacketExtension(padding, nbFrames, opuspacket.QEXTExtensionID)
 		if err != nil {
 			t.Fatalf("findPacketExtension[%d]: %v", i, err)
 		}
@@ -855,7 +857,7 @@ func TestDecodeGopusQEXTPacketMatchesLibopus(t *testing.T) {
 			if info.Padding == 0 {
 				t.Fatal("encoded packet missing extension padding")
 			}
-			ext, ok, err := findPacketExtension(padding, nbFrames, qextPacketExtensionID)
+			ext, ok, err := findPacketExtension(padding, nbFrames, opuspacket.QEXTExtensionID)
 			if err != nil {
 				t.Fatalf("findPacketExtension: %v", err)
 			}
@@ -868,7 +870,7 @@ func TestDecodeGopusQEXTPacketMatchesLibopus(t *testing.T) {
 			if err != nil {
 				t.Fatalf("parsePacketFramesAndPadding(ref): %v", err)
 			}
-			refExt, refOK, err := findPacketExtension(refPadding, refNBFrames, qextPacketExtensionID)
+			refExt, refOK, err := findPacketExtension(refPadding, refNBFrames, opuspacket.QEXTExtensionID)
 			if err != nil {
 				t.Fatalf("findPacketExtension(ref): %v", err)
 			}
@@ -881,7 +883,7 @@ func TestDecodeGopusQEXTPacketMatchesLibopus(t *testing.T) {
 				t.Fatalf("NewDecoder: %v", err)
 			}
 			got := make([]float32, 960*channels)
-			n, err := dec.decodeOpusFrameIntoWithQEXT(got, frames[0], info.TOC.FrameSize, info.TOC.FrameSize, info.TOC.Mode, info.TOC.Bandwidth, info.TOC.Stereo, ext.Data)
+			n, err := dec.dec.DecodeOpusFrameIntoWithQEXT(got, frames[0], info.TOC.FrameSize, info.TOC.FrameSize, info.TOC.Mode, info.TOC.Bandwidth, info.TOC.Stereo, ext.Data)
 			if err != nil {
 				t.Fatalf("decodeOpusFrameIntoWithQEXT: %v", err)
 			}
@@ -893,7 +895,7 @@ func TestDecodeGopusQEXTPacketMatchesLibopus(t *testing.T) {
 			if err != nil {
 				t.Fatalf("NewDecoder(no qext): %v", err)
 			}
-			nNoQEXT, err := decNoQEXT.decodeOpusFrameIntoWithQEXT(withoutQEXT, frames[0], info.TOC.FrameSize, info.TOC.FrameSize, info.TOC.Mode, info.TOC.Bandwidth, info.TOC.Stereo, nil)
+			nNoQEXT, err := decNoQEXT.dec.DecodeOpusFrameIntoWithQEXT(withoutQEXT, frames[0], info.TOC.FrameSize, info.TOC.FrameSize, info.TOC.Mode, info.TOC.Bandwidth, info.TOC.Stereo, nil)
 			if err != nil {
 				t.Fatalf("decodeOpusFrameIntoWithQEXT(nil): %v", err)
 			}
@@ -1004,7 +1006,7 @@ func TestDecodeLibopusQEXTPacketMatchesLibopus(t *testing.T) {
 			if len(frames) != 1 {
 				t.Fatalf("frame count=%d want 1", len(frames))
 			}
-			ext, ok, err := findPacketExtension(padding, nbFrames, qextPacketExtensionID)
+			ext, ok, err := findPacketExtension(padding, nbFrames, opuspacket.QEXTExtensionID)
 			if err != nil {
 				t.Fatalf("findPacketExtension: %v", err)
 			}
@@ -1017,7 +1019,7 @@ func TestDecodeLibopusQEXTPacketMatchesLibopus(t *testing.T) {
 				t.Fatalf("NewDecoder: %v", err)
 			}
 			got := make([]float32, 960*channels)
-			n, err := dec.decodeOpusFrameIntoWithQEXT(got, frames[0], info.TOC.FrameSize, info.TOC.FrameSize, info.TOC.Mode, info.TOC.Bandwidth, info.TOC.Stereo, ext.Data)
+			n, err := dec.dec.DecodeOpusFrameIntoWithQEXT(got, frames[0], info.TOC.FrameSize, info.TOC.FrameSize, info.TOC.Mode, info.TOC.Bandwidth, info.TOC.Stereo, ext.Data)
 			if err != nil {
 				t.Fatalf("decodeOpusFrameIntoWithQEXT: %v", err)
 			}
@@ -1029,7 +1031,7 @@ func TestDecodeLibopusQEXTPacketMatchesLibopus(t *testing.T) {
 			if err != nil {
 				t.Fatalf("NewDecoder(no qext): %v", err)
 			}
-			nNoQEXT, err := decNoQEXT.decodeOpusFrameIntoWithQEXT(withoutQEXT, frames[0], info.TOC.FrameSize, info.TOC.FrameSize, info.TOC.Mode, info.TOC.Bandwidth, info.TOC.Stereo, nil)
+			nNoQEXT, err := decNoQEXT.dec.DecodeOpusFrameIntoWithQEXT(withoutQEXT, frames[0], info.TOC.FrameSize, info.TOC.FrameSize, info.TOC.Mode, info.TOC.Bandwidth, info.TOC.Stereo, nil)
 			if err != nil {
 				t.Fatalf("decodeOpusFrameIntoWithQEXT(nil): %v", err)
 			}
@@ -1143,7 +1145,7 @@ func TestDecodeLibopusQEXTPacketCELTFloat32FastPathMatchesFloat64(t *testing.T) 
 			if len(frames) != 1 {
 				t.Fatalf("frame count=%d want 1", len(frames))
 			}
-			ext, ok, err := findPacketExtension(padding, nbFrames, qextPacketExtensionID)
+			ext, ok, err := findPacketExtension(padding, nbFrames, opuspacket.QEXTExtensionID)
 			if err != nil {
 				t.Fatalf("findPacketExtension: %v", err)
 			}
@@ -1234,7 +1236,7 @@ func TestDecodeLibopusQEXTChannelTransitionSequenceMatchesLibopus(t *testing.T) 
 		if len(frames) != 1 {
 			t.Fatalf("frame count[%d]=%d want 1", i, len(frames))
 		}
-		ext, ok, err := findPacketExtension(padding, nbFrames, qextPacketExtensionID)
+		ext, ok, err := findPacketExtension(padding, nbFrames, opuspacket.QEXTExtensionID)
 		if err != nil {
 			t.Fatalf("findPacketExtension[%d]: %v", i, err)
 		}
@@ -1334,7 +1336,7 @@ func TestDecodeLibopusQEXTPacketWrapperMatchesDirectCELT(t *testing.T) {
 			if len(frames) != 1 {
 				t.Fatalf("frame count=%d want 1", len(frames))
 			}
-			ext, ok, err := findPacketExtension(padding, nbFrames, qextPacketExtensionID)
+			ext, ok, err := findPacketExtension(padding, nbFrames, opuspacket.QEXTExtensionID)
 			if err != nil {
 				t.Fatalf("findPacketExtension: %v", err)
 			}
@@ -1347,7 +1349,7 @@ func TestDecodeLibopusQEXTPacketWrapperMatchesDirectCELT(t *testing.T) {
 				t.Fatalf("NewDecoder: %v", err)
 			}
 			got := make([]float32, 960*channels)
-			n, err := dec.decodeOpusFrameIntoWithQEXT(got, frames[0], info.TOC.FrameSize, info.TOC.FrameSize, info.TOC.Mode, info.TOC.Bandwidth, info.TOC.Stereo, ext.Data)
+			n, err := dec.dec.DecodeOpusFrameIntoWithQEXT(got, frames[0], info.TOC.FrameSize, info.TOC.FrameSize, info.TOC.Mode, info.TOC.Bandwidth, info.TOC.Stereo, ext.Data)
 			if err != nil {
 				t.Fatalf("decodeOpusFrameIntoWithQEXT: %v", err)
 			}
@@ -1479,7 +1481,7 @@ func TestDecodeLibopusRestrictedCELTPacketMatchesLibopus(t *testing.T) {
 				t.Fatalf("NewDecoder: %v", err)
 			}
 			got := make([]float32, 960*channels)
-			n, err := dec.decodeOpusFrameInto(got, frames[0], info.TOC.FrameSize, info.TOC.FrameSize, info.TOC.Mode, info.TOC.Bandwidth, info.TOC.Stereo)
+			n, err := dec.dec.DecodeOpusFrameInto(got, frames[0], info.TOC.FrameSize, info.TOC.FrameSize, info.TOC.Mode, info.TOC.Bandwidth, info.TOC.Stereo)
 			if err != nil {
 				t.Fatalf("decodeOpusFrameInto: %v", err)
 			}
@@ -1632,7 +1634,7 @@ func TestDecodeHybridLibopusQEXTPacketIgnoreExtensionsMatchesInactiveHybrid(t *t
 			if info.TOC.Mode != ModeHybrid || len(frames) != 1 {
 				t.Fatalf("packet mode=%v frames=%d want Hybrid single frame", info.TOC.Mode, len(frames))
 			}
-			ext, ok, err := findPacketExtension(padding, nbFrames, qextPacketExtensionID)
+			ext, ok, err := findPacketExtension(padding, nbFrames, opuspacket.QEXTExtensionID)
 			if err != nil {
 				t.Fatalf("findPacketExtension: %v", err)
 			}
@@ -1768,7 +1770,7 @@ func TestDecodeHybridLibopusQEXTIgnoreExtensionsToggleSequenceMatchesExplicitPay
 				if info.TOC.Mode != ModeHybrid || len(frames) != 1 {
 					t.Fatalf("packet[%d] mode=%v frames=%d want Hybrid single frame", i, info.TOC.Mode, len(frames))
 				}
-				ext, ok, err := findPacketExtension(padding, nbFrames, qextPacketExtensionID)
+				ext, ok, err := findPacketExtension(padding, nbFrames, opuspacket.QEXTExtensionID)
 				if err != nil {
 					t.Fatalf("findPacketExtension[%d]: %v", i, err)
 				}
@@ -1874,8 +1876,8 @@ func TestDecoderReset96kLastFrameSize(t *testing.T) {
 		t.Fatalf("NewDecoder(96000): %v", err)
 	}
 	dec.Reset()
-	if dec.lastFrameSize != 1920 {
-		t.Fatalf("lastFrameSize after Reset() = %d, want 1920", dec.lastFrameSize)
+	if dec.dec.LastFrameSize != 1920 {
+		t.Fatalf("lastFrameSize after Reset() = %d, want 1920", dec.dec.LastFrameSize)
 	}
 }
 
@@ -2007,7 +2009,7 @@ func parseLibopusQEXTFrameForTest(t *testing.T, label string, packet []byte) qex
 	if len(frames) != 1 {
 		t.Fatalf("%s frames=%d want 1", label, len(frames))
 	}
-	ext, ok, err := findPacketExtension(padding, nbFrames, qextPacketExtensionID)
+	ext, ok, err := findPacketExtension(padding, nbFrames, opuspacket.QEXTExtensionID)
 	if err != nil {
 		t.Fatalf("findPacketExtension(%s): %v", label, err)
 	}
@@ -2042,9 +2044,9 @@ func makeLibopusQEXTMultiFramePacketForTest(t *testing.T, opusDemo string, chann
 		packet,
 		0,
 		false,
-		[]packetExtensionData{
-			{ID: qextPacketExtensionID, Frame: 0, Data: frameA.qextPayload},
-			{ID: qextPacketExtensionID, Frame: 1, Data: frameB.qextPayload},
+		[]opuspacket.Extension{
+			{ID: opuspacket.QEXTExtensionID, Frame: 0, Data: frameA.qextPayload},
+			{ID: opuspacket.QEXTExtensionID, Frame: 1, Data: frameB.qextPayload},
 		},
 	)
 	if err != nil {
@@ -2077,9 +2079,9 @@ func makeLibopusQEXTMultiFramePacketForTest(t *testing.T, opusDemo string, chann
 func qextSingleFramePacketForTest(t *testing.T, tocBase byte, frame, payload []byte) []byte {
 	t.Helper()
 	frames := [][]byte{frame}
-	var extensions []packetExtensionData
+	var extensions []opuspacket.Extension
 	if len(payload) != 0 {
-		extensions = []packetExtensionData{{ID: qextPacketExtensionID, Frame: 0, Data: payload}}
+		extensions = []opuspacket.Extension{{ID: opuspacket.QEXTExtensionID, Frame: 0, Data: payload}}
 	}
 	packet := make([]byte, len(frame)+len(payload)+16)
 	n, err := buildRepacketizedPacketWithOptions(tocBase, frames, packet, 0, false, extensions)
@@ -2143,7 +2145,7 @@ func makeHybridQEXTPacketForTest(t *testing.T, opusDemo string, channels int) []
 	if err != nil {
 		t.Fatalf("parsePacketFramesAndPadding(QEXT): %v", err)
 	}
-	ext, ok, err := findPacketExtension(padding, nbFrames, qextPacketExtensionID)
+	ext, ok, err := findPacketExtension(padding, nbFrames, opuspacket.QEXTExtensionID)
 	if err != nil {
 		t.Fatalf("findPacketExtension(QEXT): %v", err)
 	}
@@ -2158,8 +2160,8 @@ func makeHybridQEXTPacketForTest(t *testing.T, opusDemo string, channels int) []
 		packet,
 		0,
 		false,
-		[]packetExtensionData{{
-			ID:    qextPacketExtensionID,
+		[]opuspacket.Extension{{
+			ID:    opuspacket.QEXTExtensionID,
 			Frame: 0,
 			Data:  ext.Data,
 		}},
@@ -2176,7 +2178,7 @@ func makeHybridQEXTPacketForTest(t *testing.T, opusDemo string, channels int) []
 	if builtInfo.TOC.Mode != ModeHybrid {
 		t.Fatalf("built packet mode=%v want Hybrid", builtInfo.TOC.Mode)
 	}
-	if _, ok, err := findPacketExtension(builtPadding, builtFrames, qextPacketExtensionID); err != nil || !ok {
+	if _, ok, err := findPacketExtension(builtPadding, builtFrames, opuspacket.QEXTExtensionID); err != nil || !ok {
 		t.Fatalf("built packet missing QEXT extension ok=%v err=%v", ok, err)
 	}
 	return packet
@@ -2399,8 +2401,8 @@ func TestHD96kFramingByteParityMatchesLibopus(t *testing.T) {
 			if got.extIDByte != ref.extIDByte {
 				t.Errorf("extension-ID byte: got 0x%02x want 0x%02x", got.extIDByte, ref.extIDByte)
 			}
-			if got.extID != qextPacketExtensionID {
-				t.Errorf("extension ID: got %d want %d", got.extID, qextPacketExtensionID)
+			if got.extID != opuspacket.QEXTExtensionID {
+				t.Errorf("extension ID: got %d want %d", got.extID, opuspacket.QEXTExtensionID)
 			}
 			// QEXT payload byte count must match.
 			if len(got.qextPayload) != len(ref.qextPayload) {
@@ -2464,7 +2466,7 @@ func TestHD96kFramingExtensionRoundtrip(t *testing.T) {
 			if l.code != 3 {
 				t.Fatalf("expected code-3 packet, got code %d", l.code)
 			}
-			if l.extID != qextPacketExtensionID {
+			if l.extID != opuspacket.QEXTExtensionID {
 				t.Fatalf("QEXT extension ID not recovered: got %d", l.extID)
 			}
 
@@ -2708,7 +2710,7 @@ func refMainCELTPayload(t *testing.T, pkt []byte) (main, qext []byte) {
 
 	if hasPad && padding > 0 {
 		var payloads [maxRepacketizerFrames][]byte
-		collectQEXTPacketExtensions(pkt[len(pkt)-padding:], m, qextPacketExtensionID, &payloads)
+		streamdec.CollectQEXTPacketExtensions(pkt[len(pkt)-padding:], m, opuspacket.QEXTExtensionID, &payloads)
 		qext = payloads[0]
 	}
 	return main, qext
@@ -3620,7 +3622,7 @@ func TestQEXTMultistreamDecodeMatchesLibopusOracle(t *testing.T) {
 			if err != nil {
 				t.Fatalf("parsePacketFramesAndPadding: %v", err)
 			}
-			_, hasExt, _ := findPacketExtension(padding, nbFrames, qextPacketExtensionID)
+			_, hasExt, _ := findPacketExtension(padding, nbFrames, opuspacket.QEXTExtensionID)
 			if !hasExt {
 				t.Skipf("libopus did not produce QEXT for %dch CBR 256kbps", coupledChannels)
 			}
@@ -3705,7 +3707,7 @@ func qextSilencePacket(t *testing.T, codedChannels, extensionBytes int) []byte {
 	}
 	packet := make([]byte, 4000)
 	n, err := buildPacketWithOptions(toc, [][]byte{{0xff, 0xfe}}, packet, 0, false,
-		[]packetExtensionData{{ID: qextPacketExtensionID, Frame: 0, Data: make([]byte, extensionBytes)}}, false)
+		[]opuspacket.Extension{{ID: opuspacket.QEXTExtensionID, Frame: 0, Data: make([]byte, extensionBytes)}}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -3984,7 +3986,7 @@ func testQEXTStatefulPacketsWithSizeAndExtensionCheck(t *testing.T, frameSize, f
 			if err != nil {
 				t.Fatalf("libopus frame %d framing: %v", frame, err)
 			}
-			_, present, err := findPacketExtension(padding, packetFrames, qextPacketExtensionID)
+			_, present, err := findPacketExtension(padding, packetFrames, opuspacket.QEXTExtensionID)
 			if err != nil {
 				t.Fatalf("libopus frame %d extension: %v", frame, err)
 			}
@@ -4112,7 +4114,7 @@ func TestQEXTStateful40msCBRCallerBufferSteadyAllocations(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, present, err := findPacketExtension(padding, frames, qextPacketExtensionID)
+		_, present, err := findPacketExtension(padding, frames, opuspacket.QEXTExtensionID)
 		if err != nil || !present {
 			t.Fatalf("active QEXT extension: present=%t err=%v", present, err)
 		}

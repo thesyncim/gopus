@@ -5,6 +5,7 @@ package multistream
 import (
 	"bytes"
 	"fmt"
+	"github.com/thesyncim/gopus/internal/opuspacket"
 	"math"
 	"reflect"
 	"strings"
@@ -245,8 +246,8 @@ func fixedSurroundStreamMismatch(enc *Encoder, sampleRate int, gotPacket, refPac
 		if len(goPacket) == 0 || len(cPacket) == 0 {
 			return fmt.Sprintf("stream %d empty elementary packet Go/C=%d/%d", stream, len(goPacket), len(cPacket))
 		}
-		gotTOC := parseStreamTOC(goPacket[0])
-		cTOC := parseStreamTOC(trace.toc)
+		gotTOC := opuspacket.ParseTOC(goPacket[0])
+		cTOC := opuspacket.ParseTOC(trace.toc)
 		cPacketBytes += trace.packetLen
 		gotRangeXOR ^= child.FinalRange()
 		packetDiff := firstByteMismatch(goPacket, cPacket)
@@ -261,15 +262,15 @@ func fixedSurroundStreamMismatch(enc *Encoder, sampleRate int, gotPacket, refPac
 			int32(child.ForceChannels()) != fixedSurroundForceChannelsValue(trace.forceChannels) || int32(child.Complexity()) != trace.complexity ||
 			decodedSamples != trace.decodedSamples {
 			gotChannels, cChannels := 1, 1
-			if gotTOC.stereo {
+			if gotTOC.Stereo {
 				gotChannels = 2
 			}
-			if cTOC.stereo {
+			if cTOC.Stereo {
 				cChannels = 2
 			}
 			return fmt.Sprintf("stream %d lfe=%v packetDiff=%d packetLen Go/C=%d/%d TOC Go/C=%02x/%02x actual(mode,bw,ch) Go/C=(%d,%d,%d)/(%d,%d,%d) controls(rate,bw) Go/C=(%d,%d)/(%d,%d) configuredModeGo=%d forceChannels Go/C=%d/%d complexity Go/C=%d/%d samples Go/C=%d/%d finalRange Go/C=%08x/%08x",
 				stream, child.LFE(), packetDiff, len(goPacket), len(cPacket), goPacket[0], trace.toc,
-				gotTOC.mode, gotTOC.bandwidth, gotChannels, cTOC.mode, cTOC.bandwidth, cChannels,
+				gotTOC.Mode, gotTOC.Bandwidth, gotChannels, cTOC.Mode, cTOC.Bandwidth, cChannels,
 				child.Bitrate(), child.Bandwidth(), trace.bitrate, trace.bandwidth, child.Mode(), child.ForceChannels(), trace.forceChannels,
 				child.Complexity(), trace.complexity, decodedSamples, trace.decodedSamples, streamRange, trace.finalRange)
 		}
@@ -298,8 +299,8 @@ func fixedSurroundCELTReplay(enc *Encoder, stream, sampleRate, frameSize int, vb
 		streamChannels = 2
 	}
 	endBands := [...]int{13, 15, 17, 19, 21}
-	bandwidth := parseStreamTOC(records[0].goPacket[0]).bandwidth
-	if bandwidth < 0 || bandwidth >= len(endBands) {
+	bandwidth := opuspacket.ParseTOC(records[0].goPacket[0]).Bandwidth
+	if int(bandwidth) >= len(endBands) {
 		return fmt.Sprintf("raw Q8 replay has invalid CELT bandwidth %d", bandwidth)
 	}
 	bitrate := records[0].bitrate

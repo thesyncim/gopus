@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"github.com/thesyncim/gopus"
 	"github.com/thesyncim/gopus/internal/libopustest"
+	"github.com/thesyncim/gopus/internal/streamdec"
 	"go/parser"
 	"go/token"
 	"io/fs"
@@ -998,12 +999,12 @@ func TestWrapperRuntimeStateFieldWidthsMatchLibopusFloatBuild(t *testing.T) {
 		"channels",
 		"frameSize",
 	)
-	checkWrapperFieldsHaveType(t, reflect.TypeFor[gopus.Decoder](), int32Type,
+	checkWrapperFieldsHaveType(t, reflect.TypeFor[streamdec.Decoder](), int32Type,
 		"sampleRate",
 		"channels",
-		"lastFrameSize",
-		"lastPacketDuration",
-		"lastDataLen",
+		"LastFrameSize",
+		"LastPacketDuration",
+		"LastDataLen",
 		"complexity",
 	)
 	checkWrapperFieldsHaveType(t, reflect.TypeFor[gopus.MultistreamEncoder](), int32Type,

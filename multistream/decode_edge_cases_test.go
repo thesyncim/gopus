@@ -4,9 +4,10 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"github.com/thesyncim/gopus/internal/celt"
 	"github.com/thesyncim/gopus/internal/encoder"
 	"github.com/thesyncim/gopus/internal/libopustest"
+	"github.com/thesyncim/gopus/internal/opuspacket"
+	"github.com/thesyncim/gopus/internal/streamdec"
 	"github.com/thesyncim/gopus/types"
 	"math"
 	"testing"
@@ -689,7 +690,7 @@ func TestCELTActualRotationPacketsMatchLibopus(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if mode := streamModeOfPacket(packet); mode != streamModeCELT {
+			if mode := streamModeOfPacket(t, packet); mode != types.ModeCELT {
 				t.Fatalf("packet mode=%d want CELT", mode)
 			}
 			const frameSize = 480
@@ -700,8 +701,8 @@ func TestCELTActualRotationPacketsMatchLibopus(t *testing.T) {
 			if want[0].samples != frameSize {
 				t.Fatalf("C sample count=%d want %d", want[0].samples, frameSize)
 			}
-			dec := newStreamDecoder(48000, 1)
-			got, err := dec.Decode(packet, frameSize)
+			dec := newSingleStream(t, 48000, 1)
+			got, err := dec.decode(packet, frameSize)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -717,8 +718,8 @@ func TestMultistreamModeTransitionsWarmZeroAllocs(t *testing.T) {
 	libopustest.RequireOracle(t)
 	spec, ref := encodeTransitionGainRegressionInput(t)
 	_, _, previous, next := firstTransitionStreamPackets(t, ref.packets)
-	if previous.mode != streamModeCELT || next.mode != streamModeHybrid {
-		t.Fatalf("transition modes=%d→%d, want CELT→Hybrid", previous.mode, next.mode)
+	if previous.Mode != types.ModeCELT || next.Mode != types.ModeHybrid {
+		t.Fatalf("transition modes=%d→%d, want CELT→Hybrid", previous.Mode, next.Mode)
 	}
 	dec, err := NewDecoder(transitionStageSampleRate, spec.channels, ref.streams, ref.coupledStreams, ref.mapping)
 	if err != nil {
@@ -742,6 +743,35 @@ func TestMultistreamModeTransitionsWarmZeroAllocs(t *testing.T) {
 	}
 }
 
+// singleStream drives one elementary stream decoder.
+type singleStream struct {
+	streamdec.Decoder
+	scratch streamdec.Scratch
+}
+
+func newSingleStream(t *testing.T, sampleRate, channels int) *singleStream {
+	t.Helper()
+	s := &singleStream{}
+	maxSamples := sampleRate * 3 / 25
+	if err := s.scratch.Init(sampleRate, channels, maxSamples); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Init(streamdec.Config{
+		SampleRate: sampleRate, Channels: channels,
+		MaxPacketSamples: maxSamples, MaxPacketBytes: math.MaxInt,
+	}, &s.scratch); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+// decode returns at most frameSize samples per channel; nil data conceals them.
+func (s *singleStream) decode(data []byte, frameSize int) ([]float32, error) {
+	pcm := make([]float32, frameSize*s.Channels())
+	n, err := s.Decode(data, pcm)
+	return pcm[:n*s.Channels()], err
+}
+
 var (
 	transitionSequenceRefHelper       libopustest.HelperCache
 	publicTransitionSequenceRefHelper libopustest.HelperCache
@@ -763,8 +793,8 @@ type transitionDecodeResult struct {
 // PCM span. The packet sequence preserves decoder history across transitions.
 func decodeTransitionSequenceWithLibopus(t *testing.T, sampleRate, channels, gainQ8, maxFrameSize int, steps []transitionDecodeStep) []transitionDecodeResult {
 	return decodeTransitionSequenceWithBuilder(
-		t, &transitionSequenceRefHelper, buildMultistreamFloatShadowReferenceHelper,
-		"single-stream float-shadow transition sequence reference", "gopus_transition_sequence_float_shadow_ref",
+		t, &transitionSequenceRefHelper, buildMultistreamReferenceHelper,
+		"single-stream transition sequence reference", "gopus_transition_sequence_ref",
 		sampleRate, channels, gainQ8, maxFrameSize, steps,
 	)
 }
@@ -864,11 +894,11 @@ func TestTransitionFullSequenceMatchesLibopus(t *testing.T) {
 	for _, channels := range []int{1, 2} {
 		packets := encodeModeSwitchSingleStreamPackets(t, channels, frameSize48, modes)
 		for i, packet := range packets {
-			wantMode := streamModeHybrid
+			wantMode := types.ModeHybrid
 			if modes[i] == encoder.ModeCELT {
-				wantMode = streamModeCELT
+				wantMode = types.ModeCELT
 			}
-			if gotMode := streamModeOfPacket(packet); gotMode != wantMode {
+			if gotMode := streamModeOfPacket(t, packet); gotMode != wantMode {
 				t.Fatalf("packet %d mode=%d want %d", i, gotMode, wantMode)
 			}
 		}
@@ -881,7 +911,7 @@ func TestTransitionFullSequenceMatchesLibopus(t *testing.T) {
 			for _, gainQ8 := range []int{0, 768, -768} {
 				t.Run(fmt.Sprintf("ch%d/fs%d/g%d", channels, sampleRate, gainQ8), func(t *testing.T) {
 					want := decodeTransitionSequenceWithLibopus(t, sampleRate, channels, gainQ8, frameSize, steps)
-					dec := newStreamDecoder(sampleRate, channels)
+					dec := newSingleStream(t, sampleRate, channels)
 					if err := dec.SetGain(gainQ8); err != nil {
 						t.Fatalf("SetGain(%d): %v", gainQ8, err)
 					}
@@ -889,7 +919,7 @@ func TestTransitionFullSequenceMatchesLibopus(t *testing.T) {
 						if want[i].samples != frameSize {
 							t.Fatalf("C frame %d returned %d samples/channel, want packet duration %d", i, want[i].samples, frameSize)
 						}
-						got, err := dec.Decode(step.packet, step.frameSize)
+						got, err := dec.decode(step.packet, step.frameSize)
 						if err != nil {
 							t.Fatalf("Go frame %d: %v", i, err)
 						}
@@ -929,12 +959,12 @@ func TestTransitionPreviousCELTPLCStageMatchesLibopus(t *testing.T) {
 						}
 						steps[target] = transitionDecodeStep{frameSize: f5}
 						want := decodeTransitionSequenceWithLibopus(t, sampleRate, channels, gainQ8, frameSize, steps)
-						dec := newStreamDecoder(sampleRate, channels)
+						dec := newSingleStream(t, sampleRate, channels)
 						if err := dec.SetGain(gainQ8); err != nil {
 							t.Fatal(err)
 						}
 						for i := range target {
-							got, err := dec.Decode(packets[i], frameSize)
+							got, err := dec.decode(packets[i], frameSize)
 							if err != nil {
 								t.Fatalf("history frame %d: %v", i, err)
 							}
@@ -944,10 +974,10 @@ func TestTransitionPreviousCELTPLCStageMatchesLibopus(t *testing.T) {
 							}
 							assertTransitionStagePCMExact(t, got, want[i].pcm, fmt.Sprintf("history frame %d", i))
 						}
-						if dec.lastMode != streamModeCELT {
-							t.Fatalf("previous mode=%d, want CELT", dec.lastMode)
+						if dec.PrevMode != types.ModeCELT {
+							t.Fatalf("previous mode=%d, want CELT", dec.PrevMode)
 						}
-						got, err := dec.transitionPLCToFloat32(f5, int(dec.lastMode), int(dec.lastBandwidth), dec.lastPacketStereo)
+						got, err := dec.decode(nil, f5)
 						if err != nil {
 							t.Fatal(err)
 						}
@@ -1019,7 +1049,7 @@ func encodeTransitionGainRegressionInput(t *testing.T) (msDecodeFuzzSpec, *surro
 	return spec, ref
 }
 
-func firstTransitionStreamPackets(t *testing.T, packets [][]byte) ([]byte, []byte, streamTOC, streamTOC) {
+func firstTransitionStreamPackets(t *testing.T, packets [][]byte) ([]byte, []byte, opuspacket.TOC, opuspacket.TOC) {
 	t.Helper()
 	prevStreams, err := parseMultistreamPacket(packets[0], 1)
 	if err != nil {
@@ -1033,9 +1063,9 @@ func firstTransitionStreamPackets(t *testing.T, packets [][]byte) ([]byte, []byt
 		t.Fatalf("transition packets have elementary stream counts %d and %d", len(prevStreams), len(nextStreams))
 	}
 	prevPacket, nextPacket := prevStreams[0], nextStreams[0]
-	prevTOC, nextTOC := parseStreamTOC(prevPacket[0]), parseStreamTOC(nextPacket[0])
-	if (prevTOC.mode == streamModeCELT) == (nextTOC.mode == streamModeCELT) {
-		t.Fatalf("first two packet modes do not cross the CELT boundary: %d -> %d", prevTOC.mode, nextTOC.mode)
+	prevTOC, nextTOC := opuspacket.ParseTOC(prevPacket[0]), opuspacket.ParseTOC(nextPacket[0])
+	if (prevTOC.Mode == types.ModeCELT) == (nextTOC.Mode == types.ModeCELT) {
+		t.Fatalf("first two packet modes do not cross the CELT boundary: %d -> %d", prevTOC.Mode, nextTOC.Mode)
 	}
 	return prevPacket, nextPacket, prevTOC, nextTOC
 }
@@ -1049,7 +1079,7 @@ func firstTransitionStreamPackets(t *testing.T, packets [][]byte) ([]byte, []byt
 func decodeTransitionStageWithLibopus(t *testing.T, channels, gainQ8, maxFrameSize int, steps []transitionStageStep) []float32 {
 	t.Helper()
 	binPath, err := transitionStageRefHelper.Path(func() (string, error) {
-		return buildMultistreamFloatShadowReferenceHelper(libopustest.CHelperConfig{
+		return buildMultistreamReferenceHelper(libopustest.CHelperConfig{
 			Label:      "multistream transition PLC stage reference",
 			OutputBase: "gopus_multistream_transition_plc_stage",
 			SourceFile: "libopus_refdecode_single.c",
@@ -1130,32 +1160,32 @@ func TestTransitionPLCStageGainMatchesLibopus(t *testing.T) {
 	if prevDuration != spec.frameSize || nextDuration != spec.frameSize {
 		t.Fatalf("transition packet durations=(%d,%d), want both %d samples/channel", prevDuration, nextDuration, spec.frameSize)
 	}
-	if prevTOC.stereo != (channels == 2) || nextTOC.stereo != (channels == 2) {
-		t.Fatalf("transition packet stereo flags=(%t,%t), want both true for %d-channel stream", prevTOC.stereo, nextTOC.stereo, channels)
+	if prevTOC.Stereo != (channels == 2) || nextTOC.Stereo != (channels == 2) {
+		t.Fatalf("transition packet stereo flags=(%t,%t), want both true for %d-channel stream", prevTOC.Stereo, nextTOC.Stereo, channels)
 	}
 	t.Logf("strict transition cohort: prior(mode=%d bw=%d stereo=%t duration=%d), target(mode=%d bw=%d stereo=%t duration=%d), channels=%d",
-		prevTOC.mode, prevTOC.bandwidth, prevTOC.stereo, prevDuration,
-		nextTOC.mode, nextTOC.bandwidth, nextTOC.stereo, nextDuration, channels)
+		prevTOC.Mode, prevTOC.Bandwidth, prevTOC.Stereo, prevDuration,
+		nextTOC.Mode, nextTOC.Bandwidth, nextTOC.Stereo, nextDuration, channels)
 
 	for _, gainQ8 := range []int{0, transitionStageGainQ8} {
 		t.Run(fmt.Sprintf("gain_%d", gainQ8), func(t *testing.T) {
-			state := newStreamDecoder(transitionStageSampleRate, channels)
+			state := newSingleStream(t, transitionStageSampleRate, channels)
 			if err := state.SetGain(gainQ8); err != nil {
 				t.Fatalf("SetGain(%d): %v", gainQ8, err)
 			}
-			previous, err := state.Decode(prevPacket, spec.frameSize)
+			previous, err := state.decode(prevPacket, spec.frameSize)
 			if err != nil {
 				t.Fatalf("decode preceding elementary packet: %v", err)
 			}
-			if int(state.lastMode) != prevTOC.mode || int(state.lastBandwidth) != prevTOC.bandwidth || state.lastPacketStereo != prevTOC.stereo {
+			if state.PrevMode != prevTOC.Mode || state.LastBandwidth != prevTOC.Bandwidth || state.PrevPacketStereo != prevTOC.Stereo {
 				t.Fatalf("Go previous decode state=(mode=%d bw=%d stereo=%t), TOC=(mode=%d bw=%d stereo=%t)",
-					state.lastMode, state.lastBandwidth, state.lastPacketStereo, prevTOC.mode, prevTOC.bandwidth, prevTOC.stereo)
+					state.PrevMode, state.LastBandwidth, state.PrevPacketStereo, prevTOC.Mode, prevTOC.Bandwidth, prevTOC.Stereo)
 			}
-			if state.prevRedundancy {
+			if state.PrevRedundancy {
 				t.Fatal("previous stream packet reports redundancy; standalone NULL decode would not match the recursive transition call")
 			}
 
-			got, err := state.transitionPLCToFloat32(transitionStageF5, prevTOC.mode, prevTOC.bandwidth, prevTOC.stereo)
+			got, err := state.decode(nil, transitionStageF5)
 			if err != nil {
 				t.Fatalf("decode Go transition PLC stage: %v", err)
 			}
@@ -1169,8 +1199,8 @@ func TestTransitionPLCStageGainMatchesLibopus(t *testing.T) {
 				t.Fatalf("paired C/Go sequence lengths: preceding Go=%d, C=%d; want %d + %d samples (C previous packet + PLC step)",
 					len(previous), len(refPCM), previousSamples, stageSamples)
 			}
-			assertTransitionStagePCMExact(t, previous, refPCM[:previousSamples], fmt.Sprintf("gain=%d preceding packet mode=%d", gainQ8, prevTOC.mode))
-			assertTransitionStagePCMExact(t, got, refPCM[previousSamples:], fmt.Sprintf("gain=%d previous-mode=%d", gainQ8, prevTOC.mode))
+			assertTransitionStagePCMExact(t, previous, refPCM[:previousSamples], fmt.Sprintf("gain=%d preceding packet mode=%d", gainQ8, prevTOC.Mode))
+			assertTransitionStagePCMExact(t, got, refPCM[previousSamples:], fmt.Sprintf("gain=%d previous-mode=%d", gainQ8, prevTOC.Mode))
 		})
 	}
 }
@@ -1223,16 +1253,16 @@ func TestCELTTransitionPLCStageHasInnerAndOuterGainChecks(t *testing.T) {
 	}
 }
 
-// TestCELTTransitionFadeReplaysMatchedLibopus applies both multiplication
-// orders to the actual transition PLC and main Hybrid buffers. The C frame
-// selects the ordering used by src/opus_decoder.c smooth_fade on this build.
+// TestCELTTransitionFadeReplaysMatchedLibopus applies src/opus_decoder.c
+// smooth_fade, in this build's arithmetic, to the actual transition PLC and main
+// Hybrid buffers and compares the result with the C frame.
 func TestCELTTransitionFadeReplaysMatchedLibopus(t *testing.T) {
 	libopustest.RequireOracle(t)
 	const channels = 2
 	spec, ref := encodeTransitionGainRegressionInput(t)
 	prevPacket, nextPacket, _, nextTOC := firstTransitionStreamPackets(t, ref.packets)
-	if nextTOC.mode != streamModeHybrid {
-		t.Fatalf("target mode=%d, want Hybrid", nextTOC.mode)
+	if nextTOC.Mode != types.ModeHybrid {
+		t.Fatalf("target mode=%d, want Hybrid", nextTOC.Mode)
 	}
 	want := decodeTransitionSequenceWithLibopus(t, transitionStageSampleRate, channels, 0, spec.frameSize, []transitionDecodeStep{
 		{packet: prevPacket, frameSize: spec.frameSize},
@@ -1248,57 +1278,29 @@ func TestCELTTransitionFadeReplaysMatchedLibopus(t *testing.T) {
 				i, want[i].samples, len(want[i].pcm), spec.frameSize, perFrame)
 		}
 	}
-	state := newStreamDecoder(transitionStageSampleRate, channels)
-	if _, err := state.Decode(prevPacket, spec.frameSize); err != nil {
+	// The transition audio is the 5 ms concealment of the previous mode. A
+	// CELT-to-Hybrid frame without redundancy resets SILK and CELT, so its main
+	// audio before the crossfade equals a fresh decoder's.
+	state := newSingleStream(t, transitionStageSampleRate, channels)
+	if _, err := state.decode(prevPacket, spec.frameSize); err != nil {
 		t.Fatal(err)
 	}
-	parsed, err := parseOpusPacket(nextPacket, false)
+	transition, err := state.decode(nil, transitionStageF5)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(parsed.frames) != 1 {
-		t.Fatalf("target has %d frames, want one", len(parsed.frames))
-	}
-	state.recordDecodeCall(spec.frameSize, len(nextPacket))
-	ts := transitionState{
-		active:           true,
-		prevMode:         int(state.lastMode),
-		prevBW:           int(state.lastBandwidth),
-		prevStereo:       state.lastPacketStereo,
-		pendingTransSize: transitionStageF5,
-	}
-	main, err := state.decodeHybridToFloat32(parsed.frames[0], spec.frameSize, nextTOC, &ts)
+	main, err := newSingleStream(t, transitionStageSampleRate, channels).decode(nextPacket, spec.frameSize)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(main) != perFrame || len(ts.pcm) != transitionStageF5*channels {
-		t.Fatalf("actual main/transition buffers have lengths %d/%d", len(main), len(ts.pcm))
+	if len(main) != perFrame || len(transition) != transitionStageF5*channels {
+		t.Fatalf("main/transition buffers have lengths %d/%d", len(main), len(transition))
 	}
 	f2_5 := transitionStageF5 / 2
-	window := celt.GetWindowBufferF32(f2_5)
-	fused := append([]float32(nil), main...)
-	rounded := append([]float32(nil), main...)
-	copy(fused[:f2_5*channels], ts.pcm[:f2_5*channels])
-	copy(rounded[:f2_5*channels], ts.pcm[:f2_5*channels])
-	for i := range f2_5 {
-		w := streamSmoothFadeMul(window[i], window[i])
-		oneMinus := streamSmoothFadeSub(1, w)
-		for ch := range channels {
-			idx := (f2_5+i)*channels + ch
-			other := streamSmoothFadeMul(oneMinus, ts.pcm[idx])
-			fused[idx] = streamSmoothFadeMulAdd(w, main[idx], other)
-			rounded[idx] = streamSmoothFadeMul(w, main[idx]) + other
-		}
-	}
-	cFrame := want[1].pcm
-	assertTransitionStagePCMExact(t, fused[:transitionStageF5*channels], cFrame[:transitionStageF5*channels], "actual-buffer fused transition window")
-	roundedDifferences := 0
-	for i := f2_5 * channels; i < transitionStageF5*channels; i++ {
-		if math.Float32bits(rounded[i]) != math.Float32bits(cFrame[i]) {
-			roundedDifferences++
-		}
-	}
-	t.Logf("crossfade samples differing under separately rounded first product: %d", roundedDifferences)
+	overlap := f2_5 * channels
+	got := append([]float32(nil), transition[:2*overlap]...)
+	replayTransitionFade(t, got[overlap:], transition[overlap:2*overlap], main[overlap:2*overlap], want[1].pcm[overlap:2*overlap], f2_5, channels)
+	assertTransitionStagePCMExact(t, got, want[1].pcm[:2*overlap], "actual-buffer transition window")
 }
 
 var silkToCELTTransitionPackets = []struct {
@@ -1350,9 +1352,9 @@ func TestSILKToCELTTransitionPLCMatchesLibopus(t *testing.T) {
 			}
 
 			want := decodeTransitionSequenceWithLibopus(t, sampleRate, 1, 0, tc.frameSize, steps)
-			dec := newStreamDecoder(sampleRate, 1)
+			dec := newSingleStream(t, sampleRate, 1)
 			for i, packet := range packets {
-				got, err := dec.Decode(packet, tc.frameSize)
+				got, err := dec.decode(packet, tc.frameSize)
 				if err != nil {
 					t.Fatalf("frame %d: %v", i, err)
 				}
@@ -1370,9 +1372,9 @@ func TestSILKToCELTTransitionPLCMatchesLibopus(t *testing.T) {
 					stageSteps := append([]transitionDecodeStep(nil), steps[:tc.target]...)
 					stageSteps = append(stageSteps, transitionDecodeStep{frameSize: plcSize})
 					stageWant := decodeTransitionSequenceWithLibopus(t, sampleRate, 1, 0, tc.frameSize, stageSteps)
-					stageDec := newStreamDecoder(sampleRate, 1)
+					stageDec := newSingleStream(t, sampleRate, 1)
 					for i := range tc.target {
-						got, err := stageDec.Decode(packets[i], tc.frameSize)
+						got, err := stageDec.decode(packets[i], tc.frameSize)
 						if err != nil {
 							t.Fatalf("history frame %d: %v", i, err)
 						}
@@ -1382,10 +1384,10 @@ func TestSILKToCELTTransitionPLCMatchesLibopus(t *testing.T) {
 						}
 						assertTransitionStagePCMExact(t, got, stageWant[i].pcm, fmt.Sprintf("history frame %d", i))
 					}
-					if stageDec.lastMode != streamModeSILK {
-						t.Fatalf("previous mode=%d want SILK", stageDec.lastMode)
+					if stageDec.PrevMode != types.ModeSILK {
+						t.Fatalf("previous mode=%d want SILK", stageDec.PrevMode)
 					}
-					got, err := stageDec.transitionPLCToFloat32(plcSize, int(stageDec.lastMode), int(stageDec.lastBandwidth), stageDec.lastPacketStereo)
+					got, err := stageDec.decode(nil, plcSize)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -1413,7 +1415,7 @@ func TestSILKPLCDurationChangesMatchLibopus(t *testing.T) {
 					packets := encodeModeSwitchSingleStreamPacketsWithSILKBandwidth(
 						t, channels, goodSize, []encoder.Mode{encoder.ModeSILK, encoder.ModeSILK}, bandwidth)
 					for i, packet := range packets {
-						if got := streamModeOfPacket(packet); got != streamModeSILK {
+						if got := streamModeOfPacket(t, packet); got != types.ModeSILK {
 							t.Fatalf("packet %d mode=%d want SILK", i, got)
 						}
 					}
@@ -1423,9 +1425,9 @@ func TestSILKPLCDurationChangesMatchLibopus(t *testing.T) {
 						{packet: packets[1], frameSize: goodSize},
 					}
 					want := decodeTransitionSequenceWithLibopus(t, sampleRate, channels, 0, max(goodSize, lossSize), steps)
-					dec := newStreamDecoder(sampleRate, channels)
+					dec := newSingleStream(t, sampleRate, channels)
 					for i, step := range steps {
-						got, err := dec.Decode(step.packet, step.frameSize)
+						got, err := dec.decode(step.packet, step.frameSize)
 						if err != nil {
 							t.Fatalf("step %d: %v", i, err)
 						}

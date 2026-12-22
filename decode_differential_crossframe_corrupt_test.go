@@ -12,8 +12,11 @@ import (
 	"github.com/thesyncim/gopus/internal/extsupport"
 	"github.com/thesyncim/gopus/internal/libopustest"
 	"github.com/thesyncim/gopus/internal/libopustooling"
+	"github.com/thesyncim/gopus/internal/opusmath"
+	"github.com/thesyncim/gopus/internal/opuspacket"
 	"github.com/thesyncim/gopus/internal/qualitycompare"
 	"github.com/thesyncim/gopus/internal/rangecoding"
+	"github.com/thesyncim/gopus/internal/streamdec"
 	"github.com/thesyncim/gopus/types"
 	"io"
 	"math"
@@ -2175,7 +2178,7 @@ func TestDecodeGainLinearMatchesLibopusCELTExp2(t *testing.T) {
 		libopustest.HelperUnavailable(t, "CELT exp2 decode gain", err)
 	}
 	for i, gain := range gains {
-		got := decodeGainLinear(gain)
+		got := streamdec.DecodeGainLinear(int32(gain))
 		if math.Float32bits(got) != math.Float32bits(want[i]) {
 			t.Fatalf("decodeGainLinear(%d)=%08x(%g) want %08x(%g)", gain, math.Float32bits(got), got, math.Float32bits(want[i]), want[i])
 		}
@@ -2528,11 +2531,11 @@ func TestDecodeWithFECNoLBRRAPIRatePCMMatchesLibopus(t *testing.T) {
 			packet := tc.packet(t, channels)
 			toc := ParseTOC(packet[0])
 			if toc.Mode == ModeSILK || toc.Mode == ModeHybrid {
-				firstFrameData, err := extractFirstFramePayload(packet, toc)
+				firstFrameData, err := opuspacket.FirstFrame(packet, opuspacket.TOC(toc))
 				if err != nil {
 					t.Fatalf("%s ch=%d extract first frame: %v", tc.name, channels, err)
 				}
-				if packetHasLBRR(firstFrameData, toc) {
+				if opuspacket.HasLBRR(firstFrameData, opuspacket.TOC(toc)) {
 					t.Fatalf("%s ch=%d test packet unexpectedly contains LBRR", tc.name, channels)
 				}
 			}
@@ -2607,11 +2610,11 @@ func TestDecodeWithFECNoLBRRRequestedDurationMatchesLibopus(t *testing.T) {
 			if toc.Mode != ModeSILK && toc.Mode != ModeHybrid {
 				t.Fatalf("%s recovery mode=%v want SILK or Hybrid", tc.name, toc.Mode)
 			}
-			firstFrameData, err := extractFirstFramePayload(recoveryPacket, toc)
+			firstFrameData, err := opuspacket.FirstFrame(recoveryPacket, opuspacket.TOC(toc))
 			if err != nil {
 				t.Fatalf("%s ch=%d extract first frame: %v", tc.name, channels, err)
 			}
-			if packetHasLBRR(firstFrameData, toc) {
+			if opuspacket.HasLBRR(firstFrameData, opuspacket.TOC(toc)) {
 				t.Fatalf("%s ch=%d recovery packet unexpectedly contains LBRR", tc.name, channels)
 			}
 
@@ -3439,9 +3442,9 @@ func TestDecodeSILKUsesAPIRatePacketDuration(t *testing.T) {
 		if toc.Stereo != (channels == 2) {
 			t.Fatalf("channels=%d packet stereo=%v", channels, toc.Stereo)
 		}
-		if first, err := extractFirstFramePayload(packet, toc); err != nil {
+		if first, err := opuspacket.FirstFrame(packet, opuspacket.TOC(toc)); err != nil {
 			t.Fatalf("channels=%d extract first frame: %v", channels, err)
-		} else if packetHasLBRR(first, toc) {
+		} else if opuspacket.HasLBRR(first, opuspacket.TOC(toc)) {
 			t.Fatalf("channels=%d test packet unexpectedly contains LBRR", channels)
 		}
 
@@ -5244,12 +5247,12 @@ func TestDecoder_InDTX(t *testing.T) {
 		t.Fatal("InDTX()=true before any packet")
 	}
 
-	dec.lastDataLen = 2
+	dec.dec.LastDataLen = 2
 	if !dec.InDTX() {
 		t.Fatal("InDTX()=false for 2-byte packet length")
 	}
 
-	dec.lastDataLen = 3
+	dec.dec.LastDataLen = 3
 	if dec.InDTX() {
 		t.Fatal("InDTX()=true for 3-byte packet length")
 	}
@@ -5287,10 +5290,10 @@ func TestDecoder_ComplexityControl(t *testing.T) {
 	if got := dec.Complexity(); got != 7 {
 		t.Fatalf("Complexity()=%d want 7", got)
 	}
-	if got := dec.celtDecoder.Complexity(); got != 7 {
+	if got := dec.dec.CELT.Complexity(); got != 7 {
 		t.Fatalf("CELT Complexity()=%d want 7", got)
 	}
-	if got := dec.hybridDecoder.Complexity(); got != 7 {
+	if got := dec.dec.Hybrid.Complexity(); got != 7 {
 		t.Fatalf("Hybrid Complexity()=%d want 7", got)
 	}
 
@@ -5406,7 +5409,7 @@ func TestDecoder_GainAppliedToDecodeOutput(t *testing.T) {
 	}
 
 	gotRatio := gainRMS / baseRMS
-	wantRatio := float64(decodeGainLinear(256))
+	wantRatio := float64(streamdec.DecodeGainLinear(256))
 	if celtIntegerPLCActive {
 		// src/opus_decoder.c:opus_decode_frame clamps gained opus_res to
 		// +/-32767 before RES2FLOAT divides by 2^23. This packet reaches
@@ -5451,7 +5454,7 @@ func TestDecoder_PitchGetter(t *testing.T) {
 	}
 
 	got := dec.Pitch()
-	want := dec.celtDecoder.PostfilterPeriod()
+	want := dec.dec.CELT.PostfilterPeriod()
 	if got != want {
 		t.Fatalf("CELT Pitch()=%d want=%d", got, want)
 	}
@@ -5481,10 +5484,10 @@ func TestDecoder_PitchGetter(t *testing.T) {
 		t.Fatalf("SILK Decode error: %v", err)
 	}
 	want = 0
-	if dec.silkDecoder.GetLastSignalType() == 2 {
-		want = dec.silkDecoder.GetLagPrev() * 3
+	if dec.dec.SILK.GetLastSignalType() == 2 {
+		want = dec.dec.SILK.GetLagPrev() * 3
 		if want <= 0 {
-			t.Fatalf("SILK lagPrev=%d produced invalid pitch", dec.silkDecoder.GetLagPrev())
+			t.Fatalf("SILK lagPrev=%d produced invalid pitch", dec.dec.SILK.GetLagPrev())
 		}
 	}
 	if got := dec.Pitch(); got != want {
@@ -5499,7 +5502,7 @@ func TestDecoder_PitchGetter(t *testing.T) {
 		{12, 4},
 		{16, 3},
 	} {
-		if got := silkPitchScale(tc.rateKHz); got != tc.want {
+		if got := streamdec.SilkPitchScale(tc.rateKHz); got != tc.want {
 			t.Fatalf("silkPitchScale(%d)=%d want=%d", tc.rateKHz, got, tc.want)
 		}
 	}
@@ -6029,7 +6032,7 @@ func TestDecodeErrorCode_InvalidPacketPropagatesFromInt16(t *testing.T) {
 	}
 }
 
-func buildSingleFramePacketWithExtensionsForTest(t *testing.T, packet []byte, extensions []packetExtensionData) []byte {
+func buildSingleFramePacketWithExtensionsForTest(t *testing.T, packet []byte, extensions []opuspacket.Extension) []byte {
 	t.Helper()
 
 	if len(packet) < 2 {
@@ -6060,7 +6063,7 @@ func buildMalformedSingleFrameExtensionPacketForTest(t *testing.T, packet []byte
 
 func TestDecoderDecodeValidUnknownExtensionMatchesBasePacket(t *testing.T) {
 	base := minimalHybridTestPacket20ms()
-	extended := buildSingleFramePacketWithExtensionsForTest(t, base, []packetExtensionData{
+	extended := buildSingleFramePacketWithExtensionsForTest(t, base, []opuspacket.Extension{
 		{ID: 60, Frame: 0, Data: []byte{0x42}},
 	})
 
@@ -6187,8 +6190,8 @@ func TestDecoderCELTExtraQEXTExtensionMatchesBasePacket(t *testing.T) {
 	}
 
 	base := makeValidCELTPacketForExtensionTest(t)
-	extended := buildSingleFramePacketWithExtensionsForTest(t, base, []packetExtensionData{
-		{ID: qextPacketExtensionID, Frame: 0, Data: []byte{0x29, 0x17, 0xA4, 0x53}},
+	extended := buildSingleFramePacketWithExtensionsForTest(t, base, []opuspacket.Extension{
+		{ID: opuspacket.QEXTExtensionID, Frame: 0, Data: []byte{0x29, 0x17, 0xA4, 0x53}},
 	})
 
 	for _, ignore := range []bool{false, true} {
@@ -6551,7 +6554,7 @@ func TestDecodeInt16PLCEqualsFloat32PLCQuantized(t *testing.T) {
 
 						// PLC frame: int16 must equal float32ToInt16NoSoftClip(float32 PLC).
 						// This uses the same quantization path as DecodeInt16 internally.
-						float32ToInt16NoSoftClip(wantBuf, bufF, nF, channels)
+						streamdec.Float32ToInt16NoSoftClip(wantBuf, bufF, nF, channels)
 						for j := 0; j < n16*channels; j++ {
 							if buf16[j] != wantBuf[j] {
 								t.Fatalf("step[%d] sample[%d]: DecodeInt16=%d want quantize(Decode=%g)=%d",
@@ -6905,7 +6908,7 @@ func TestDecodeInt16PLCSelfConsistencyWarmupN(t *testing.T) {
 				}
 
 				// Convert float32 PLC output using the same path as DecodeInt16.
-				float32ToInt16NoSoftClip(wantBuf, bufF, nF, channels)
+				streamdec.Float32ToInt16NoSoftClip(wantBuf, bufF, nF, channels)
 				for j := 0; j < n16*channels; j++ {
 					if buf16[j] != wantBuf[j] {
 						t.Fatalf("sample[%d]: DecodeInt16=%d want quantize(Decode=%g)=%d",
@@ -8770,11 +8773,11 @@ func TestNewDecoder_DefaultMaxPacketLimits(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewDecoder() unexpected error: %v", err)
 	}
-	if dec.maxPacketSamples != defaultMaxPacketSamples {
-		t.Fatalf("maxPacketSamples=%d want %d", dec.maxPacketSamples, defaultMaxPacketSamples)
+	if dec.dec.MaxPacketSamples() != defaultMaxPacketSamples {
+		t.Fatalf("maxPacketSamples=%d want %d", dec.dec.MaxPacketSamples(), defaultMaxPacketSamples)
 	}
-	if dec.maxPacketBytes != defaultMaxPacketBytes {
-		t.Fatalf("maxPacketBytes=%d want %d", dec.maxPacketBytes, defaultMaxPacketBytes)
+	if dec.dec.MaxPacketBytes() != defaultMaxPacketBytes {
+		t.Fatalf("maxPacketBytes=%d want %d", dec.dec.MaxPacketBytes(), defaultMaxPacketBytes)
 	}
 }
 
@@ -8868,14 +8871,14 @@ func TestDecoder_Decode_Int16(t *testing.T) {
 
 func TestDecodeFloatClearsSoftClipMemOnPacket(t *testing.T) {
 	dec := newMonoTestDecoder(t)
-	dec.softClipMem[0] = 0.25
+	dec.dec.SoftClipMem[0] = 0.25
 
-	pcm := make([]float32, dec.maxPacketSamples*int(dec.channels))
+	pcm := make([]float32, dec.dec.MaxPacketSamples()*int(dec.Channels()))
 	if _, err := dec.Decode(minimalHybridTestPacket20ms(), pcm); err != nil {
 		t.Fatalf("Decode packet error: %v", err)
 	}
-	if dec.softClipMem[0] != 0 || dec.softClipMem[1] != 0 {
-		t.Fatalf("Decode packet softClipMem=%v want zeroed", dec.softClipMem)
+	if dec.dec.SoftClipMem[0] != 0 || dec.dec.SoftClipMem[1] != 0 {
+		t.Fatalf("Decode packet softClipMem=%v want zeroed", dec.dec.SoftClipMem)
 	}
 }
 
@@ -8885,14 +8888,14 @@ func TestDecodeInt16PLCPreservesSoftClipMem(t *testing.T) {
 		t.Fatalf("NewDecoder error: %v", err)
 	}
 	want := [2]float32{0.25, -0.125}
-	dec.softClipMem = want
+	dec.dec.SoftClipMem = want
 
-	pcm := make([]int16, dec.maxPacketSamples*int(dec.channels))
+	pcm := make([]int16, dec.dec.MaxPacketSamples()*int(dec.Channels()))
 	if _, err := dec.DecodeInt16(nil, pcm); err != nil {
 		t.Fatalf("DecodeInt16 PLC error: %v", err)
 	}
-	if dec.softClipMem != want {
-		t.Fatalf("DecodeInt16 PLC softClipMem=%v want %v", dec.softClipMem, want)
+	if dec.dec.SoftClipMem != want {
+		t.Fatalf("DecodeInt16 PLC softClipMem=%v want %v", dec.dec.SoftClipMem, want)
 	}
 }
 
@@ -9223,7 +9226,7 @@ func TestExtractFirstFramePayloadCode3VBROneFrameWithPadding(t *testing.T) {
 	packet := append([]byte{0x43, 0xC1, 0x03}, []byte{0x4D, 0x66, 0xDD, 0x53, 0xE3}...)
 	packet = append(packet, 0x00, 0x00, 0x00)
 
-	firstFrameData, err := extractFirstFramePayload(packet, ParseTOC(packet[0]))
+	firstFrameData, err := opuspacket.FirstFrame(packet, opuspacket.ParseTOC(packet[0]))
 	if err != nil {
 		t.Fatalf("extractFirstFramePayload error: %v", err)
 	}
@@ -9612,7 +9615,7 @@ func TestLibopusCELTTracePostfilterStateMatchesDecoder(t *testing.T) {
 	if _, err := dec.Decode(packet, out); err != nil {
 		t.Fatalf("Decode good: %v", err)
 	}
-	goodState := dec.celtDecoder.PostfilterState()
+	goodState := dec.dec.CELT.PostfilterState()
 	if got, want := goodState.Period, goodTrace.postfilter; got != want {
 		t.Fatalf("good postfilterPeriod=%d want libopus %d", got, want)
 	}
@@ -9634,7 +9637,7 @@ func TestLibopusCELTTracePostfilterStateMatchesDecoder(t *testing.T) {
 	if _, err := dec.Decode(nil, out); err != nil {
 		t.Fatalf("Decode loss: %v", err)
 	}
-	lossState := dec.celtDecoder.PostfilterState()
+	lossState := dec.dec.CELT.PostfilterState()
 	if got, want := lossState.Period, lossTrace.postfilter; got != want {
 		t.Fatalf("loss postfilterPeriod=%d want libopus %d", got, want)
 	}
@@ -9682,7 +9685,7 @@ func TestLibopusCELTTracePLCStateMatchesDecoder(t *testing.T) {
 		t.Fatalf("Decode loss: %v", err)
 	}
 
-	state := dec.celtDecoder.SnapshotPLCState()
+	state := dec.dec.CELT.SnapshotPLCState()
 	if state.LossDuration != trace.lossDuration {
 		t.Fatalf("lossDuration=%d want libopus %d", state.LossDuration, trace.lossDuration)
 	}
@@ -9725,7 +9728,7 @@ func TestLibopusCELTTraceEnergyStateMatchesDecoder(t *testing.T) {
 	if _, err := dec.Decode(packet, out); err != nil {
 		t.Fatalf("Decode: %v", err)
 	}
-	gotEnergy := dec.celtDecoder.PrevEnergy()
+	gotEnergy := dec.dec.CELT.PrevEnergy()
 	if len(trace.oldBandE) < len(gotEnergy) {
 		t.Fatalf("trace oldBandE len=%d want at least %d", len(trace.oldBandE), len(gotEnergy))
 	}
@@ -9816,8 +9819,8 @@ func TestDecodeWithFECFallbackUsesActiveSILKStateAfterDTX(t *testing.T) {
 								if got := dec.FinalRange(); got != want[i].FinalRange {
 									t.Fatalf("call %d range=%08x C=%08x", i, got, want[i].FinalRange)
 								}
-								if fixture.name == "hybrid" && (dec.prevMode != ModeHybrid || dec.prevRedundancy) {
-									t.Fatalf("call %d must retain Hybrid concealment: mode=%v redundancy=%t", i, dec.prevMode, dec.prevRedundancy)
+								if fixture.name == "hybrid" && (dec.dec.PrevMode != ModeHybrid || dec.dec.PrevRedundancy) {
+									t.Fatalf("call %d must retain Hybrid concealment: mode=%v redundancy=%t", i, dec.dec.PrevMode, dec.dec.PrevRedundancy)
 								}
 							}
 						}
@@ -10380,7 +10383,7 @@ func isPartialMultiFrameLBRR(t *testing.T, packet []byte) bool {
 	if toc.Mode == ModeCELT || toc.FrameSize <= 960 {
 		return false
 	}
-	first, err := extractFirstFramePayload(packet, toc)
+	first, err := opuspacket.FirstFrame(packet, opuspacket.TOC(toc))
 	if err != nil || len(first) == 0 {
 		return false
 	}
@@ -10409,7 +10412,7 @@ func hasMissingLBRRPrefixBeforePresentFrame(t *testing.T, packet []byte) bool {
 	if toc.Mode == ModeCELT || toc.FrameSize <= 960 {
 		return false
 	}
-	first, err := extractFirstFramePayload(packet, toc)
+	first, err := opuspacket.FirstFrame(packet, opuspacket.TOC(toc))
 	if err != nil || len(first) == 0 {
 		return false
 	}
@@ -11164,8 +11167,8 @@ func TestDecodeWithFECPreviousCELTRedundancyFallbackMatchesSelectedLibopus(t *te
 					pcm16 := make([]int16, packetFrameSize*channels)
 					pcm24 := make([]int32, packetFrameSize*channels)
 					for step := range steps {
-						if step == 3 && (!dec.haveDecoded || dec.prevMode != ModeHybrid || !dec.prevRedundancy) {
-							t.Fatalf("redundancy seed state haveDecoded=%v prevMode=%v prevRedundancy=%v; want decoded Hybrid with CELT redundancy", dec.haveDecoded, dec.prevMode, dec.prevRedundancy)
+						if step == 3 && (!dec.dec.HaveDecoded || dec.dec.PrevMode != ModeHybrid || !dec.dec.PrevRedundancy) {
+							t.Fatalf("redundancy seed state haveDecoded=%v prevMode=%v prevRedundancy=%v; want decoded Hybrid with CELT redundancy", dec.dec.HaveDecoded, dec.dec.PrevMode, dec.dec.PrevRedundancy)
 						}
 						frameSize := int(steps[step].FrameSize)
 						outputLength := frameSize * channels
@@ -11234,8 +11237,8 @@ func TestDecodeWithFECPreviousCELTRedundancyFallbackMatchesSelectedLibopus(t *te
 								}
 							}
 						}
-						if step == 3 && (dec.prevMode != ModeCELT || dec.prevRedundancy) {
-							t.Fatalf("post-fallback state prevMode=%v prevRedundancy=%v, want CELT with redundancy consumed", dec.prevMode, dec.prevRedundancy)
+						if step == 3 && (dec.dec.PrevMode != ModeCELT || dec.dec.PrevRedundancy) {
+							t.Fatalf("post-fallback state prevMode=%v prevRedundancy=%v, want CELT with redundancy consumed", dec.dec.PrevMode, dec.dec.PrevRedundancy)
 						}
 					}
 				})
@@ -11507,7 +11510,7 @@ func TestDecoderPitchAfterSILKRateResetMatchesSelectedLibopus(t *testing.T) {
 	if got := dec.Pitch(); got != int(want[1].pitch) {
 		t.Fatalf("rate-reset FEC pitch=%d C=%d", got, want[1].pitch)
 	}
-	if got := dec.silkDecoder.GetLastSignalType(); got != 0 {
+	if got := dec.dec.SILK.GetLastSignalType(); got != 0 {
 		t.Fatalf("SILK last signal type after rate-reset PLC=%d, want inactive", got)
 	}
 }
@@ -11897,9 +11900,9 @@ func TestDecodeWithFECEnforcesMaxPacketBytesWithoutChangingState(t *testing.T) {
 	if n, err := dec.DecodeWithFEC(packet, pcm, true); n != 0 || err != ErrPacketTooLarge {
 		t.Fatalf("DecodeWithFEC oversized packet=(%d,%v), want (0,%v)", n, err, ErrPacketTooLarge)
 	}
-	if dec.lastPacketMode != fresh.lastPacketMode || dec.lastBandwidth != fresh.lastBandwidth ||
-		dec.lastPacketDuration != fresh.lastPacketDuration || dec.lastFrameSize != fresh.lastFrameSize ||
-		dec.FinalRange() != fresh.FinalRange() || dec.hasFEC {
+	if dec.dec.LastPacketMode != fresh.dec.LastPacketMode || dec.dec.LastBandwidth != fresh.dec.LastBandwidth ||
+		dec.dec.State.LastPacketDuration != fresh.dec.State.LastPacketDuration || dec.dec.LastFrameSize != fresh.dec.LastFrameSize ||
+		dec.FinalRange() != fresh.FinalRange() || dec.dec.FEC.Valid {
 		t.Fatal("rejected oversized FEC packet changed decoder state")
 	}
 
@@ -11976,7 +11979,7 @@ func TestDecodeWithFEC_CELTNoFEC(t *testing.T) {
 	}
 
 	// Check that no FEC data was stored (CELT doesn't have LBRR)
-	if dec.hasFEC {
+	if dec.dec.FEC.Valid {
 		t.Error("hasFEC should be false after CELT packet decode")
 	}
 
@@ -12016,7 +12019,7 @@ func TestDecodeWithFEC_SILKNoLBRRDoesNotStoreFEC(t *testing.T) {
 		t.Fatalf("Decode SILK packet error: %v", err)
 	}
 
-	if dec.hasFEC {
+	if dec.dec.FEC.Valid {
 		t.Error("hasFEC should be false after SILK packet without LBRR")
 	}
 
@@ -12027,11 +12030,6 @@ func TestStoreFECData_ReusesBackingBuffer(t *testing.T) {
 	dec, err := NewDecoder(DefaultDecoderConfig(48000, 1))
 	if err != nil {
 		t.Fatalf("NewDecoder error: %v", err)
-	}
-
-	initialCap := cap(dec.fecData)
-	if initialCap == 0 {
-		t.Fatal("expected preallocated fecData backing buffer")
 	}
 
 	toc := TOC{
@@ -12051,20 +12049,17 @@ func TestStoreFECData_ReusesBackingBuffer(t *testing.T) {
 	packetSmall[0] |= 0x40
 	packetLarge[0] |= 0x40
 
-	dec.storeFECData(packetSmall, toc, 1, 960)
-	if cap(dec.fecData) != initialCap {
-		t.Fatalf("fecData cap changed after small packet: got %d want %d", cap(dec.fecData), initialCap)
+	if allocs := testing.AllocsPerRun(10, func() {
+		dec.dec.StoreFECData(packetSmall, opuspacket.TOC(toc), 1, 960)
+		dec.dec.StoreFECData(packetLarge, opuspacket.TOC(toc), 1, 960)
+	}); allocs != 0 {
+		t.Fatalf("staging FEC packets allocates %.0f times, want 0", allocs)
 	}
-
-	dec.storeFECData(packetLarge, toc, 1, 960)
-	if cap(dec.fecData) != initialCap {
-		t.Fatalf("fecData cap changed after large packet: got %d want %d", cap(dec.fecData), initialCap)
+	if len(dec.dec.FEC.Data) != len(packetLarge) {
+		t.Fatalf("fecData len = %d, want %d", len(dec.dec.FEC.Data), len(packetLarge))
 	}
-	if len(dec.fecData) != len(packetLarge) {
-		t.Fatalf("fecData len = %d, want %d", len(dec.fecData), len(packetLarge))
-	}
-	if dec.fecData[0] != packetLarge[0] || dec.fecData[len(dec.fecData)-1] != packetLarge[len(packetLarge)-1] {
-		t.Fatal("fecData content mismatch after copy")
+	if dec.dec.FEC.Data[0] != packetLarge[0] || dec.dec.FEC.Data[len(dec.dec.FEC.Data)-1] != packetLarge[len(packetLarge)-1] {
+		t.Fatal("fecData content mismatch")
 	}
 }
 
@@ -12073,17 +12068,17 @@ func TestStoreFECData_NoLBRRClearsState(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewDecoder error: %v", err)
 	}
-	dec.hasFEC = true
-	dec.fecData = append(dec.fecData[:0], 0x40, 0x01)
-	dec.fecMode = ModeSILK
+	dec.dec.FEC.Valid = true
+	dec.dec.FEC.Data = append(dec.dec.FEC.Data[:0], 0x40, 0x01)
+	dec.dec.FEC.Mode = ModeSILK
 
 	toc := TOC{
 		Mode:      ModeSILK,
 		Bandwidth: BandwidthWideband,
 		FrameSize: 960,
 	}
-	dec.storeFECData([]byte{0x00, 0x01}, toc, 1, 960)
-	if dec.hasFEC {
+	dec.dec.StoreFECData([]byte{0x00, 0x01}, opuspacket.TOC(toc), 1, 960)
+	if dec.dec.FEC.Valid {
 		t.Fatal("storeFECData kept FEC armed for packet without LBRR")
 	}
 }
@@ -12096,16 +12091,16 @@ func TestDecodeFECFrame_BufferSizingUsesSingleFrame(t *testing.T) {
 
 	// Simulate stored FEC metadata from a 2-frame packet. decode_fec should still
 	// only require one frame of output buffer.
-	dec.hasFEC = true
-	dec.fecData = []byte{0x01, 0x02, 0x03, 0x04}
-	dec.fecMode = ModeSILK
-	dec.fecBandwidth = BandwidthWideband
-	dec.fecStereo = false
-	dec.fecFrameSize = 960
-	dec.fecFrameCount = 2
+	dec.dec.FEC.Valid = true
+	dec.dec.FEC.Data = []byte{0x01, 0x02, 0x03, 0x04}
+	dec.dec.FEC.Mode = ModeSILK
+	dec.dec.FEC.Bandwidth = BandwidthWideband
+	dec.dec.FEC.Stereo = false
+	dec.dec.FEC.FrameSize = 960
+	dec.dec.FEC.FrameCount = 2
 
 	pcm := make([]float32, 960)
-	_, err = dec.decodeFECFrame(pcm, 0)
+	_, err = dec.dec.DecodeFECFrame(pcm, 0)
 	if err == ErrBufferTooSmall {
 		t.Fatal("decodeFECFrame rejected single-frame output buffer for multi-frame packet metadata")
 	}
@@ -12130,7 +12125,7 @@ func TestDecodeWithFEC_HybridLBRRNormalDecodeDoesNotCacheFEC(t *testing.T) {
 		t.Fatalf("Decode Hybrid packet error: %v", err)
 	}
 
-	if dec.hasFEC {
+	if dec.dec.FEC.Valid {
 		t.Error("hasFEC should be false after normal Hybrid decode")
 	}
 }
@@ -12355,10 +12350,10 @@ func TestDecodeWithFEC_ProvidedCELTPacketClearsStoredFECState(t *testing.T) {
 		t.Fatalf("NewDecoder error: %v", err)
 	}
 
-	dec.hasFEC = true
-	dec.fecData = append(dec.fecData[:0], 0x40, 0x01)
-	dec.fecMode = ModeSILK
-	dec.fecFrameSize = 960
+	dec.dec.FEC.Valid = true
+	dec.dec.FEC.Data = append(dec.dec.FEC.Data[:0], 0x40, 0x01)
+	dec.dec.FEC.Mode = ModeSILK
+	dec.dec.FEC.FrameSize = 960
 	pcm := make([]float32, 960)
 
 	celtPacket := make([]byte, 100)
@@ -12369,7 +12364,7 @@ func TestDecodeWithFEC_ProvidedCELTPacketClearsStoredFECState(t *testing.T) {
 	if _, err := dec.DecodeWithFEC(celtPacket, pcm, true); err != nil {
 		t.Fatalf("DecodeWithFEC(CELT packet, fec=true) error: %v", err)
 	}
-	if dec.hasFEC {
+	if dec.dec.FEC.Valid {
 		t.Fatalf("hasFEC should be false after CELT-based decode_fec fallback")
 	}
 }
@@ -12414,7 +12409,7 @@ func TestDecodeWithFEC_ProvidedPacketUsesPacketModeForCELTGate(t *testing.T) {
 	packet0 := encodeFrame(makeFrame(0))
 	_ = encodeFrame(makeFrame(960)) // packet 1 intentionally "lost"
 	packet2 := encodeFrame(makeFrame(1920))
-	toc, _, err := packetFrameCount(packet2)
+	toc, _, err := opuspacket.FrameCount(packet2)
 	if err != nil {
 		t.Fatalf("packetFrameCount(packet2) error: %v", err)
 	}
@@ -12431,13 +12426,13 @@ func TestDecodeWithFEC_ProvidedPacketUsesPacketModeForCELTGate(t *testing.T) {
 	if _, err := dec.Decode(packet0, pcm0); err != nil {
 		t.Fatalf("Decode packet0 error: %v", err)
 	}
-	if dec.lastPacketMode == ModeCELT {
+	if dec.dec.LastPacketMode == ModeCELT {
 		t.Fatalf("test setup invalid: first packet mode resolved to CELT")
 	}
 
 	// Simulate transient prevMode=CELLT (e.g., after redundancy/PLC path).
 	// decode_fec gating should still use packet-mode state (lastPacketMode).
-	dec.prevMode = ModeCELT
+	dec.dec.PrevMode = ModeCELT
 
 	pcmFEC := make([]float32, frameSize)
 	nFEC, err := dec.DecodeWithFEC(packet2, pcmFEC, true)
@@ -12447,8 +12442,8 @@ func TestDecodeWithFEC_ProvidedPacketUsesPacketModeForCELTGate(t *testing.T) {
 	if nFEC != frameSize {
 		t.Fatalf("DecodeWithFEC(packet2, fec=true) samples=%d want=%d", nFEC, frameSize)
 	}
-	if dec.prevMode != toc.Mode {
-		t.Fatalf("prevMode=%v want %v (provided packet mode must override transient PLC mode)", dec.prevMode, toc.Mode)
+	if dec.dec.PrevMode != toc.Mode {
+		t.Fatalf("prevMode=%v want %v (provided packet mode must override transient PLC mode)", dec.dec.PrevMode, toc.Mode)
 	}
 }
 
@@ -12496,18 +12491,18 @@ func TestDecodeWithFEC_ProvidedPacketWithoutLBRRUsesDirectPLCFallback(t *testing
 	_ = encodeFrame(makeFrame(960)) // packet 1 intentionally "lost"
 	packet2 := encodeFrame(makeFrame(1920))
 
-	toc, _, err := packetFrameCount(packet2)
+	toc, _, err := opuspacket.FrameCount(packet2)
 	if err != nil {
 		t.Fatalf("packetFrameCount(packet2) error: %v", err)
 	}
 	if toc.Mode == ModeCELT {
 		t.Fatalf("test setup invalid: packet2 mode resolved to CELT")
 	}
-	firstFrameData, err := extractFirstFramePayload(packet2, toc)
+	firstFrameData, err := opuspacket.FirstFrame(packet2, opuspacket.TOC(toc))
 	if err != nil {
 		t.Fatalf("extractFirstFramePayload(packet2) error: %v", err)
 	}
-	if packetHasLBRR(firstFrameData, toc) {
+	if opuspacket.HasLBRR(firstFrameData, opuspacket.TOC(toc)) {
 		t.Fatalf("test setup invalid: packet2 unexpectedly has LBRR")
 	}
 
@@ -12529,11 +12524,11 @@ func TestDecodeWithFEC_ProvidedPacketWithoutLBRRUsesDirectPLCFallback(t *testing
 	}
 
 	pcmExpected := make([]float32, frameSize)
-	nExpected, err := decExpected.decodePLCForFECWithState(pcmExpected, frameSize, plcDecodeState{
-		packetFrameSize: frameSize,
-		mode:            toc.Mode,
-		bandwidth:       toc.Bandwidth,
-		packetStereo:    toc.Stereo,
+	nExpected, err := decExpected.dec.DecodePLCForFECWithState(pcmExpected, frameSize, streamdec.PLCDecodeState{
+		PacketFrameSize: frameSize,
+		Mode:            toc.Mode,
+		Bandwidth:       toc.Bandwidth,
+		PacketStereo:    toc.Stereo,
 	})
 	if err != nil {
 		t.Fatalf("decodePLCForFECWithState(expected) error: %v", err)
@@ -12573,15 +12568,15 @@ func TestDecodeWithFEC_PLCWithProvidedStateUsesProvidedMode(t *testing.T) {
 	}
 
 	// Force decoder transient PLC mode to CELT and verify provided state wins.
-	dec.prevMode = ModeCELT
-	dec.prevRedundancy = false
-	dec.haveDecoded = true
+	dec.dec.PrevMode = ModeCELT
+	dec.dec.PrevRedundancy = false
+	dec.dec.HaveDecoded = true
 
 	pcmPLC := make([]float32, frameSize)
-	n, err := dec.decodePLCForFECWithState(pcmPLC, frameSize, plcDecodeState{
-		packetFrameSize: frameSize,
-		mode:            ModeHybrid,
-		bandwidth:       BandwidthFullband,
+	n, err := dec.dec.DecodePLCForFECWithState(pcmPLC, frameSize, streamdec.PLCDecodeState{
+		PacketFrameSize: frameSize,
+		Mode:            ModeHybrid,
+		Bandwidth:       BandwidthFullband,
 	})
 	if err != nil {
 		t.Fatalf("decodePLCForFECWithState error: %v", err)
@@ -12589,8 +12584,8 @@ func TestDecodeWithFEC_PLCWithProvidedStateUsesProvidedMode(t *testing.T) {
 	if n != frameSize {
 		t.Fatalf("decodePLCForFECWithState samples=%d want=%d", n, frameSize)
 	}
-	if dec.prevMode != ModeHybrid {
-		t.Fatalf("prevMode=%v want=%v (provided PLC mode must be honored)", dec.prevMode, ModeHybrid)
+	if dec.dec.PrevMode != ModeHybrid {
+		t.Fatalf("prevMode=%v want=%v (provided PLC mode must be honored)", dec.dec.PrevMode, ModeHybrid)
 	}
 }
 
@@ -12636,19 +12631,19 @@ func TestDecodeWithFEC_ResetClearsFEC(t *testing.T) {
 		t.Fatalf("NewDecoder error: %v", err)
 	}
 
-	dec.hasFEC = true
-	dec.fecData = append(dec.fecData[:0], 0x40, 0x01)
-	dec.fecMode = ModeSILK
-	dec.fecFrameSize = 960
+	dec.dec.FEC.Valid = true
+	dec.dec.FEC.Data = append(dec.dec.FEC.Data[:0], 0x40, 0x01)
+	dec.dec.FEC.Mode = ModeSILK
+	dec.dec.FEC.FrameSize = 960
 
 	// Reset the decoder
 	dec.Reset()
 
 	// FEC state should be cleared
-	if dec.hasFEC {
+	if dec.dec.FEC.Valid {
 		t.Error("hasFEC should be false after Reset")
 	}
-	if dec.fecFrameSize != 0 {
+	if dec.dec.FEC.FrameSize != 0 {
 		t.Error("fecFrameSize should be 0 after Reset")
 	}
 
@@ -12981,15 +12976,15 @@ func TestSILKPLCUsesActiveRateAfterCELTDTXMatchesLibopus(t *testing.T) {
 								failedStep, failure = i, mismatch
 								return
 							}
-							if i == 2 && (dec.Bandwidth() != BandwidthNarrowband || dec.prevMode != ModeSILK || dec.lastPacketMode != ModeCELT || dec.silkDecoder.GetSampleRateKHz() != 16) {
+							if i == 2 && (dec.Bandwidth() != BandwidthNarrowband || dec.dec.PrevMode != ModeSILK || dec.dec.LastPacketMode != ModeCELT || dec.dec.SILK.GetSampleRateKHz() != 16) {
 								failedStep = i
-								failure = fmt.Errorf("after CELT DTX public bandwidth=%v, previous mode=%v, packet mode=%v, active SILK rate=%d kHz", dec.Bandwidth(), dec.prevMode, dec.lastPacketMode, dec.silkDecoder.GetSampleRateKHz())
+								failure = fmt.Errorf("after CELT DTX public bandwidth=%v, previous mode=%v, packet mode=%v, active SILK rate=%d kHz", dec.Bandwidth(), dec.dec.PrevMode, dec.dec.LastPacketMode, dec.dec.SILK.GetSampleRateKHz())
 								return
 							}
 						}
-						if dec.Bandwidth() != BandwidthNarrowband || dec.silkDecoder.GetSampleRateKHz() != 16 {
+						if dec.Bandwidth() != BandwidthNarrowband || dec.dec.SILK.GetSampleRateKHz() != 16 {
 							failedStep = len(cases) - 1
-							failure = fmt.Errorf("after PLC public bandwidth=%v, active SILK rate=%d kHz", dec.Bandwidth(), dec.silkDecoder.GetSampleRateKHz())
+							failure = fmt.Errorf("after PLC public bandwidth=%v, active SILK rate=%d kHz", dec.Bandwidth(), dec.dec.SILK.GetSampleRateKHz())
 						}
 					}
 					runSequence()
@@ -13499,7 +13494,7 @@ func TestFEC_HasLBRRCheck(t *testing.T) {
 	if _, err := dec.Decode(recoveryPacket, out); err != nil {
 		t.Fatalf("Decode recovery packet error: %v", err)
 	}
-	if dec.hasFEC {
+	if dec.dec.FEC.Valid {
 		t.Fatal("normal decode should not cache LBRR for nil decode_fec")
 	}
 }
@@ -13621,7 +13616,7 @@ func TestFEC_ProvidedPacketWithoutLBRRFallsBackToPLC(t *testing.T) {
 func packetHasInBandFEC(t *testing.T, packet []byte) bool {
 	t.Helper()
 
-	toc, _, err := packetFrameCount(packet)
+	toc, _, err := opuspacket.FrameCount(packet)
 	if err != nil {
 		t.Fatalf("packetFrameCount error: %v", err)
 	}
@@ -13629,11 +13624,11 @@ func packetHasInBandFEC(t *testing.T, packet []byte) bool {
 		return false
 	}
 
-	firstFrameData, err := extractFirstFramePayload(packet, toc)
+	firstFrameData, err := opuspacket.FirstFrame(packet, opuspacket.TOC(toc))
 	if err != nil {
 		t.Fatalf("extractFirstFramePayload error: %v", err)
 	}
-	return packetHasLBRR(firstFrameData, toc)
+	return opuspacket.HasLBRR(firstFrameData, opuspacket.TOC(toc))
 }
 
 // TestFEC_EndToEnd tests the complete FEC encode/decode cycle:
@@ -13701,7 +13696,7 @@ func TestFEC_EndToEnd(t *testing.T) {
 			t.Errorf("Decode frame %d: got %d samples, want %d", i, n, frameSize)
 		}
 		decodedNormal[i] = pcm[:n]
-		t.Logf("Frame %d: decoded %d samples, hasFEC=%v", i, n, dec.hasFEC)
+		t.Logf("Frame %d: decoded %d samples, hasFEC=%v", i, n, dec.dec.FEC.Valid)
 	}
 
 	// Reset decoder and test FEC recovery
@@ -13714,14 +13709,14 @@ func TestFEC_EndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Decode frame 0 error: %v", err)
 	}
-	t.Logf("Frame 0: decoded, hasFEC=%v", dec.hasFEC)
+	t.Logf("Frame 0: decoded, hasFEC=%v", dec.dec.FEC.Valid)
 
 	pcm1 := make([]float32, frameSize)
 	_, err = dec.Decode(packets[1], pcm1)
 	if err != nil {
 		t.Fatalf("Decode frame 1 error: %v", err)
 	}
-	t.Logf("Frame 1: decoded, hasFEC=%v", dec.hasFEC)
+	t.Logf("Frame 1: decoded, hasFEC=%v", dec.dec.FEC.Valid)
 
 	// Simulate packet 2 is lost - use FEC recovery
 	pcm2FEC := make([]float32, frameSize)
@@ -13737,7 +13732,7 @@ func TestFEC_EndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Decode frame 3 error: %v", err)
 	}
-	t.Logf("Frame 3: decoded, hasFEC=%v", dec.hasFEC)
+	t.Logf("Frame 3: decoded, hasFEC=%v", dec.dec.FEC.Valid)
 
 	t.Log("\n=== FEC End-to-End test completed ===")
 }
@@ -14281,7 +14276,7 @@ func TestSmoothFadeMatchesLibopusFloatPath(t *testing.T) {
 				libopustest.HelperUnavailable(t, "smooth fade", err)
 			}
 			got := make([]float32, count)
-			smoothFade(in1, in2, got, tc.overlap, tc.channels, tc.sampleRate)
+			streamdec.SmoothFade(in1, in2, got, tc.overlap, tc.channels, tc.sampleRate)
 			for i := range want {
 				if math.Float32bits(got[i]) != math.Float32bits(want[i]) {
 					t.Fatalf("smoothFade[%d]=%08x want %08x (%0.10g vs %0.10g)",
@@ -14339,7 +14334,7 @@ func TestPCMSoftClipEdgeValuesMatchLibopus(t *testing.T) {
 			copy(got, tc.samples)
 			copy(gotMem, tc.mem)
 			pcmInt16 := make([]int16, len(got))
-			softClipAndFloat32ToInt16(pcmInt16, got, len(got)/tc.channels, tc.channels, gotMem)
+			streamdec.SoftClipAndFloat32ToInt16(pcmInt16, got, len(got)/tc.channels, tc.channels, gotMem)
 			assertSoftClipFloat32BitsEqual(t, got, want, "int16 softclipped pcm")
 			assertSoftClipFloat32BitsEqual(t, gotMem, wantMem, "int16 mem")
 			for i, sample := range wantInt16 {
@@ -14354,7 +14349,7 @@ func TestPCMSoftClipEdgeValuesMatchLibopus(t *testing.T) {
 				PCMSoftClip(got, tc.channels, gotMem)
 				copy(got, tc.samples)
 				copy(gotMem, tc.mem)
-				softClipAndFloat32ToInt16(pcmInt16, got, len(got)/tc.channels, tc.channels, gotMem)
+				streamdec.SoftClipAndFloat32ToInt16(pcmInt16, got, len(got)/tc.channels, tc.channels, gotMem)
 			}); allocs != 0 {
 				t.Fatalf("soft clipping allocs=%g want 0", allocs)
 			}
@@ -14428,7 +14423,7 @@ func TestOpusPCMSoftClipMatchesLibopus(t *testing.T) {
 			}
 			got := append([]float32(nil), tc.samples...)
 			gotMem := append([]float32(nil), tc.mem...)
-			opusPCMSoftClip(got, tc.n, tc.channels, gotMem)
+			opusmath.PCMSoftClip(got, tc.n, tc.channels, gotMem)
 			assertSoftClipFloat32BitsEqual(t, got, want, "pcm")
 			assertSoftClipFloat32BitsEqual(t, gotMem, wantMem, "mem")
 		})
@@ -14508,7 +14503,7 @@ func TestSoftClipAndFloat32ToInt16MatchesLibopus(t *testing.T) {
 			gotSrc := append([]float32(nil), tc.src...)
 			gotMem := append([]float32(nil), tc.mem...)
 			got := make([]int16, len(tc.src))
-			softClipAndFloat32ToInt16(got, gotSrc, tc.n, tc.channels, gotMem)
+			streamdec.SoftClipAndFloat32ToInt16(got, gotSrc, tc.n, tc.channels, gotMem)
 
 			for i := range want {
 				if got[i] != want[i] {

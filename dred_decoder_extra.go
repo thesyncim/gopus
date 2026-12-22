@@ -4,6 +4,8 @@ package gopus
 
 import (
 	"errors"
+	"github.com/thesyncim/gopus/internal/opuspacket"
+	"github.com/thesyncim/gopus/internal/streamdec"
 
 	"github.com/thesyncim/gopus/internal/dnnblob"
 	internaldred "github.com/thesyncim/gopus/internal/dred"
@@ -283,7 +285,7 @@ func (d *DREDDecoder) Parse(dst *DRED, packet []byte, maxDredSamples, sampleRate
 		return 0, 0, ErrDREDModelNotLoaded
 	}
 	dst.Clear()
-	payload, frameOffset, ok, err := findDREDPayload(packet)
+	payload, frameOffset, ok, err := opuspacket.FindDREDPayload(packet)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -341,7 +343,10 @@ func (d *DREDDecoder) Process(src, dst *DRED) error {
 // channel; it reports ErrOptionalExtensionUnavailable when the receiver's
 // DRED neural runtime is not ready.
 func (d *Decoder) DecodeDRED(dred *DRED, dredOffsetSamples int, pcm []float32, frameSizeSamples int) (int, error) {
-	return d.decodeExplicitDREDFloat(dred, dredOffsetSamples, pcm, frameSizeSamples)
+	if d == nil {
+		return 0, ErrInvalidArgument
+	}
+	return d.dec.DecodeDRED(dred.processed(), dredOffsetSamples, pcm, frameSizeSamples)
 }
 
 // DecodeDREDInt24 conceals frameSizeSamples per channel into interleaved
@@ -353,30 +358,17 @@ func (d *Decoder) DecodeDRED(dred *DRED, dredOffsetSamples int, pcm []float32, f
 // Decoder API rate; the frame size must be a positive multiple of 2.5 ms, and pcm
 // must hold frameSizeSamples*Channels elements. It returns samples per channel.
 func (d *Decoder) DecodeDREDInt24(dred *DRED, dredOffsetSamples int, pcm []int32, frameSizeSamples int) (int, error) {
-	if d == nil || dred == nil || !dred.Processed() {
+	if d == nil {
 		return 0, ErrInvalidArgument
 	}
-	if !d.dredNeuralConcealmentReady() {
-		return 0, ErrOptionalExtensionUnavailable
+	return d.dec.DecodeDREDInt24(dred.processed(), dredOffsetSamples, pcm, frameSizeSamples)
+}
+
+// processed returns the state DecodeDRED consumes, or the zero value when d has
+// not been processed.
+func (d *DRED) processed() streamdec.ProcessedDRED {
+	if !d.Processed() {
+		return streamdec.ProcessedDRED{}
 	}
-	if frameSizeSamples <= 0 {
-		return 0, ErrInvalidArgument
-	}
-	channels := int(d.channels)
-	sampleRate := int(d.sampleRate)
-	lossQuantum := sampleRate / 400
-	if channels <= 0 || lossQuantum <= 0 || frameSizeSamples < lossQuantum || frameSizeSamples%lossQuantum != 0 {
-		return 0, ErrInvalidArgument
-	}
-	if frameSizeSamples > len(pcm)/channels {
-		return 0, ErrBufferTooSmall
-	}
-	needed := frameSizeSamples * channels
-	d.ensureScratchPCM(needed)
-	n, err := d.decodeExplicitDREDFloat(dred, dredOffsetSamples, d.scratchPCM[:needed], frameSizeSamples)
-	if err != nil {
-		return 0, err
-	}
-	float32ToInt24Slice(pcm, d.scratchPCM, n, channels)
-	return n, nil
+	return streamdec.ProcessedDRED{Parsed: &d.cache.Parsed, Decoded: &d.decoded}
 }

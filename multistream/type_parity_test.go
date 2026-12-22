@@ -1,6 +1,7 @@
 package multistream
 
 import (
+	"github.com/thesyncim/gopus/internal/streamdec"
 	"reflect"
 	"testing"
 )
@@ -12,21 +13,16 @@ func TestStreamDecoderControlFieldWidthsMatchLibopusFloatBuild(t *testing.T) {
 		"channels",
 		"decodeGainQ8",
 		"complexity",
-		"lastMode",
-		"lastBandwidth",
-		"packetBandwidth",
-		"lastFrameSize",
-		"lastTOCFrameSize",
-		"lastPacketDuration",
-		"lastDataLen",
-		"lastFinalRangeDataLen",
+		"LastFrameSize",
+		"LastPacketDuration",
+		"LastDataLen",
 	} {
-		field, ok := reflect.TypeFor[streamState]().FieldByName(name)
+		field, ok := reflect.TypeFor[streamdec.Decoder]().FieldByName(name)
 		if !ok {
-			t.Fatalf("streamState.%s missing", name)
+			t.Fatalf("streamdec.Decoder.%s missing", name)
 		}
 		if field.Type != int32Type {
-			t.Fatalf("streamState.%s type=%s want %s", name, field.Type, int32Type)
+			t.Fatalf("streamdec.Decoder.%s type=%s want %s", name, field.Type, int32Type)
 		}
 	}
 }

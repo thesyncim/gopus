@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/thesyncim/gopus/internal/libopustest"
+	"github.com/thesyncim/gopus/internal/opuspacket"
 	"math"
 	"math/rand"
 	"os"
@@ -196,7 +197,7 @@ func FuzzPacketExtensionIterator_NoPanic(f *testing.F) {
 			t.Fatalf("extension count mismatch: total=%d byFrame=%d", count, countByFrame)
 		}
 
-		extensions := make([]packetExtensionData, count)
+		extensions := make([]opuspacket.Extension, count)
 		parsed, err := parsePacketExtensions(data, nbFrames, extensions)
 		if err != nil {
 			t.Fatalf("parsePacketExtensions after count success: %v", err)
@@ -205,7 +206,7 @@ func FuzzPacketExtensionIterator_NoPanic(f *testing.F) {
 			t.Fatalf("parsePacketExtensions count=%d want %d", parsed, count)
 		}
 
-		frameOrder := make([]packetExtensionData, count)
+		frameOrder := make([]opuspacket.Extension, count)
 		ordered, err := parsePacketExtensionsFrameOrder(data, nbFrames, counts, frameOrder)
 		if err != nil {
 			t.Fatalf("parsePacketExtensionsFrameOrder after count success: %v", err)
@@ -260,7 +261,7 @@ func mustHexBytes(t *testing.T, s string) []byte {
 func TestGeneratePacketExtensionsMatchesLibopusCases(t *testing.T) {
 	tests := []struct {
 		name       string
-		extensions []packetExtensionData
+		extensions []opuspacket.Extension
 		nbFrames   int
 		length     int
 		pad        bool
@@ -268,7 +269,7 @@ func TestGeneratePacketExtensionsMatchesLibopusCases(t *testing.T) {
 	}{
 		{
 			name: "mixed",
-			extensions: []packetExtensionData{
+			extensions: []opuspacket.Extension{
 				{ID: 32, Frame: 0, Data: []byte("AB")},
 				{ID: 32, Frame: 1, Data: []byte("CD")},
 				{ID: 3, Frame: 1},
@@ -280,7 +281,7 @@ func TestGeneratePacketExtensionsMatchesLibopusCases(t *testing.T) {
 		},
 		{
 			name: "repeat_short",
-			extensions: []packetExtensionData{
+			extensions: []opuspacket.Extension{
 				{ID: 3, Frame: 0},
 				{ID: 3, Frame: 1},
 				{ID: 3, Frame: 2},
@@ -291,7 +292,7 @@ func TestGeneratePacketExtensionsMatchesLibopusCases(t *testing.T) {
 		},
 		{
 			name: "repeat_long",
-			extensions: []packetExtensionData{
+			extensions: []opuspacket.Extension{
 				{ID: 32, Frame: 0, Data: []byte("AB")},
 				{ID: 32, Frame: 1, Data: []byte("CD")},
 				{ID: 32, Frame: 2, Data: []byte("EF")},
@@ -302,7 +303,7 @@ func TestGeneratePacketExtensionsMatchesLibopusCases(t *testing.T) {
 		},
 		{
 			name:       "pad_front",
-			extensions: []packetExtensionData{{ID: 3, Frame: 0}},
+			extensions: []opuspacket.Extension{{ID: 3, Frame: 0}},
 			nbFrames:   1,
 			length:     20,
 			pad:        true,
@@ -358,7 +359,7 @@ func TestPacketExtensionIteratorParseAndCount(t *testing.T) {
 		t.Fatalf("countPacketExtensionsByFrame() = %v want [1 2 1]", counts)
 	}
 
-	got := make([]packetExtensionData, 4)
+	got := make([]opuspacket.Extension, 4)
 	n, err := parsePacketExtensions(data, 3, got)
 	if err != nil {
 		t.Fatalf("parsePacketExtensions() error = %v", err)
@@ -367,7 +368,7 @@ func TestPacketExtensionIteratorParseAndCount(t *testing.T) {
 		t.Fatalf("parsePacketExtensions() count = %d want 4", n)
 	}
 
-	want := []packetExtensionData{
+	want := []opuspacket.Extension{
 		{ID: 32, Frame: 0, Data: []byte("AB")},
 		{ID: 32, Frame: 1, Data: []byte("CD")},
 		{ID: 3, Frame: 1, Data: nil},
@@ -379,7 +380,7 @@ func TestPacketExtensionIteratorParseAndCount(t *testing.T) {
 		}
 	}
 
-	frameOrder := make([]packetExtensionData, 4)
+	frameOrder := make([]opuspacket.Extension, 4)
 	n, err = parsePacketExtensionsFrameOrder(data, 3, counts, frameOrder)
 	if err != nil {
 		t.Fatalf("parsePacketExtensionsFrameOrder() error = %v", err)
@@ -407,7 +408,7 @@ func TestPacketExtensionIteratorParseAndCount(t *testing.T) {
 
 func TestPacketExtensionIteratorRepeatExpansion(t *testing.T) {
 	data := mustHexBytes(t, "0604")
-	got := make([]packetExtensionData, 3)
+	got := make([]opuspacket.Extension, 3)
 	n, err := parsePacketExtensions(data, 3, got)
 	if err != nil {
 		t.Fatalf("parsePacketExtensions() error = %v", err)
@@ -423,10 +424,10 @@ func TestPacketExtensionIteratorRepeatExpansion(t *testing.T) {
 }
 
 func TestPacketExtensionIteratorRejectsInvalidSeparator(t *testing.T) {
-	var iter packetExtensionIterator
-	initPacketExtensionIterator(&iter, []byte{0x03, 0x02}, 1)
-	if ok, err := iter.next(nil); err == nil || ok {
-		t.Fatalf("iter.next() = (%v,%v) want invalid packet error", ok, err)
+	var iter opuspacket.ExtensionIterator
+	iter.Init([]byte{0x03, 0x02}, 1)
+	if ok, err := iter.Next(nil); err == nil || ok {
+		t.Fatalf("iter.Next() = (%v,%v) want invalid packet error", ok, err)
 	}
 }
 
@@ -468,12 +469,12 @@ func TestValidatePacketFramingMatchesParsePacket(t *testing.T) {
 	}
 	for i, packet := range packets {
 		_, want := ParsePacket(packet)
-		if got := validatePacketFraming(packet); got != want {
+		if got := opuspacket.ValidateFraming(packet); got != want {
 			t.Fatalf("packet %d (%x): validator error=%v, parser error=%v", i, packet, got, want)
 		}
 	}
 	for _, packet := range [][]byte{{0, 1}, {1, 1, 2}, {3, 0x82, 1, 1, 2}, {3, 0}, {2, 252}} {
-		if allocs := testing.AllocsPerRun(100, func() { _ = validatePacketFraming(packet) }); allocs != 0 {
+		if allocs := testing.AllocsPerRun(100, func() { _ = opuspacket.ValidateFraming(packet) }); allocs != 0 {
 			t.Fatalf("validator allocations for %x: %g", packet, allocs)
 		}
 	}
@@ -574,15 +575,15 @@ func TestPacketHasLBRRMatchesLibopus(t *testing.T) {
 			if got := PacketHasLBRR(tc.packet); got != wantLBRR {
 				t.Fatalf("PacketHasLBRR=%v want %v (libopus ret=%d)", got, wantLBRR, want[i])
 			}
-			toc, _, err := packetFrameCount(tc.packet)
+			toc, _, err := opuspacket.FrameCount(tc.packet)
 			if err != nil || len(tc.packet) == 0 {
 				return
 			}
-			firstFrameData, err := extractFirstFramePayload(tc.packet, toc)
+			firstFrameData, err := opuspacket.FirstFrame(tc.packet, toc)
 			if err != nil {
 				return
 			}
-			if got := packetHasLBRR(firstFrameData, toc); got != wantLBRR {
+			if got := opuspacket.HasLBRR(firstFrameData, toc); got != wantLBRR {
 				t.Fatalf("packetHasLBRR=%v want %v (libopus ret=%d)", got, wantLBRR, want[i])
 			}
 		})
@@ -2047,7 +2048,7 @@ func tocEdgeCode3CBRAllMCases() []libopusPacketParseCase {
 	for _, config := range []uint8{16, 18, 0} { // also 10ms CELT, 10ms SILK
 		for _, stereo := range []bool{false, true} {
 			toc := GenerateTOC(config, stereo, 3)
-			frameSize48k := configTable[config].FrameSize
+			frameSize48k := ParseTOC(toc).FrameSize
 			s := "m"
 			if stereo {
 				s = "s"
@@ -2083,7 +2084,7 @@ func tocEdgeCode3VBRAllMCases() []libopusPacketParseCase {
 	for _, config := range []uint8{16, 18} {
 		for _, stereo := range []bool{false, true} {
 			toc := GenerateTOC(config, stereo, 3)
-			frameSize48k := configTable[config].FrameSize
+			frameSize48k := ParseTOC(toc).FrameSize
 			s := "m"
 			if stereo {
 				s = "s"

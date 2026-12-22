@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	"github.com/thesyncim/gopus/internal/opuspacket"
 	"io"
 	"math"
 	"os"
@@ -179,7 +180,7 @@ func selectedNeuralNoSidecarSequence(t *testing.T) neuralNoSidecarSequence {
 			t.Fatalf("C packet samples at %d Hz=%d err=%v, want 20 ms", sampleRate, n, err)
 		}
 	}
-	if _, _, found, err := findDREDPayload(result.packet); err != nil || found {
+	if _, _, found, err := opuspacket.FindDREDPayload(result.packet); err != nil || found {
 		t.Fatalf("C packet DRED sidecar found=%v err=%v", found, err)
 	}
 	rateCount := int(readU32())
@@ -236,7 +237,7 @@ func newNeuralNoSidecarDecoder(t *testing.T, model []byte, sampleRate, complexit
 	if err := dec.SetDNNBlob(model); err != nil {
 		t.Fatalf("SetDNNBlob(%d Hz, %d bytes): %v", sampleRate, len(model), err)
 	}
-	if !dec.dredNeuralConcealmentAvailable() || dec.dredPayloadState() != nil {
+	if !dec.dec.DREDNeuralConcealmentAvailable() || dec.dec.DREDPayloadState() != nil {
 		t.Fatalf("main LPCNet model or sidecar state invalid at complexity=%d rate=%d", complexity, sampleRate)
 	}
 	return dec
@@ -288,15 +289,15 @@ func TestDecoderNoSidecarDeepPLCComplexityMatchesLibopus(t *testing.T) {
 									label, i, got, ref.pcmBits[i], ref.blend, ref.analysisPos, ref.predictPos)
 							}
 						}
-						if dec.dredPayloadState() != nil {
+						if dec.dec.DREDPayloadState() != nil {
 							t.Fatalf("%s activated DRED sidecar without a payload", label)
 						}
 						if complexity == 5 && stepIdx >= 1 {
-							r := dec.dredRecoveryState()
+							r := dec.dec.DREDRecoveryState()
 							if r == nil {
 								t.Fatalf("%s has no neural PLC state", label)
 							}
-							state := r.dredPLC.Snapshot()
+							state := r.PLC.Snapshot()
 							if state.Blend != ref.blend || state.AnalysisPos != ref.analysisPos || state.PredictPos != ref.predictPos {
 								t.Fatalf("%s PLC blend/analysis/predict=%d/%d/%d C=%d/%d/%d",
 									label, state.Blend, state.AnalysisPos, state.PredictPos,

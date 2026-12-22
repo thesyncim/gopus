@@ -40,7 +40,7 @@ case "${host_arch}" in
   amd64)
     for goamd64 in v1 v3; do
       run_amd64_lane "${goamd64}" "amd64 ${goamd64} source contract" \
-        GOWORK=off GOAMD64="${goamd64}" go test . -run "${ROOT_KERNEL_RE}" -count=1
+        GOWORK=off GOAMD64="${goamd64}" go test . ./internal/streamdec -run "${ROOT_KERNEL_RE}" -count=1
       run_amd64_lane "${goamd64}" "amd64 ${goamd64} celt kernel parity" \
         GOWORK=off GOAMD64="${goamd64}" go test ./internal/celt -run "${CELT_KERNEL_RE}" -count=1
       run_amd64_lane "${goamd64}" "amd64 ${goamd64} silk kernel parity" \
@@ -48,7 +48,7 @@ case "${host_arch}" in
       run_amd64_lane "${goamd64}" "amd64 ${goamd64} dnnmath kernel parity" \
         GOWORK=off GOAMD64="${goamd64}" go test ./internal/dnnmath -run "${DNN_ASM_RE}" -count=1
       run_amd64_lane "${goamd64}" "amd64 ${goamd64} nosimd kernel references" \
-        GOWORK=off GOAMD64="${goamd64}" go test -tags=nosimd . ./internal/celt ./internal/silk ./internal/dnnmath -run "${ROOT_KERNEL_RE}|${CELT_KERNEL_RE}|${SILK_KERNEL_RE}|${DNN_ASM_RE}" -count=1
+        GOWORK=off GOAMD64="${goamd64}" go test -tags=nosimd . ./internal/streamdec ./internal/celt ./internal/silk ./internal/dnnmath -run "${ROOT_KERNEL_RE}|${CELT_KERNEL_RE}|${SILK_KERNEL_RE}|${DNN_ASM_RE}" -count=1
       run_amd64_lane "${goamd64}" "amd64 ${goamd64} celt kernel fuzz smoke" \
         GOWORK=off GOAMD64="${goamd64}" go test ./internal/celt -run '^$' -fuzz FuzzCELTKernelsMatchReference -fuzztime "${ASM_FUZZTIME}" -count=1
       run_amd64_lane "${goamd64}" "amd64 ${goamd64} silk kernel fuzz smoke" \
@@ -73,7 +73,7 @@ case "${host_arch}" in
     run_arm64_lane "linux/arm64 opt-in tone LPC package vet" \
       GOWORK=off GOOS=linux GOARCH=arm64 go vet -tags=gopus_neon_tone_lpc_corr ./internal/celt
     run_arm64_lane "arm64 source contract" \
-      GOWORK=off go test . -run "${ROOT_KERNEL_RE}" -count=1
+      GOWORK=off go test . ./internal/streamdec -run "${ROOT_KERNEL_RE}" -count=1
     run_arm64_lane "arm64 celt kernel parity" \
       GOWORK=off go test ./internal/celt -run "${CELT_KERNEL_RE}" -count=1
     run_arm64_lane "arm64 silk kernel parity" \
@@ -81,7 +81,7 @@ case "${host_arch}" in
     run_arm64_lane "arm64 dnnmath kernel parity" \
       GOWORK=off go test ./internal/dnnmath -run "${DNN_ASM_RE}" -count=1
     run_arm64_lane "arm64 nosimd kernel references" \
-      GOWORK=off go test -tags=nosimd . ./internal/celt ./internal/silk ./internal/dnnmath -run "${ROOT_KERNEL_RE}|${CELT_KERNEL_RE}|${SILK_KERNEL_RE}|${DNN_ASM_RE}" -count=1
+      GOWORK=off go test -tags=nosimd . ./internal/streamdec ./internal/celt ./internal/silk ./internal/dnnmath -run "${ROOT_KERNEL_RE}|${CELT_KERNEL_RE}|${SILK_KERNEL_RE}|${DNN_ASM_RE}" -count=1
     run_arm64_lane "arm64 celt kernel fuzz smoke" \
       GOWORK=off go test ./internal/celt -run '^$' -fuzz FuzzCELTKernelsMatchReference -fuzztime "${ASM_FUZZTIME}" -count=1
     run_arm64_lane "arm64 silk kernel fuzz smoke" \

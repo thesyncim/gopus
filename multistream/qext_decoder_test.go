@@ -9,6 +9,7 @@ import (
 	"github.com/thesyncim/gopus/internal/benchutil"
 	"github.com/thesyncim/gopus/internal/encoder"
 	"github.com/thesyncim/gopus/internal/libopustest"
+	"github.com/thesyncim/gopus/internal/opuspacket"
 	"math"
 	"os"
 	"os/exec"
@@ -63,7 +64,7 @@ type qextStreamFrame struct {
 	rawFrame    []byte
 	qextPayload []byte
 	tocBase     byte
-	toc         streamTOC
+	toc         opuspacket.TOC
 }
 
 func qextMultistreamExpectedDecode(t *testing.T, p libopustest.QEXTDecode96kParams) []float32 {
@@ -107,7 +108,7 @@ func parseQEXTStreamFrameForTest(t *testing.T, label string, packet []byte) qext
 				rawFrame:    parsed.frames[0],
 				qextPayload: ext.Data,
 				tocBase:     packet[0] &^ 0x03,
-				toc:         parseStreamTOC(packet[0]),
+				toc:         opuspacket.ParseTOC(packet[0]),
 			}
 		}
 	}

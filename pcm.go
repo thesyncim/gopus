@@ -20,3 +20,9 @@ func opusFloatToInt16(sample float32) int16 {
 func float32ToInt24(sample float32) int32 {
 	return opusmath.Float32ToInt24(sample)
 }
+
+func float32ToInt24Slice(dst []int32, src []float32) {
+	for i, sample := range src[:min(len(src), len(dst))] {
+		dst[i] = float32ToInt24(sample)
+	}
+}

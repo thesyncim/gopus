@@ -10,8 +10,8 @@ import (
 )
 
 func TestDefaultBuildStreamFixedFieldsAreZeroSize(t *testing.T) {
-	if got := unsafe.Sizeof(streamFixedFields{}); got != 0 {
-		t.Fatalf("streamFixedFields size = %d, want 0", got)
+	if got := unsafe.Sizeof(decoderFixedFields{}); got != 0 {
+		t.Fatalf("decoderFixedFields size = %d, want 0", got)
 	}
 }
 

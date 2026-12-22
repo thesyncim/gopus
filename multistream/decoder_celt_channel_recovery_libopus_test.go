@@ -9,6 +9,8 @@ import (
 	"github.com/thesyncim/gopus/internal/encoder"
 	"github.com/thesyncim/gopus/internal/extsupport"
 	"github.com/thesyncim/gopus/internal/libopustest"
+	"github.com/thesyncim/gopus/internal/opuspacket"
+	"github.com/thesyncim/gopus/types"
 	"math"
 	"testing"
 )
@@ -159,7 +161,7 @@ func TestMultistreamFinalRangeTracksLastCompletedFrame(t *testing.T) {
 				if gotDuration := decoder.LastPacketDuration(); gotDuration != int(want.Code) {
 					t.Fatalf("packet duration=%d, want decoded duration %d", gotDuration, want.Code)
 				}
-				if decoder.firstStreamState().InDTX() {
+				if decoder.decoders[0].InDTX() {
 					t.Fatal("multi-frame packet was reported as DTX from its one-byte PLC frame")
 				}
 
@@ -255,7 +257,7 @@ func TestMultistreamHybridRedundancyFinalRangeMatchesSelectedLibopus(t *testing.
 		t.Fatal(err)
 	}
 	const stream = 4
-	if len(first) <= stream || len(second) <= stream || parseStreamTOC(second[stream][0]).mode != streamModeHybrid {
+	if len(first) <= stream || len(second) <= stream || opuspacket.ParseTOC(second[stream][0]).Mode != types.ModeHybrid {
 		t.Fatal("selected projection packet does not contain the Hybrid stream")
 	}
 	channels := streamChannels(stream, ref.coupledStreams)
@@ -292,7 +294,7 @@ func TestMultistreamHybridRedundancyFinalRangeMatchesSelectedLibopus(t *testing.
 				t.Fatalf("step %d PCM sample %d Go=%08x C=%08x", i, sample, math.Float32bits(value), math.Float32bits(wantPCM[sample]))
 			}
 		}
-		if i == 1 && decoder.decoders[0].(*streamState).hybridDec.FinalRange() == want[i].FinalRange {
+		if i == 1 && decoder.decoders[0].Hybrid.FinalRange() == want[i].FinalRange {
 			t.Fatal("Hybrid packet did not exercise a redundant range contribution")
 		}
 		if gotRange := decoder.FinalRange(); gotRange != want[i].FinalRange {
@@ -466,13 +468,13 @@ func encodePreviousRedundancyPLCMatrixPackets(t *testing.T, tc previousRedundanc
 		}
 		packets[i] = append([]byte(nil), record.Packet...)
 	}
-	if parseStreamTOC(packets[0][0]).mode != streamModeSILK ||
-		parseStreamTOC(packets[1][0]).mode != streamModeSILK ||
-		parseStreamTOC(packets[2][0]).mode != streamModeHybrid ||
-		parseStreamTOC(packets[3][0]).mode != streamModeCELT {
+	if opuspacket.ParseTOC(packets[0][0]).Mode != types.ModeSILK ||
+		opuspacket.ParseTOC(packets[1][0]).Mode != types.ModeSILK ||
+		opuspacket.ParseTOC(packets[2][0]).Mode != types.ModeHybrid ||
+		opuspacket.ParseTOC(packets[3][0]).Mode != types.ModeCELT {
 		t.Fatalf("selected-C mode sequence sampleRate=%d frameSize=%d channels=%d is %v, want SILK/SILK/Hybrid/CELT",
 			tc.sampleRate, tc.frameSize, tc.channels,
-			[]int{parseStreamTOC(packets[0][0]).mode, parseStreamTOC(packets[1][0]).mode, parseStreamTOC(packets[2][0]).mode, parseStreamTOC(packets[3][0]).mode})
+			[]types.Mode{opuspacket.ParseTOC(packets[0][0]).Mode, opuspacket.ParseTOC(packets[1][0]).Mode, opuspacket.ParseTOC(packets[2][0]).Mode, opuspacket.ParseTOC(packets[3][0]).Mode})
 	}
 	return packets
 }
@@ -607,35 +609,29 @@ func encodePrevRedundancyPLCSequence(t *testing.T) [][]byte {
 		}
 		packets[i] = append([]byte(nil), record.Packet...)
 	}
-	if parseStreamTOC(packets[0][0]).mode != streamModeSILK ||
-		parseStreamTOC(packets[1][0]).mode != streamModeSILK ||
-		parseStreamTOC(packets[2][0]).mode != streamModeHybrid ||
-		parseStreamTOC(packets[3][0]).mode != streamModeCELT {
+	if opuspacket.ParseTOC(packets[0][0]).Mode != types.ModeSILK ||
+		opuspacket.ParseTOC(packets[1][0]).Mode != types.ModeSILK ||
+		opuspacket.ParseTOC(packets[2][0]).Mode != types.ModeHybrid ||
+		opuspacket.ParseTOC(packets[3][0]).Mode != types.ModeCELT {
 		t.Fatalf("selected-C mode sequence is %v, want SILK/SILK/Hybrid/CELT",
-			[]int{parseStreamTOC(packets[0][0]).mode, parseStreamTOC(packets[1][0]).mode, parseStreamTOC(packets[2][0]).mode, parseStreamTOC(packets[3][0]).mode})
+			[]types.Mode{opuspacket.ParseTOC(packets[0][0]).Mode, opuspacket.ParseTOC(packets[1][0]).Mode, opuspacket.ParseTOC(packets[2][0]).Mode, opuspacket.ParseTOC(packets[3][0]).Mode})
 	}
 	return packets
 }
 
 func assertPreviousRedundancySelectsCELT(t *testing.T, dec *Decoder) {
 	t.Helper()
-	st, ok := dec.decoders[0].(*streamState)
-	if !ok || st.lastMode != streamModeHybrid || !st.prevRedundancy {
-		if ok {
-			t.Fatalf("redundancy seed state lastMode=%d prevRedundancy=%v, want Hybrid with CELT redundancy", st.lastMode, st.prevRedundancy)
-		}
-		t.Fatal("single stream decoder state has an unexpected type")
+	st := &dec.decoders[0]
+	if st.PrevMode != types.ModeHybrid || !st.PrevRedundancy {
+		t.Fatalf("redundancy seed state mode=%d redundancy=%v, want Hybrid with CELT redundancy", st.PrevMode, st.PrevRedundancy)
 	}
 }
 
 func assertPLCConsumedPreviousRedundancy(t *testing.T, dec *Decoder) {
 	t.Helper()
-	st, ok := dec.decoders[0].(*streamState)
-	if !ok || st.lastMode != streamModeCELT || st.prevRedundancy {
-		if ok {
-			t.Fatalf("post-PLC state lastMode=%d prevRedundancy=%v, want CELT with redundancy consumed", st.lastMode, st.prevRedundancy)
-		}
-		t.Fatal("single stream decoder state has an unexpected type")
+	st := &dec.decoders[0]
+	if st.PrevMode != types.ModeCELT || st.PrevRedundancy {
+		t.Fatalf("post-PLC state mode=%d redundancy=%v, want CELT with redundancy consumed", st.PrevMode, st.PrevRedundancy)
 	}
 }
 

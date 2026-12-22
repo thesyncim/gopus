@@ -1,6 +1,10 @@
 package gopus
 
-import "errors"
+import (
+	"errors"
+
+	"github.com/thesyncim/gopus/internal/streamdec"
+)
 
 // Errors returned by the public encoding, decoding, and streaming APIs.
 var (
@@ -11,29 +15,29 @@ var (
 
 	// ErrInvalidChannels indicates an invalid channel count.
 	// See the relevant constructor or control for the supported range.
-	ErrInvalidChannels = errors.New("gopus: invalid channels")
+	ErrInvalidChannels = streamdec.ErrInvalidChannels
 
 	// ErrInvalidSampleFormat indicates an invalid streaming PCM format.
 	ErrInvalidSampleFormat = errors.New("gopus: invalid sample format")
 
 	// ErrInvalidMaxPacketSamples indicates a negative max packet sample cap or
 	// one whose decoder scratch length cannot fit in int-sized storage.
-	ErrInvalidMaxPacketSamples = errors.New("gopus: invalid max packet samples (must be nonnegative and fit decoder scratch)")
+	ErrInvalidMaxPacketSamples = streamdec.ErrInvalidMaxPacketSamples
 
 	// ErrInvalidMaxPacketBytes indicates an invalid max packet size cap.
 	ErrInvalidMaxPacketBytes = errors.New("gopus: invalid max packet bytes (must be > 0)")
 
 	// ErrPacketTooLarge indicates the packet exceeds configured limits.
-	ErrPacketTooLarge = errors.New("gopus: packet exceeds configured limits")
+	ErrPacketTooLarge = streamdec.ErrPacketTooLarge
 
 	// ErrBufferTooSmall indicates an encode packet budget or decode PCM buffer is
 	// too small for the operation. Decode buffers must hold frameSize * channels
 	// samples; encode buffers must hold the resulting packet.
-	ErrBufferTooSmall = errors.New("gopus: output buffer too small")
+	ErrBufferTooSmall = streamdec.ErrBufferTooSmall
 
 	// ErrInvalidFrameSize indicates the input frame size doesn't match expected.
 	// The PCM input length must be frameSize * channels.
-	ErrInvalidFrameSize = errors.New("gopus: invalid frame size")
+	ErrInvalidFrameSize = streamdec.ErrInvalidFrameSize
 
 	// ErrInvalidBitrate indicates the bitrate is out of valid range.
 	// See the relevant constructor or control for the supported range.
@@ -45,7 +49,7 @@ var (
 
 	// ErrInvalidComplexity indicates the complexity is out of valid range.
 	// Valid complexity values are 0 to 10.
-	ErrInvalidComplexity = errors.New("gopus: invalid complexity (must be 0-10)")
+	ErrInvalidComplexity = streamdec.ErrInvalidComplexity
 
 	// ErrInvalidApplication indicates an invalid application hint.
 	// Valid values include the standard application hints plus the restricted
@@ -91,7 +95,7 @@ var (
 	ErrInvalidForceChannels = errors.New("gopus: invalid force channels (must be -1, 1, or 2)")
 
 	// ErrInvalidArgument indicates one or more function arguments are invalid.
-	ErrInvalidArgument = errors.New("gopus: invalid argument")
+	ErrInvalidArgument = streamdec.ErrInvalidArgument
 
 	// ErrInternalError indicates malformed packet extensions prevent a packet
 	// operation from collecting extension data. Repacketizer.OutRange and
@@ -106,17 +110,15 @@ var (
 
 	// ErrInvalidGain indicates an invalid decoder gain value.
 	// Valid range is -32768 to 32767 (Q8 dB).
-	ErrInvalidGain = errors.New("gopus: invalid gain (must be -32768 to 32767)")
+	ErrInvalidGain = streamdec.ErrInvalidGain
 
 	// ErrOptionalExtensionUnavailable indicates the requested optional libopus
 	// build-time extension is not enabled in the current gopus build.
-	ErrOptionalExtensionUnavailable = errors.New("gopus: optional extension unavailable in this build")
+	ErrOptionalExtensionUnavailable = streamdec.ErrOptionalExtensionUnavailable
 
 	// ErrUnimplemented indicates that the requested functionality is unsupported.
 	ErrUnimplemented = errors.New("gopus: feature not implemented")
 )
-
-var errNoFECData = errors.New("gopus: no FEC data available for recovery")
 
 // validSampleRate returns true if the sample rate is valid for the Opus API.
 // The set of valid rates depends on the build configuration:

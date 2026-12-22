@@ -155,11 +155,11 @@ func NewReader(cfg DecoderConfig, source PacketReader, format SampleFormat) (*Re
 		dec:       dec,
 		source:    source,
 		format:    format,
-		packetBuf: make([]byte, dec.maxPacketBytes),
+		packetBuf: make([]byte, dec.dec.MaxPacketBytes()),
 		offset:    0,
 		eof:       false,
 	}
-	maxSamples := dec.maxPacketSamples * int(dec.channels)
+	maxSamples := dec.dec.MaxPacketSamples() * dec.Channels()
 	switch format {
 	case FormatFloat32LE:
 		r.pcmFloat = make([]float32, maxSamples)
@@ -215,7 +215,7 @@ func (r *Reader) Read(p []byte) (int, error) {
 			if decErr != nil {
 				return 0, decErr
 			}
-			nTotal := nSamples * int(r.dec.channels)
+			nTotal := nSamples * r.dec.Channels()
 			byteLen := nTotal * 4
 			if len(p) >= byteLen {
 				encodeFloat32LE(p, r.pcmFloat[:nTotal])
@@ -231,7 +231,7 @@ func (r *Reader) Read(p []byte) (int, error) {
 			if decErr != nil {
 				return 0, decErr
 			}
-			nTotal := nSamples * int(r.dec.channels)
+			nTotal := nSamples * r.dec.Channels()
 			byteLen := nTotal * 2
 			if len(p) >= byteLen {
 				encodeInt16LE(p, r.pcmInt16[:nTotal])

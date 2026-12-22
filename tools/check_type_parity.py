@@ -30,9 +30,11 @@ RUNTIME_ROOTS = (
     Path("multistream"),
     Path("internal/plc"),
     Path("internal/silk"),
+    Path("internal/streamdec"),
     Path("internal/rangecoding"),
     Path("internal/dnnmath"),
     Path("internal/dred"),
+    Path("internal/opuspacket"),
     Path("internal/osce"),
     Path("internal/lpcnetplc"),
 )

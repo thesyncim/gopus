@@ -96,14 +96,14 @@ func TestIntegerFormatSoftClipLifecycleMatchesSelectedLibopus(t *testing.T) {
 				if err := compare(0); err != nil {
 					t.Fatal(err)
 				}
-				if dec.softClipMem == [2]float32{} {
+				if dec.dec.SoftClipMem == [2]float32{} {
 					t.Fatal("first int16 packet did not establish soft-clip history")
 				}
 				if err := compare(1); err != nil {
 					t.Fatal(err)
 				}
-				if dec.softClipMem != [2]float32{} {
-					t.Fatalf("successful int24 decode left soft-clip history %v", dec.softClipMem)
+				if dec.dec.SoftClipMem != [2]float32{} {
+					t.Fatalf("successful int24 decode left soft-clip history %v", dec.dec.SoftClipMem)
 				}
 				if err := compare(2); err != nil {
 					t.Fatal(err)

@@ -41,29 +41,6 @@ func (d *Decoder) SetProjectionDemixingMatrix(matrix []byte) error {
 	return nil
 }
 
-func (d *Decoder) applyProjectionDemixing32(output []float32, frameSize int) {
-	rows := d.outputChannels
-	cols := d.projectionCols
-	if len(d.projectionDemixing) == 0 || cols <= 0 || rows <= 0 {
-		return
-	}
-
-	if cap(d.projectionScratch) < cols {
-		d.projectionScratch = make([]float32, cols)
-	}
-	applyProjectionDemixingMatrix32(output, output, d.projectionDemixing, d.projectionScratch[:cols], frameSize, rows, cols)
-}
-
-func (d *Decoder) applyProjectionDemixingInt16(output []int16, input []float32, frameSize int) {
-	rows := d.outputChannels
-	cols := d.projectionCols
-	if len(d.projectionDemixing) == 0 || cols <= 0 || rows <= 0 {
-		copy(output, float32ToInt16(input))
-		return
-	}
-
-	if cap(d.projectionScratch) < cols {
-		d.projectionScratch = make([]float32, cols)
-	}
-	applyProjectionDemixingMatrixInt16(output, input, d.projectionDemixing, d.projectionScratch[:cols], frameSize, rows, cols)
+func (d *Decoder) projectionActive() bool {
+	return len(d.projectionDemixing) != 0 && d.projectionCols > 0
 }

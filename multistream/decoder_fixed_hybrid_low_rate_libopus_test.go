@@ -7,6 +7,8 @@ import (
 	"github.com/thesyncim/gopus/internal/encoder"
 	"github.com/thesyncim/gopus/internal/fixedpoint"
 	"github.com/thesyncim/gopus/internal/libopustest"
+	"github.com/thesyncim/gopus/internal/opuspacket"
+	"github.com/thesyncim/gopus/types"
 	"math"
 	"testing"
 )
@@ -50,7 +52,7 @@ func TestFixedMultistreamHybridLowRateMatchesSelectedLibopus(t *testing.T) {
 						t.Fatalf("case %d DecodeToResFixed: %v", i, err)
 					}
 					if !handled {
-						t.Fatalf("case %d mode=%d was declined by fixed decode", i, parseStreamTOC(packets[min(i, len(packets)-1)][0]).mode)
+						t.Fatalf("case %d mode=%d was declined by fixed decode", i, opuspacket.ParseTOC(packets[min(i, len(packets)-1)][0]).Mode)
 					}
 					got := make([]int16, len(res))
 					for sample, value := range res {
@@ -216,7 +218,7 @@ func TestFixedProjectionHybridRedundancyMatchesLibopusInt24(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(parts) <= 4 || len(parts[4]) == 0 || parseStreamTOC(parts[4][0]).mode != streamModeHybrid {
+	if len(parts) <= 4 || len(parts[4]) == 0 || opuspacket.ParseTOC(parts[4][0]).Mode != types.ModeHybrid {
 		t.Fatalf("frame 1 stream 4 does not carry the expected Hybrid frame")
 	}
 	streamPackets := make([][][]byte, ref.streams)
@@ -267,10 +269,10 @@ func TestFixedProjectionHybridRedundancyMatchesLibopusInt24(t *testing.T) {
 			t.Fatalf("frame %d fixed stream decode handled=%v err=%v", frame, handled, err)
 		}
 		if frame == 1 {
-			st := probe.decoders[4].(*streamState)
-			if !st.fixedHybridRedundant || !st.fixedHybridRedundantToSilk || len(st.fixedHybridRedundantData) != 15 || !st.fixedHybridRedundantValid {
-				t.Fatalf("frame 1 stream 4 redundancy state: active=%v toSilk=%v bytes=%d decoded=%v",
-					st.fixedHybridRedundant, st.fixedHybridRedundantToSilk, len(st.fixedHybridRedundantData), st.fixedHybridRedundantValid)
+			st := &probe.decoders[4]
+			if st.FixedRedundancyApplied != 1 || st.FixedRedundancyCeltToSilkApplied != 1 {
+				t.Fatalf("frame 1 stream 4 integer redundancy frames=%d, CELT-to-SILK=%d, want 1 and 1",
+					st.FixedRedundancyApplied, st.FixedRedundancyCeltToSilkApplied)
 			}
 		}
 	}
@@ -329,10 +331,10 @@ func TestFixedHybridToCELTTransitionMatchesLibopus(t *testing.T) {
 		if len(packets) != len(modes) {
 			t.Fatalf("encoded %d packets, want %d", len(packets), len(modes))
 		}
-		if got := streamModeOfPacket(packets[0]); got != streamModeHybrid {
+		if got := streamModeOfPacket(t, packets[0]); got != types.ModeHybrid {
 			t.Fatalf("preceding packet mode=%d, want Hybrid", got)
 		}
-		if got := streamModeOfPacket(packets[1]); got != streamModeCELT {
+		if got := streamModeOfPacket(t, packets[1]); got != types.ModeCELT {
 			t.Fatalf("target packet mode=%d, want CELT", got)
 		}
 
@@ -443,7 +445,7 @@ func TestFixedHybridMultiframeInt24MatchesLibopusAndZeroAllocs(t *testing.T) {
 				libopustest.HelperUnavailable(t, "fixed Hybrid multiframe encode", err)
 			}
 			for i, packet := range ref.packets {
-				if parseStreamTOC(packet[0]).mode != streamModeHybrid || packet[0]&3 == 0 {
+				if opuspacket.ParseTOC(packet[0]).Mode != types.ModeHybrid || packet[0]&3 == 0 {
 					t.Fatalf("packet %d does not exercise multi-frame Hybrid: TOC=%02x", i, packet[0])
 				}
 			}
@@ -655,10 +657,10 @@ func TestFixedPLCUsesCELTAfterRedundancySequence(t *testing.T) {
 		}
 		if frame == 2 {
 			assertPreviousRedundancySelectsCELT(t, dec)
-			st := dec.decoders[0].(*streamState)
-			if !st.fixedHybridRedundant || st.fixedHybridRedundantToSilk || len(st.fixedHybridRedundantData) <= 1 {
-				t.Fatalf("frame 2 fixed redundancy state active=%v toSilk=%v bytes=%d",
-					st.fixedHybridRedundant, st.fixedHybridRedundantToSilk, len(st.fixedHybridRedundantData))
+			st := &dec.decoders[0]
+			if st.FixedRedundancySilkToCeltApplied != 1 || st.FixedRedundancyCeltToSilkApplied != 0 {
+				t.Fatalf("frame 2 integer redundancy frames: SILK-to-CELT=%d CELT-to-SILK=%d, want 1 and 0",
+					st.FixedRedundancySilkToCeltApplied, st.FixedRedundancyCeltToSilkApplied)
 			}
 		}
 		if frame == 3 {

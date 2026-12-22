@@ -1,259 +1,18 @@
 package gopus
 
-type packetExtensionData struct {
-	ID    int
-	Frame int
-	Data  []byte
-}
+import "github.com/thesyncim/gopus/internal/opuspacket"
 
-const qextPacketExtensionID = 124
-
-type packetExtensionIterator struct {
-	data             []byte
-	currPos          int
-	repeatPos        int
-	lastLongPos      int
-	srcPos           int
-	currLen          int
-	repeatLen        int
-	srcLen           int
-	trailingShortLen int
-	nbFrames         int
-	frameMax         int
-	currFrame        int
-	repeatFrame      int
-	repeatL          byte
-}
-
-func initPacketExtensionIterator(iter *packetExtensionIterator, data []byte, nbFrames int) {
-	if nbFrames < 0 {
-		nbFrames = 0
-	}
-	if nbFrames > maxRepacketizerFrames {
-		nbFrames = maxRepacketizerFrames
-	}
-	*iter = packetExtensionIterator{
-		data:        data,
-		currLen:     len(data),
-		nbFrames:    nbFrames,
-		frameMax:    nbFrames,
-		lastLongPos: -1,
-	}
-}
-
-func skipPacketExtensionPayload(data []byte, pos, length int, idByte int, trailingShortLen int) (newPos, newLen, headerSize int, err error) {
-	id := idByte >> 1
-	lFlag := idByte & 1
-	headerSize = 0
-
-	switch {
-	case (id == 0 && lFlag == 1) || id == 2:
-		return pos, length, headerSize, nil
-	case id > 0 && id < 32:
-		if length < lFlag {
-			return 0, 0, 0, ErrInvalidPacket
-		}
-		pos += lFlag
-		length -= lFlag
-		return pos, length, headerSize, nil
-	default:
-		if lFlag == 0 {
-			if length < trailingShortLen {
-				return 0, 0, 0, ErrInvalidPacket
-			}
-			pos += length - trailingShortLen
-			length = trailingShortLen
-			return pos, length, headerSize, nil
-		}
-
-		bytes := 0
-		for {
-			if length < 1 || pos >= len(data) {
-				return 0, 0, 0, ErrInvalidPacket
-			}
-			lacing := int(data[pos])
-			pos++
-			bytes += lacing
-			headerSize++
-			length -= lacing + 1
-			if lacing != 255 {
-				break
-			}
-		}
-		if length < 0 {
-			return 0, 0, 0, ErrInvalidPacket
-		}
-		pos += bytes
-		return pos, length, headerSize, nil
-	}
-}
-
-func skipPacketExtension(data []byte, pos, length int) (newPos, newLen, headerSize int, err error) {
-	if length == 0 {
-		return pos, 0, 0, nil
-	}
-	if length < 1 || pos >= len(data) {
-		return 0, 0, 0, ErrInvalidPacket
-	}
-	idByte := int(data[pos])
-	pos++
-	length--
-	newPos, newLen, headerSize, err = skipPacketExtensionPayload(data, pos, length, idByte, 0)
-	if err != nil {
-		return 0, 0, 0, err
-	}
-	return newPos, newLen, headerSize + 1, nil
-}
-
-func (iter *packetExtensionIterator) nextRepeat(ext *packetExtensionData) (bool, error) {
-	for ; iter.repeatFrame < iter.nbFrames; iter.repeatFrame++ {
-		for iter.srcLen > 0 {
-			repeatIDByte := int(iter.data[iter.srcPos])
-			newSrcPos, newSrcLen, _, err := skipPacketExtension(iter.data, iter.srcPos, iter.srcLen)
-			if err != nil {
-				return false, err
-			}
-			iter.srcPos = newSrcPos
-			iter.srcLen = newSrcLen
-
-			if repeatIDByte <= 3 {
-				continue
-			}
-			if iter.repeatL == 0 && iter.repeatFrame+1 >= iter.nbFrames && iter.srcPos == iter.lastLongPos {
-				repeatIDByte &^= 1
-			}
-
-			currData0 := iter.currPos
-			newCurrPos, newCurrLen, headerSize, err := skipPacketExtensionPayload(
-				iter.data,
-				iter.currPos,
-				iter.currLen,
-				repeatIDByte,
-				iter.trailingShortLen,
-			)
-			if err != nil {
-				return false, err
-			}
-			iter.currPos = newCurrPos
-			iter.currLen = newCurrLen
-
-			if iter.repeatFrame >= iter.frameMax {
-				continue
-			}
-			if ext != nil {
-				*ext = packetExtensionData{
-					ID:    repeatIDByte >> 1,
-					Frame: iter.repeatFrame,
-					Data:  iter.data[currData0+headerSize : iter.currPos],
-				}
-			}
-			return true, nil
-		}
-		iter.srcPos = iter.repeatPos
-		iter.srcLen = iter.repeatLen
-	}
-
-	iter.repeatPos = iter.currPos
-	iter.lastLongPos = -1
-	if iter.repeatL == 0 {
-		iter.currFrame++
-		if iter.currFrame >= iter.nbFrames {
-			iter.currLen = 0
-		}
-	}
-	iter.repeatFrame = 0
-	return false, nil
-}
-
-func (iter *packetExtensionIterator) next(ext *packetExtensionData) (bool, error) {
-	if iter.repeatFrame > 0 {
-		ok, err := iter.nextRepeat(ext)
-		if ok || err != nil {
-			return ok, err
-		}
-	}
-	if iter.currFrame >= iter.frameMax {
-		return false, nil
-	}
-
-	for iter.currLen > 0 {
-		currData0 := iter.currPos
-		idByte := int(iter.data[currData0])
-		id := idByte >> 1
-		lFlag := idByte & 1
-
-		newCurrPos, newCurrLen, headerSize, err := skipPacketExtension(iter.data, iter.currPos, iter.currLen)
-		if err != nil {
-			return false, err
-		}
-		iter.currPos = newCurrPos
-		iter.currLen = newCurrLen
-
-		switch {
-		case id == 1:
-			if lFlag == 0 {
-				iter.currFrame++
-			} else {
-				if currData0+1 >= len(iter.data) {
-					return false, ErrInvalidPacket
-				}
-				diff := int(iter.data[currData0+1])
-				if diff == 0 {
-					continue
-				}
-				iter.currFrame += diff
-			}
-			if iter.currFrame >= iter.nbFrames {
-				return false, ErrInvalidPacket
-			}
-			if iter.currFrame >= iter.frameMax {
-				iter.currLen = 0
-			}
-			iter.repeatPos = iter.currPos
-			iter.lastLongPos = -1
-			iter.trailingShortLen = 0
-		case id == 2:
-			iter.repeatL = byte(lFlag)
-			iter.repeatFrame = iter.currFrame + 1
-			iter.repeatLen = currData0 - iter.repeatPos
-			iter.srcPos = iter.repeatPos
-			iter.srcLen = iter.repeatLen
-			ok, err := iter.nextRepeat(ext)
-			if ok || err != nil {
-				return ok, err
-			}
-		case id > 2:
-			if id >= 32 {
-				iter.lastLongPos = iter.currPos
-				iter.trailingShortLen = 0
-			} else {
-				iter.trailingShortLen += lFlag
-			}
-			if ext != nil {
-				*ext = packetExtensionData{
-					ID:    id,
-					Frame: iter.currFrame,
-					Data:  iter.data[currData0+headerSize : iter.currPos],
-				}
-			}
-			return true, nil
-		}
-	}
-
-	return false, nil
-}
-
-func findPacketExtension(data []byte, nbFrames, id int) (packetExtensionData, bool, error) {
-	var iter packetExtensionIterator
-	initPacketExtensionIterator(&iter, data, nbFrames)
+func findPacketExtension(data []byte, nbFrames, id int) (opuspacket.Extension, bool, error) {
+	var iter opuspacket.ExtensionIterator
+	iter.Init(data, nbFrames)
 	for {
-		var ext packetExtensionData
-		ok, err := iter.next(&ext)
+		var ext opuspacket.Extension
+		ok, err := iter.Next(&ext)
 		if err != nil {
-			return packetExtensionData{}, false, err
+			return opuspacket.Extension{}, false, err
 		}
 		if !ok {
-			return packetExtensionData{}, false, nil
+			return opuspacket.Extension{}, false, nil
 		}
 		if ext.ID == id {
 			return ext, true, nil
@@ -262,11 +21,11 @@ func findPacketExtension(data []byte, nbFrames, id int) (packetExtensionData, bo
 }
 
 func countPacketExtensions(data []byte, nbFrames int) (int, error) {
-	var iter packetExtensionIterator
-	initPacketExtensionIterator(&iter, data, nbFrames)
+	var iter opuspacket.ExtensionIterator
+	iter.Init(data, nbFrames)
 	count := 0
 	for {
-		ok, err := iter.next(nil)
+		ok, err := iter.Next(nil)
 		if err != nil {
 			return 0, err
 		}
@@ -283,12 +42,12 @@ func countPacketExtensionsByFrame(data []byte, nbFrames int, counts []int) (int,
 	}
 	clear(counts[:nbFrames])
 
-	var iter packetExtensionIterator
-	initPacketExtensionIterator(&iter, data, nbFrames)
+	var iter opuspacket.ExtensionIterator
+	iter.Init(data, nbFrames)
 	count := 0
 	for {
-		var ext packetExtensionData
-		ok, err := iter.next(&ext)
+		var ext opuspacket.Extension
+		ok, err := iter.Next(&ext)
 		if err != nil {
 			return 0, err
 		}
@@ -300,13 +59,13 @@ func countPacketExtensionsByFrame(data []byte, nbFrames int, counts []int) (int,
 	}
 }
 
-func parsePacketExtensions(data []byte, nbFrames int, extensions []packetExtensionData) (int, error) {
-	var iter packetExtensionIterator
-	initPacketExtensionIterator(&iter, data, nbFrames)
+func parsePacketExtensions(data []byte, nbFrames int, extensions []opuspacket.Extension) (int, error) {
+	var iter opuspacket.ExtensionIterator
+	iter.Init(data, nbFrames)
 	count := 0
 	for {
-		var ext packetExtensionData
-		ok, err := iter.next(&ext)
+		var ext opuspacket.Extension
+		ok, err := iter.Next(&ext)
 		if err != nil {
 			return 0, err
 		}
@@ -321,7 +80,7 @@ func parsePacketExtensions(data []byte, nbFrames int, extensions []packetExtensi
 	}
 }
 
-func parsePacketExtensionsFrameOrder(data []byte, nbFrames int, frameCounts []int, extensions []packetExtensionData) (int, error) {
+func parsePacketExtensionsFrameOrder(data []byte, nbFrames int, frameCounts []int, extensions []opuspacket.Extension) (int, error) {
 	if len(frameCounts) < nbFrames {
 		return 0, ErrBufferTooSmall
 	}
@@ -335,13 +94,13 @@ func parsePacketExtensionsFrameOrder(data []byte, nbFrames int, frameCounts []in
 	}
 	cumul[nbFrames] = prevTotal
 
-	var iter packetExtensionIterator
-	initPacketExtensionIterator(&iter, data, nbFrames)
+	var iter opuspacket.ExtensionIterator
+	iter.Init(data, nbFrames)
 
 	count := 0
 	for {
-		var ext packetExtensionData
-		ok, err := iter.next(&ext)
+		var ext opuspacket.Extension
+		ok, err := iter.Next(&ext)
 		if err != nil {
 			return 0, err
 		}
@@ -358,7 +117,7 @@ func parsePacketExtensionsFrameOrder(data []byte, nbFrames int, frameCounts []in
 	}
 }
 
-func writePacketExtensionPayload(dst []byte, pos int, ext packetExtensionData, last bool) (int, error) {
+func writePacketExtensionPayload(dst []byte, pos int, ext opuspacket.Extension, last bool) (int, error) {
 	if ext.ID < 3 || ext.ID > 127 {
 		return 0, ErrInvalidArgument
 	}
@@ -398,7 +157,7 @@ func writePacketExtensionPayload(dst []byte, pos int, ext packetExtensionData, l
 	return pos, nil
 }
 
-func writePacketExtension(dst []byte, pos int, ext packetExtensionData, last bool) (int, error) {
+func writePacketExtension(dst []byte, pos int, ext opuspacket.Extension, last bool) (int, error) {
 	if ext.ID < 3 || ext.ID > 127 {
 		return 0, ErrInvalidArgument
 	}
@@ -421,7 +180,7 @@ func writePacketExtension(dst []byte, pos int, ext packetExtensionData, last boo
 	return writePacketExtensionPayload(dst, pos, ext, last)
 }
 
-func generatePacketExtensions(dst []byte, length int, extensions []packetExtensionData, nbFrames int, pad bool) (int, error) {
+func generatePacketExtensions(dst []byte, length int, extensions []opuspacket.Extension, nbFrames int, pad bool) (int, error) {
 	if nbFrames < 0 || nbFrames > maxRepacketizerFrames {
 		return 0, ErrInvalidArgument
 	}
@@ -733,7 +492,7 @@ func buildPacketFromFramesAndPadding(tocBase byte, frames [][]byte, padding []by
 	return offset, nil
 }
 
-func parsePacketExtensionList(padding []byte, nbFrames int) ([]packetExtensionData, error) {
+func parsePacketExtensionList(padding []byte, nbFrames int) ([]opuspacket.Extension, error) {
 	if len(padding) == 0 || nbFrames <= 0 {
 		return nil, nil
 	}
@@ -744,7 +503,7 @@ func parsePacketExtensionList(padding []byte, nbFrames int) ([]packetExtensionDa
 	if count == 0 {
 		return nil, nil
 	}
-	extensions := make([]packetExtensionData, count)
+	extensions := make([]opuspacket.Extension, count)
 	parsed, err := parsePacketExtensions(padding, nbFrames, extensions)
 	if err != nil {
 		return nil, err
@@ -752,7 +511,7 @@ func parsePacketExtensionList(padding []byte, nbFrames int) ([]packetExtensionDa
 	return extensions[:parsed], nil
 }
 
-func (r *Repacketizer) collectExtensionsInto(begin, end int, dst []packetExtensionData) ([]packetExtensionData, error) {
+func (r *Repacketizer) collectExtensionsInto(begin, end int, dst []opuspacket.Extension) ([]opuspacket.Extension, error) {
 	total := 0
 	for i := begin; i < end; i++ {
 		pad := r.paddings[i]
@@ -769,11 +528,11 @@ func (r *Repacketizer) collectExtensionsInto(begin, end int, dst []packetExtensi
 		return nil, nil
 	}
 
-	var extensions []packetExtensionData
+	var extensions []opuspacket.Extension
 	if total <= cap(dst) {
 		extensions = dst[:total]
 	} else {
-		extensions = make([]packetExtensionData, total)
+		extensions = make([]opuspacket.Extension, total)
 	}
 
 	offset := 0

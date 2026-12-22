@@ -1721,11 +1721,11 @@ func TestDecoderFixedPointHybridTransitionParity(t *testing.T) {
 				got24 = append(got24, o24...)
 			}
 
-			if dec16.fixedTransitionApplied == 0 {
+			if dec16.dec.FixedTransitionApplied == 0 {
 				t.Fatalf("stream did not exercise the integer transition crossfade")
 			}
 			t.Logf("integer transition applied=%d, redundancy applied=%d",
-				dec16.fixedTransitionApplied, dec16.fixedRedundancyApplied)
+				dec16.dec.FixedTransitionApplied, dec16.dec.FixedRedundancyApplied)
 
 			assertFixedExact(t, "int16", got16, int16ToInt32(refInt16))
 			assertFixedExact(t, "int24", got24, refInt24)
@@ -1812,12 +1812,12 @@ func TestDecoderFixedPointHybridRedundancyTransitionParity(t *testing.T) {
 
 			// Confirm the stream actually exercises the integer redundancy /
 			// transition smooth_fade path so the gate is meaningful.
-			if dec16.fixedRedundancyApplied == 0 && dec16.fixedTransitionApplied == 0 {
+			if dec16.dec.FixedRedundancyApplied == 0 && dec16.dec.FixedTransitionApplied == 0 {
 				t.Fatalf("stream did not exercise the integer redundancy/transition path "+
-					"(redundancy=%d transition=%d)", dec16.fixedRedundancyApplied, dec16.fixedTransitionApplied)
+					"(redundancy=%d transition=%d)", dec16.dec.FixedRedundancyApplied, dec16.dec.FixedTransitionApplied)
 			}
 			t.Logf("integer redundancy applied=%d, transition applied=%d",
-				dec16.fixedRedundancyApplied, dec16.fixedTransitionApplied)
+				dec16.dec.FixedRedundancyApplied, dec16.dec.FixedTransitionApplied)
 
 			assertFixedExact(t, "int16", got16, int16ToInt32(refInt16))
 			assertFixedExact(t, "int24", got24, refInt24)
@@ -1884,7 +1884,7 @@ func TestDecoderFixedPointRedundancyCodedOutputChannelParity(t *testing.T) {
 				assertFixedExact(t, fmt.Sprintf("int24 packet %d", p), out24, refInt24[start:start+len(out24)])
 			}
 
-			if dec16.fixedRedundancyApplied == 0 {
+			if dec16.dec.FixedRedundancyApplied == 0 {
 				t.Fatalf("stream did not exercise integer redundancy decode")
 			}
 		})
@@ -2501,11 +2501,11 @@ func TestDecoderFixedPointStereoCELTTransitionParity(t *testing.T) {
 			if dec == nil {
 				return
 			}
-			if dec.fixedTransitionApplied == 0 {
+			if dec.dec.FixedTransitionApplied == 0 {
 				t.Fatalf("stereo stream did not exercise the integer transition crossfade")
 			}
 			t.Logf("integer transition applied=%d, redundancy applied=%d",
-				dec.fixedTransitionApplied, dec.fixedRedundancyApplied)
+				dec.dec.FixedTransitionApplied, dec.dec.FixedRedundancyApplied)
 		})
 	}
 }
@@ -2557,12 +2557,12 @@ func TestDecoderFixedPointStereoRedundancyBothDirectionsParity(t *testing.T) {
 			if dec == nil {
 				return
 			}
-			if dec.fixedRedundancyApplied == 0 && dec.fixedTransitionApplied == 0 {
+			if dec.dec.FixedRedundancyApplied == 0 && dec.dec.FixedTransitionApplied == 0 {
 				t.Fatalf("stereo stream did not exercise the integer redundancy/transition path "+
-					"(redundancy=%d transition=%d)", dec.fixedRedundancyApplied, dec.fixedTransitionApplied)
+					"(redundancy=%d transition=%d)", dec.dec.FixedRedundancyApplied, dec.dec.FixedTransitionApplied)
 			}
 			t.Logf("integer redundancy applied=%d, transition applied=%d",
-				dec.fixedRedundancyApplied, dec.fixedTransitionApplied)
+				dec.dec.FixedRedundancyApplied, dec.dec.FixedTransitionApplied)
 		})
 	}
 }

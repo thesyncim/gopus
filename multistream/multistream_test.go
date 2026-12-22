@@ -6,30 +6,19 @@ import (
 	"math"
 	"testing"
 
-	"github.com/thesyncim/gopus/internal/plc"
-	"github.com/thesyncim/gopus/types"
+	"github.com/thesyncim/gopus/internal/opusmath"
 )
 
-type streamDecoderStub struct {
-	channels int
-	decode   func(data []byte, frameSize int) ([]float32, error)
+// applyChannelMappingForTest routes interleaved stream buffers to the output
+// channels selected by mapping.
+func applyChannelMappingForTest(decodedStreams [][]float32, mapping []byte, coupledStreams, frameSize, outputChannels int) []float32 {
+	d := &Decoder{mapping: mapping, outputChannels: outputChannels, coupledStreams: coupledStreams}
+	out := make([]float32, frameSize*outputChannels)
+	for i, pcm := range decodedStreams {
+		routeStream(d, i, pcm, out, &float32Format)
+	}
+	return out
 }
-
-func (s streamDecoderStub) Decode(data []byte, frameSize int) ([]float32, error) {
-	return s.decode(data, frameSize)
-}
-
-func (s streamDecoderStub) DecodeStereo(data []byte, frameSize int) ([]float32, error) {
-	return s.decode(data, frameSize)
-}
-
-func (s streamDecoderStub) Reset() {}
-
-func (s streamDecoderStub) Channels() int {
-	return s.channels
-}
-
-func (s streamDecoderStub) SetIgnoreExtensions(bool) {}
 
 func TestDecoderAggregateControls(t *testing.T) {
 	dec, err := NewDecoder(48000, 3, 2, 1, []byte{0, 1, 2})
@@ -43,8 +32,9 @@ func TestDecoderAggregateControls(t *testing.T) {
 	if got := dec.Complexity(); got != 0 {
 		t.Fatalf("Complexity() default=%d want 0", got)
 	}
-	if got := dec.Bandwidth(); got != types.BandwidthFullband {
-		t.Fatalf("Bandwidth()=%v want %v", got, types.BandwidthFullband)
+	// OPUS_GET_BANDWIDTH reads st->bandwidth, which opus_decoder_init clears.
+	if got := dec.Bandwidth(); got != 0 {
+		t.Fatalf("Bandwidth()=%v before decode, want 0", got)
 	}
 	if got := dec.LastPacketDuration(); got != 0 {
 		t.Fatalf("LastPacketDuration()=%d want 0", got)
@@ -62,8 +52,8 @@ func TestDecoderAggregateControls(t *testing.T) {
 	if got := dec.Gain(); got != 256 {
 		t.Fatalf("Gain()=%d want 256", got)
 	}
-	for i, stream := range dec.decoders {
-		st := stream.(*streamState)
+	for i := range dec.decoders {
+		st := &dec.decoders[i]
 		if got := st.Gain(); got != 256 {
 			t.Fatalf("stream %d Gain()=%d want 256", i, got)
 		}
@@ -81,15 +71,15 @@ func TestDecoderAggregateControls(t *testing.T) {
 	if got := dec.Complexity(); got != 6 {
 		t.Fatalf("Complexity()=%d want 6", got)
 	}
-	for i, stream := range dec.decoders {
-		st := stream.(*streamState)
+	for i := range dec.decoders {
+		st := &dec.decoders[i]
 		if got := st.Complexity(); got != 6 {
 			t.Fatalf("stream %d Complexity()=%d want 6", i, got)
 		}
-		if got := st.celtDec.Complexity(); got != 6 {
+		if got := st.CELT.Complexity(); got != 6 {
 			t.Fatalf("stream %d CELT Complexity()=%d want 6", i, got)
 		}
-		if got := st.hybridDec.Complexity(); got != 6 {
+		if got := st.Hybrid.Complexity(); got != 6 {
 			t.Fatalf("stream %d Hybrid Complexity()=%d want 6", i, got)
 		}
 	}
@@ -101,8 +91,8 @@ func TestDecoderAggregateControls(t *testing.T) {
 	}
 
 	dec.SetPhaseInversionDisabled(true)
-	for i, stream := range dec.decoders {
-		st := stream.(*streamState)
+	for i := range dec.decoders {
+		st := &dec.decoders[i]
 		if !st.PhaseInversionDisabled() {
 			t.Fatalf("stream %d PhaseInversionDisabled()=false want true", i)
 		}
@@ -118,8 +108,8 @@ func TestDecoderAggregateControls(t *testing.T) {
 	if got := dec.Complexity(); got != 6 {
 		t.Fatalf("Reset changed Complexity() to %d", got)
 	}
-	for i, stream := range dec.decoders {
-		st := stream.(*streamState)
+	for i := range dec.decoders {
+		st := &dec.decoders[i]
 		if st.PhaseInversionDisabled() {
 			t.Fatalf("stream %d Reset changed phase inversion control", i)
 		}
@@ -509,7 +499,7 @@ func TestApplyChannelMapping(t *testing.T) {
 		mapping := []byte{0, 1} // ch0 = left, ch1 = right
 		frameSize := 2
 
-		output := applyChannelMapping32(decodedStreams, mapping, 1, frameSize, 2)
+		output := applyChannelMappingForTest(decodedStreams, mapping, 1, frameSize, 2)
 
 		// Expected: [L0, R0, L1, R1]
 		expected := []float32{0.1, 0.2, 0.3, 0.4}
@@ -545,7 +535,7 @@ func TestApplyChannelMapping(t *testing.T) {
 		mapping := []byte{0, 4, 1, 2, 3, 5}
 		frameSize := 2
 
-		output := applyChannelMapping32(decodedStreams, mapping, 2, frameSize, 6)
+		output := applyChannelMappingForTest(decodedStreams, mapping, 2, frameSize, 6)
 
 		// Output should be interleaved as:
 		// Sample 0: [FL, C, FR, RL, RR, LFE] = [0.1, 0.9, 0.2, 0.5, 0.6, 1.1]
@@ -573,7 +563,7 @@ func TestApplyChannelMapping(t *testing.T) {
 		mapping := []byte{0, 255} // ch0 = stream 0, ch1 = silent
 		frameSize := 2
 
-		output := applyChannelMapping32(decodedStreams, mapping, 0, frameSize, 2)
+		output := applyChannelMappingForTest(decodedStreams, mapping, 0, frameSize, 2)
 
 		// Expected: [mono0, 0, mono1, 0]
 		expected := []float32{0.5, 0.0, 0.6, 0.0}
@@ -685,28 +675,17 @@ func TestDecoderDecodeRejectsPacketDurationGreaterThanFrameSize(t *testing.T) {
 }
 
 func TestDecoderDecodeUsesPacketDurationWhenFrameSizeIsLarger(t *testing.T) {
-	var gotFrameSize int
-	dec := &Decoder{
-		sampleRate:     48000,
-		outputChannels: 1,
-		streams:        1,
-		mapping:        []byte{0},
-		decoders: []streamDecoder{streamDecoderStub{
-			channels: 1,
-			decode: func(data []byte, frameSize int) ([]float32, error) {
-				gotFrameSize = frameSize
-				return make([]float32, frameSize), nil
-			},
-		}},
-		plcState: plc.NewState(),
+	dec, err := NewDecoder(48000, 1, 1, 0, []byte{0})
+	if err != nil {
+		t.Fatalf("NewDecoder error: %v", err)
 	}
 
 	output, err := dec.Decode([]byte{0xF8, 0xff, 0xfe}, 1920)
 	if err != nil {
 		t.Fatalf("Decode error: %v", err)
 	}
-	if gotFrameSize != 960 {
-		t.Fatalf("stream frameSize=%d want 960", gotFrameSize)
+	if got := dec.decoders[0].LastPacketDuration(); got != 960 {
+		t.Fatalf("stream packet duration=%d want 960", got)
 	}
 	if len(output) != 960 {
 		t.Fatalf("len(output)=%d want 960", len(output))
@@ -853,9 +832,9 @@ func TestFloat32ToInt16(t *testing.T) {
 
 	for _, tc := range tests {
 		input := []float32{tc.input}
-		output := float32ToInt16(input)
+		output := []int16{opusmath.Float32ToInt16(input[0])}
 		if output[0] != tc.want {
-			t.Errorf("float32ToInt16(%f) = %d, want %d", tc.input, output[0], tc.want)
+			t.Errorf("int16(%f) = %d, want %d", tc.input, output[0], tc.want)
 		}
 	}
 }
@@ -872,20 +851,26 @@ func TestDecoderReset(t *testing.T) {
 	dec.Reset()
 }
 
-// TestDecoderPLCState verifies per-decoder PLC state behavior.
+// TestDecoderPLCState verifies that Reset clears each stream's concealment
+// state.
 func TestDecoderPLCState(t *testing.T) {
 	streams, coupled, mapping, _ := DefaultMapping(2)
 	dec, err := NewDecoder(48000, 2, streams, coupled, mapping)
 	if err != nil {
 		t.Fatalf("NewDecoder error: %v", err)
 	}
-	if dec.plcState == nil {
-		t.Fatal("decoder plcState is nil")
+	for _, packet := range [][]byte{{0xF8, 0xff, 0xfe}, nil} {
+		if _, err := dec.Decode(packet, 960); err != nil {
+			t.Fatalf("Decode error: %v", err)
+		}
 	}
-
-	// Reset and verify
-	dec.plcState.Reset()
-	if dec.plcState.LostCount() != 0 {
-		t.Errorf("LostCount after reset = %d, want 0", dec.plcState.LostCount())
+	if !dec.decoders[0].HaveDecoded {
+		t.Fatal("stream has no concealment history after a packet and a loss")
+	}
+	dec.Reset()
+	for i := range dec.decoders {
+		if st := &dec.decoders[i]; st.HaveDecoded || st.PrevRedundancy || st.LastPacketDuration() != 0 {
+			t.Fatalf("stream %d keeps concealment state after Reset", i)
+		}
 	}
 }

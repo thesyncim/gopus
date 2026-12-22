@@ -4,6 +4,8 @@ package multistream
 
 import (
 	"github.com/thesyncim/gopus/internal/libopustest"
+	"github.com/thesyncim/gopus/internal/opuspacket"
+	"github.com/thesyncim/gopus/types"
 	"math"
 	"testing"
 )
@@ -46,8 +48,8 @@ func selectedHybridQEXTSequence(t *testing.T, format uint32) ([][]byte, []libopu
 	if err != nil {
 		t.Fatalf("parse selected C Hybrid packet: %v", err)
 	}
-	if len(parsed.frames) != 1 || parseStreamTOC(base[0]).mode != streamModeHybrid {
-		t.Fatalf("selected C packet is not one Hybrid frame: TOC=%+v frames=%d", parseStreamTOC(base[0]), len(parsed.frames))
+	if len(parsed.frames) != 1 || opuspacket.ParseTOC(base[0]).Mode != types.ModeHybrid {
+		t.Fatalf("selected C packet is not one Hybrid frame: TOC=%+v frames=%d", opuspacket.ParseTOC(base[0]), len(parsed.frames))
 	}
 	qext := make([]byte, 32)
 	packet := make([]byte, len(base)+len(qext)+128)

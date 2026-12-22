@@ -1,5 +1,9 @@
 package gopus
 
+import (
+	"github.com/thesyncim/gopus/internal/opuspacket"
+)
+
 const (
 	maxRepacketizerFrames      = 48
 	maxRepacketizerDuration48k = 5760 // 120ms at 48kHz
@@ -135,8 +139,8 @@ func (r *Repacketizer) OutRange(begin, end int, data []byte) (int, error) {
 	if begin < 0 || begin >= end || end > r.numFrames {
 		return 0, ErrInvalidArgument
 	}
-	var extStack [16]packetExtensionData
-	var extensions []packetExtensionData
+	var extStack [16]opuspacket.Extension
+	var extensions []opuspacket.Extension
 	if r.hasPad {
 		var err error
 		extensions, err = r.collectExtensionsInto(begin, end, extStack[:0])
@@ -214,12 +218,12 @@ func PacketPad(data []byte, length, newLen int) error {
 		paddingBytes = src[length-padding:]
 	}
 
-	var extStack [16]packetExtensionData
-	var extensions []packetExtensionData
+	var extStack [16]opuspacket.Extension
+	var extensions []opuspacket.Extension
 	if extensionCount <= len(extStack) {
 		extensions = extStack[:extensionCount]
 	} else {
-		extensions = make([]packetExtensionData, extensionCount)
+		extensions = make([]opuspacket.Extension, extensionCount)
 	}
 	extensionCount, err = parsePacketExtensions(paddingBytes, frameCount, extensions)
 	if err != nil {
@@ -304,7 +308,7 @@ func parseSelfDelimitedPacketAndPadding(data []byte) (tocBase byte, frames [][]b
 
 	switch code {
 	case 0:
-		length, bytesRead, err := parseFrameLength(data, offset)
+		length, bytesRead, err := opuspacket.ParseFrameLength(data, offset)
 		if err != nil {
 			return 0, nil, nil, 0, 0, ErrInvalidPacket
 		}
@@ -312,7 +316,7 @@ func parseSelfDelimitedPacketAndPadding(data []byte) (tocBase byte, frames [][]b
 		frameSizes = append(frameSizes, length)
 
 	case 1:
-		length, bytesRead, err := parseFrameLength(data, offset)
+		length, bytesRead, err := opuspacket.ParseFrameLength(data, offset)
 		if err != nil {
 			return 0, nil, nil, 0, 0, ErrInvalidPacket
 		}
@@ -321,13 +325,13 @@ func parseSelfDelimitedPacketAndPadding(data []byte) (tocBase byte, frames [][]b
 		frameSizes = append(frameSizes, length, length)
 
 	case 2:
-		length0, bytesRead, err := parseFrameLength(data, offset)
+		length0, bytesRead, err := opuspacket.ParseFrameLength(data, offset)
 		if err != nil {
 			return 0, nil, nil, 0, 0, ErrInvalidPacket
 		}
 		offset += bytesRead
 
-		length1, bytesRead, err := parseFrameLength(data, offset)
+		length1, bytesRead, err := opuspacket.ParseFrameLength(data, offset)
 		if err != nil {
 			return 0, nil, nil, 0, 0, ErrInvalidPacket
 		}
@@ -378,7 +382,7 @@ func parseSelfDelimitedPacketAndPadding(data []byte) (tocBase byte, frames [][]b
 
 		if vbr {
 			for i := 0; i < frameCount-1; i++ {
-				length, bytesRead, err := parseFrameLength(data, offset)
+				length, bytesRead, err := opuspacket.ParseFrameLength(data, offset)
 				if err != nil {
 					return 0, nil, nil, 0, 0, ErrInvalidPacket
 				}
@@ -387,7 +391,7 @@ func parseSelfDelimitedPacketAndPadding(data []byte) (tocBase byte, frames [][]b
 			}
 		}
 
-		lastSize, bytesRead, err := parseFrameLength(data, offset)
+		lastSize, bytesRead, err := opuspacket.ParseFrameLength(data, offset)
 		if err != nil {
 			return 0, nil, nil, 0, 0, ErrInvalidPacket
 		}
@@ -436,11 +440,11 @@ func parseSelfDelimitedPacketAndPadding(data []byte) (tocBase byte, frames [][]b
 	return toc & 0xFC, frames, padding, frameCount, consumed, nil
 }
 
-func buildSelfDelimitedPacketFromFramesAndOptions(tocBase byte, frames [][]byte, data []byte, targetLen int, withPadding bool, extensions []packetExtensionData) (int, error) {
+func buildSelfDelimitedPacketFromFramesAndOptions(tocBase byte, frames [][]byte, data []byte, targetLen int, withPadding bool, extensions []opuspacket.Extension) (int, error) {
 	return buildPacketWithOptions(tocBase, frames, data, targetLen, withPadding, extensions, true)
 }
 
-func buildPacketWithOptions(tocBase byte, frames [][]byte, data []byte, targetLen int, withPadding bool, extensions []packetExtensionData, selfDelimited bool) (int, error) {
+func buildPacketWithOptions(tocBase byte, frames [][]byte, data []byte, targetLen int, withPadding bool, extensions []opuspacket.Extension, selfDelimited bool) (int, error) {
 	count := len(frames)
 	if count < 1 || count > maxRepacketizerFrames {
 		return 0, ErrInvalidArgument
@@ -547,7 +551,7 @@ func fillPacketFrameSlices(data []byte, info PacketInfo, frames [][]byte) error 
 			offset += frameLen
 		}
 	case 2:
-		frame1Len, bytesRead, err := parseFrameLength(data, 1)
+		frame1Len, bytesRead, err := opuspacket.ParseFrameLength(data, 1)
 		if err != nil {
 			return err
 		}
@@ -590,7 +594,7 @@ func fillPacketFrameSlices(data []byte, info PacketInfo, frames [][]byte) error 
 
 		if vbr {
 			for i := 0; i < info.FrameCount-1; i++ {
-				_, bytesRead, err := parseFrameLength(data, offset)
+				_, bytesRead, err := opuspacket.ParseFrameLength(data, offset)
 				if err != nil {
 					return err
 				}
@@ -633,11 +637,11 @@ func buildRepacketizedPacket(tocBase byte, frames [][]byte, data []byte) (int, e
 	return buildRepacketizedPacketWithOptions(tocBase, frames, data, 0, false, nil)
 }
 
-func buildRepacketizedPacketWithOptions(tocBase byte, frames [][]byte, data []byte, targetLen int, withPadding bool, extensions []packetExtensionData) (int, error) {
+func buildRepacketizedPacketWithOptions(tocBase byte, frames [][]byte, data []byte, targetLen int, withPadding bool, extensions []opuspacket.Extension) (int, error) {
 	return buildPacketWithOptions(tocBase, frames, data, targetLen, withPadding, extensions, false)
 }
 
-func buildCode3Packet(tocBase byte, frames [][]byte, data []byte, targetLen int, withPadding bool, extensions []packetExtensionData, selfDelimited bool) (int, error) {
+func buildCode3Packet(tocBase byte, frames [][]byte, data []byte, targetLen int, withPadding bool, extensions []opuspacket.Extension, selfDelimited bool) (int, error) {
 	count := len(frames)
 	if count < 1 || count > maxRepacketizerFrames {
 		return 0, ErrInvalidArgument

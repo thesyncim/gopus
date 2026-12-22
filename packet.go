@@ -1,7 +1,7 @@
 package gopus
 
 import (
-	"errors"
+	"github.com/thesyncim/gopus/internal/opuspacket"
 	"github.com/thesyncim/gopus/types"
 )
 
@@ -49,76 +49,6 @@ type TOC struct {
 	FrameCode uint8     // Code 0-3
 }
 
-// configEntry holds the mode, bandwidth, and frame size for a configuration.
-type configEntry struct {
-	Mode      Mode
-	Bandwidth Bandwidth
-	FrameSize int // In samples at 48kHz
-}
-
-// configTable maps configuration indices 0-31 to their properties.
-// Based on RFC 6716 Section 3.1 Table.
-var configTable = [32]configEntry{
-	// SILK-only NB: configs 0-3 (10/20/40/60ms)
-	{ModeSILK, BandwidthNarrowband, 480},  // 0: 10ms
-	{ModeSILK, BandwidthNarrowband, 960},  // 1: 20ms
-	{ModeSILK, BandwidthNarrowband, 1920}, // 2: 40ms
-	{ModeSILK, BandwidthNarrowband, 2880}, // 3: 60ms
-	// SILK-only MB: configs 4-7
-	{ModeSILK, BandwidthMediumband, 480},  // 4
-	{ModeSILK, BandwidthMediumband, 960},  // 5
-	{ModeSILK, BandwidthMediumband, 1920}, // 6
-	{ModeSILK, BandwidthMediumband, 2880}, // 7
-	// SILK-only WB: configs 8-11
-	{ModeSILK, BandwidthWideband, 480},  // 8
-	{ModeSILK, BandwidthWideband, 960},  // 9
-	{ModeSILK, BandwidthWideband, 1920}, // 10
-	{ModeSILK, BandwidthWideband, 2880}, // 11
-	// Hybrid SWB: configs 12-13
-	{ModeHybrid, BandwidthSuperwideband, 480}, // 12: 10ms
-	{ModeHybrid, BandwidthSuperwideband, 960}, // 13: 20ms
-	// Hybrid FB: configs 14-15
-	{ModeHybrid, BandwidthFullband, 480}, // 14
-	{ModeHybrid, BandwidthFullband, 960}, // 15
-	// CELT NB: configs 16-19 (2.5/5/10/20ms)
-	{ModeCELT, BandwidthNarrowband, 120}, // 16: 2.5ms
-	{ModeCELT, BandwidthNarrowband, 240}, // 17: 5ms
-	{ModeCELT, BandwidthNarrowband, 480}, // 18: 10ms
-	{ModeCELT, BandwidthNarrowband, 960}, // 19: 20ms
-	// CELT WB: configs 20-23
-	{ModeCELT, BandwidthWideband, 120}, // 20
-	{ModeCELT, BandwidthWideband, 240}, // 21
-	{ModeCELT, BandwidthWideband, 480}, // 22
-	{ModeCELT, BandwidthWideband, 960}, // 23
-	// CELT SWB: configs 24-27
-	{ModeCELT, BandwidthSuperwideband, 120}, // 24
-	{ModeCELT, BandwidthSuperwideband, 240}, // 25
-	{ModeCELT, BandwidthSuperwideband, 480}, // 26
-	{ModeCELT, BandwidthSuperwideband, 960}, // 27
-	// CELT FB: configs 28-31
-	{ModeCELT, BandwidthFullband, 120}, // 28
-	{ModeCELT, BandwidthFullband, 240}, // 29
-	{ModeCELT, BandwidthFullband, 480}, // 30
-	{ModeCELT, BandwidthFullband, 960}, // 31
-}
-
-var tocTable = func() [256]TOC {
-	var table [256]TOC
-	for b := range table {
-		config := uint8(b) >> 3
-		entry := configTable[config]
-		table[b] = TOC{
-			Config:    config,
-			Mode:      entry.Mode,
-			Bandwidth: entry.Bandwidth,
-			FrameSize: entry.FrameSize,
-			Stereo:    (uint8(b) & 0x04) != 0,
-			FrameCode: uint8(b) & 0x03,
-		}
-	}
-	return table
-}()
-
 // GenerateTOC packs a configuration, channel flag, and frame-count code into
 // a TOC byte.
 // config contributes its low five bits, and frameCode contributes its low two bits:
@@ -143,13 +73,7 @@ func GenerateTOC(config uint8, stereo bool, frameCode uint8) byte {
 // frameSize is measured in samples at 48 kHz. It returns -1 when the combination
 // does not appear in the Opus configuration table.
 func ConfigFromParams(mode Mode, bandwidth Bandwidth, frameSize int) int {
-	// Search configTable for matching entry
-	for i, entry := range configTable {
-		if entry.Mode == mode && entry.Bandwidth == bandwidth && entry.FrameSize == frameSize {
-			return i
-		}
-	}
-	return -1
+	return opuspacket.ConfigFor(mode, bandwidth, frameSize)
 }
 
 // ValidConfig returns true if the configuration index is valid.
@@ -161,32 +85,14 @@ func ValidConfig(config uint8) bool {
 // Every byte value has a TOC interpretation; the returned FrameSize is in
 // samples at 48 kHz.
 func ParseTOC(b byte) TOC {
-	return tocTable[b]
+	return TOC(opuspacket.ParseTOC(b))
 }
 
 func packetSamplesPerFrameAtRate(data []byte, sampleRate int) (int, error) {
 	if len(data) < 1 {
 		return 0, ErrPacketTooShort
 	}
-	return packetTOCSamplesPerFrameAtRate(data[0], sampleRate), nil
-}
-
-func packetTOCSamplesPerFrameAtRate(toc byte, sampleRate int) int {
-	if toc&0x80 != 0 {
-		audioSize := int((toc >> 3) & 0x3)
-		return (sampleRate << audioSize) / 400
-	}
-	if toc&0x60 == 0x60 {
-		if toc&0x08 != 0 {
-			return sampleRate / 50
-		}
-		return sampleRate / 100
-	}
-	audioSize := int((toc >> 3) & 0x3)
-	if audioSize == 3 {
-		return sampleRate * 60 / 1000
-	}
-	return (sampleRate << audioSize) / 100
+	return opuspacket.SamplesPerFrame(data[0], sampleRate), nil
 }
 
 func packetFrameCountLibopus(data []byte) (int, error) {
@@ -222,19 +128,19 @@ func packetSamplesAtRate(data []byte, sampleRate int) (int, error) {
 	return samples, nil
 }
 
-const maxOpusFrameBytes = 1275
+const maxOpusFrameBytes = opuspacket.MaxFrameBytes
 
 // Errors returned by packet parsing functions.
 var (
 	// ErrPacketTooShort indicates the packet is missing bytes required to parse
 	// its TOC, frame-count, length, or padding fields.
-	ErrPacketTooShort = errors.New("gopus: packet too short")
+	ErrPacketTooShort = opuspacket.ErrTooShort
 	// ErrInvalidFrameCount indicates a code 3 packet declared a frame count
 	// outside the valid 1-48 range (RFC 6716 Section 3.2.5).
-	ErrInvalidFrameCount = errors.New("gopus: invalid frame count (M > 48)")
+	ErrInvalidFrameCount = opuspacket.ErrInvalidFrameCount
 	// ErrInvalidPacket indicates the packet violates the RFC 6716 framing rules,
 	// for example inconsistent frame lengths or a total duration above 120 ms.
-	ErrInvalidPacket = errors.New("gopus: invalid packet structure")
+	ErrInvalidPacket = opuspacket.ErrInvalidPacket
 )
 
 // PacketInfo describes an Opus packet's TOC and frame layout.
@@ -294,7 +200,7 @@ func parsePacketInto(data []byte, scratch *[maxRepacketizerFrames]int) (PacketIn
 		if len(data) < 2 {
 			return PacketInfo{}, ErrPacketTooShort
 		}
-		frame1Len, bytesRead, err := parseFrameLength(data, 1)
+		frame1Len, bytesRead, err := opuspacket.ParseFrameLength(data, 1)
 		if err != nil {
 			return PacketInfo{}, err
 		}
@@ -333,7 +239,7 @@ func parsePacketInto(data []byte, scratch *[maxRepacketizerFrames]int) (PacketIn
 		// Parse padding if present
 		if hasPadding {
 			var err error
-			offset, padding, err = parseCode3Padding(data, offset)
+			offset, padding, err = opuspacket.ParseCode3Padding(data, offset)
 			if err != nil {
 				return PacketInfo{}, err
 			}
@@ -346,7 +252,7 @@ func parsePacketInto(data []byte, scratch *[maxRepacketizerFrames]int) (PacketIn
 			// VBR: Parse each frame length (except last)
 			totalFrameLen := 0
 			for i := 0; i < frameCount-1; i++ {
-				frameLen, bytesRead, err := parseFrameLength(data, offset)
+				frameLen, bytesRead, err := opuspacket.ParseFrameLength(data, offset)
 				if err != nil {
 					return PacketInfo{}, err
 				}
@@ -392,120 +298,6 @@ func packetFrameSizes(scratch *[maxRepacketizerFrames]int, frameCount int) []int
 		return make([]int, frameCount)
 	}
 	return scratch[:frameCount]
-}
-
-// validatePacketFraming checks the same packet-size constraints as ParsePacket
-// without materializing a FrameSizes slice. DecodeWithFEC only needs to reject
-// malformed framing before it changes decoder state.
-func validatePacketFraming(data []byte) error {
-	toc, count, err := packetFrameCount(data)
-	if err != nil {
-		return err
-	}
-	switch toc.FrameCode {
-	case 0:
-		if len(data)-1 > maxOpusFrameBytes {
-			return ErrInvalidPacket
-		}
-	case 1:
-		frameDataLen := len(data) - 1
-		if frameDataLen%2 != 0 || frameDataLen/2 > maxOpusFrameBytes {
-			return ErrInvalidPacket
-		}
-	case 2:
-		if len(data) < 2 {
-			return ErrPacketTooShort
-		}
-		first, headerBytes, err := parseFrameLength(data, 1)
-		if err != nil {
-			return err
-		}
-		last := len(data) - 1 - headerBytes - first
-		if last < 0 || last > maxOpusFrameBytes {
-			return ErrInvalidPacket
-		}
-	case 3:
-		vbr := data[1]&0x80 != 0
-		hasPadding := data[1]&0x40 != 0
-		offset := 2
-		padding := 0
-		if hasPadding {
-			var err error
-			offset, padding, err = parseCode3Padding(data, offset)
-			if err != nil {
-				return err
-			}
-		}
-		if vbr {
-			total := 0
-			for range count - 1 {
-				n, bytesRead, err := parseFrameLength(data, offset)
-				if err != nil {
-					return err
-				}
-				total += n
-				offset += bytesRead
-			}
-			last := len(data) - offset - padding - total
-			if last < 0 || last > maxOpusFrameBytes {
-				return ErrInvalidPacket
-			}
-		} else {
-			frameDataLen := len(data) - offset - padding
-			if frameDataLen < 0 || frameDataLen%count != 0 || frameDataLen/count > maxOpusFrameBytes {
-				return ErrInvalidPacket
-			}
-		}
-	}
-	return nil
-}
-
-// parseCode3Padding parses RFC 6716 Section 3.2.5 code-3 padding length bytes.
-func parseCode3Padding(data []byte, offset int) (int, int, error) {
-	padding := 0
-	for {
-		if offset >= len(data) {
-			return 0, 0, ErrPacketTooShort
-		}
-		padByte := int(data[offset])
-		offset++
-		if padByte == 255 {
-			if offset >= len(data) {
-				return 0, 0, ErrPacketTooShort
-			}
-			padding += 254
-			if offset+padding > len(data) {
-				return 0, 0, ErrInvalidPacket
-			}
-		} else {
-			padding += padByte
-			if offset+padding > len(data) {
-				return 0, 0, ErrInvalidPacket
-			}
-			return offset, padding, nil
-		}
-	}
-}
-
-// parseFrameLength parses a frame length from the packet data at the given offset.
-// Per RFC 6716 Section 3.2.1, lengths < 252 use one byte, lengths >= 252 use two bytes.
-// Returns the length, number of bytes read, and any error.
-func parseFrameLength(data []byte, offset int) (int, int, error) {
-	if offset >= len(data) {
-		return 0, 0, ErrPacketTooShort
-	}
-
-	firstByte := int(data[offset])
-	if firstByte < 252 {
-		return firstByte, 1, nil
-	}
-
-	// Two-byte encoding: length = 4*secondByte + firstByte
-	if offset+1 >= len(data) {
-		return 0, 0, ErrPacketTooShort
-	}
-	secondByte := int(data[offset+1])
-	return 4*secondByte + firstByte, 2, nil
 }
 
 func lastMultistreamPacketOffset(src []byte, length, numStreams int) (int, error) {
@@ -616,4 +408,20 @@ func MultistreamPacketUnpad(data []byte, length, numStreams int) (int, error) {
 	}
 
 	return dstOffset, nil
+}
+
+// PacketHasLBRR reports whether the first SILK or Hybrid frame in data carries
+// the LBRR flag for in-band FEC. It returns false for CELT and when the first
+// frame cannot be extracted. This is a payload probe, not full packet framing
+// validation; use ParsePacket to validate the complete packet.
+func PacketHasLBRR(data []byte) bool {
+	if len(data) == 0 {
+		return false
+	}
+	toc, _, err := opuspacket.FrameCount(data)
+	if err != nil {
+		return false
+	}
+	frame, err := opuspacket.FirstFrame(data, toc)
+	return err == nil && opuspacket.HasLBRR(frame, toc)
 }

@@ -344,8 +344,8 @@ func TestOSCEFECFallbackPreservesClassicalLossHistory(t *testing.T) {
 				t.Fatalf("step%d sample%d Go=%08x C=%08x", step, i, got, want[step].pcmBits[i])
 			}
 		}
-		if step == 1 && dec.rawSILKHistoryFill != 2*320 {
-			t.Fatalf("retained history after classical FEC loss=%d want %d", dec.rawSILKHistoryFill, 2*320)
+		if step == 1 && dec.dec.RawSILKHistoryFill != 2*320 {
+			t.Fatalf("retained history after classical FEC loss=%d want %d", dec.dec.RawSILKHistoryFill, 2*320)
 		}
 	}
 	decodeLoss := func() {

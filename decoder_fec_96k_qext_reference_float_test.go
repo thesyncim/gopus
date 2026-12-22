@@ -91,7 +91,7 @@ func assertFloatQEXTHybridNative96Sequence(t *testing.T, channels int, packets [
 		}
 		const transitionFrameSize = 480 // the CELT-mode transition conceals 5 ms at 96 kHz
 		plc := make([]float32, transitionFrameSize*channels)
-		if probeErr := probe.hybridDecoder.DecodePLCToFloat32WithPacketStereoInto(transitionFrameSize, channels == 2, plc); probeErr != nil {
+		if probeErr := probe.dec.Hybrid.DecodePLCToFloat32WithPacketStereoInto(transitionFrameSize, channels == 2, plc); probeErr != nil {
 			t.Fatalf("direct Hybrid PLC probe: %v", probeErr)
 		}
 		for i := 0; i < 120*channels; i++ {
@@ -187,7 +187,7 @@ func TestQEXTNative96PLCPitchPeriodMatchesSelectedReference(t *testing.T) {
 					t.Fatalf("received frame %d: %v", i, err)
 				}
 			}
-			core := reflect.ValueOf(dec.celtDecoder).Elem()
+			core := reflect.ValueOf(dec.dec.CELT).Elem()
 			// decode_mem reserves 2*(history+overlap) samples per channel and
 			// decode_mem[c] is the window at decodeMemOff (internal/celt/decode_mem.go).
 			goMem := core.FieldByName("decodeMem")
@@ -211,7 +211,7 @@ func TestQEXTNative96PLCPitchPeriodMatchesSelectedReference(t *testing.T) {
 			if _, err := dec.Decode(nil, out); err != nil {
 				t.Fatalf("PLC frame: %v", err)
 			}
-			period := reflect.ValueOf(dec.celtDecoder).Elem().FieldByName("plcLastPitchPeriod")
+			period := reflect.ValueOf(dec.dec.CELT).Elem().FieldByName("plcLastPitchPeriod")
 			if !period.IsValid() {
 				t.Fatal("CELT decoder has no plcLastPitchPeriod state")
 			}
@@ -237,7 +237,7 @@ func TestQEXTNative96PLCPitchPeriodMatchesSelectedReference(t *testing.T) {
 			if got, want := math.Float32bits(decay), math.Float32bits(want.sqrt[channel]); got != want {
 				t.Fatalf("PLC decay[%d]=%08x C=%08x", channel, got, want)
 			}
-			lpc := reflect.ValueOf(dec.celtDecoder).Elem().FieldByName("plcLPC")
+			lpc := reflect.ValueOf(dec.dec.CELT).Elem().FieldByName("plcLPC")
 			if !lpc.IsValid() {
 				t.Fatal("CELT decoder has no PLC LPC state")
 			}
@@ -248,7 +248,7 @@ func TestQEXTNative96PLCPitchPeriodMatchesSelectedReference(t *testing.T) {
 					t.Fatalf("PLC LPC[%d]=%08x C=%08x", i, gotBits, wantBits)
 				}
 			}
-			fir := reflect.ValueOf(dec.celtDecoder).Elem().FieldByName("scratchPLCFIRTmp")
+			fir := reflect.ValueOf(dec.dec.CELT).Elem().FieldByName("scratchPLCFIRTmp")
 			for i := range want.fir[channels-1] {
 				gotBits := math.Float32bits(float32(fir.Index(i).Float()))
 				wantBits := math.Float32bits(want.fir[channels-1][i])
@@ -293,7 +293,7 @@ func TestQEXTNative96PLCPitchPeriodMatchesSelectedReference(t *testing.T) {
 					t.Fatalf("IIR kernel output[%d][%d]=%08x C=%08x", channel, i, gotBits, wantBits)
 				}
 			}
-			state := reflect.ValueOf(dec.celtDecoder).Elem().FieldByName("preemphState")
+			state := reflect.ValueOf(dec.dec.CELT).Elem().FieldByName("preemphState")
 			for channel := 0; channel < channels; channel++ {
 				got := float32(state.Index(channel).Float())
 				if gotBits, wantBits := math.Float32bits(got), math.Float32bits(want.preemph[channel]); gotBits != wantBits {

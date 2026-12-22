@@ -56,7 +56,7 @@ func TestDREDHistoryOSCEComplexityAndMethodOverrideMatchLibopus(t *testing.T) {
 
 func decodeDREDHistorySeedAndCarrier(t *testing.T, dec *Decoder, seedPacket, carrierPacket []byte) {
 	t.Helper()
-	pcm := make([]float32, dec.maxPacketSamples)
+	pcm := make([]float32, dec.dec.MaxPacketSamples())
 	if got, err := dec.Decode(seedPacket, pcm); err != nil || got != 960 {
 		t.Fatalf("Decode(seed)=(%d,%v) want (960,nil)", got, err)
 	}

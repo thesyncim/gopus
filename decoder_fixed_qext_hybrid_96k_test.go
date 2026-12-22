@@ -8,6 +8,8 @@ import (
 	"github.com/thesyncim/gopus/internal/benchutil"
 	internalencoder "github.com/thesyncim/gopus/internal/encoder"
 	"github.com/thesyncim/gopus/internal/libopustest"
+	"github.com/thesyncim/gopus/internal/opuspacket"
+	"github.com/thesyncim/gopus/internal/streamdec"
 	"math"
 	"math/rand"
 	"os/exec"
@@ -104,9 +106,9 @@ func assertFixedQEXTHybridNative96RedundancyCounters(t *testing.T, packets [][]b
 			t.Fatalf("counter witness frame %d decode=(%d,%v), want (1920,nil)", i, n, err)
 		}
 	}
-	if dec.fixedRedundancySilkToCeltApplied == 0 || dec.fixedRedundancyCeltToSilkApplied == 0 {
+	if dec.dec.FixedRedundancySilkToCeltApplied == 0 || dec.dec.FixedRedundancyCeltToSilkApplied == 0 {
 		t.Fatalf("native-96 redundancy witness applied Silk→CELT=%d CELT→Silk=%d",
-			dec.fixedRedundancySilkToCeltApplied, dec.fixedRedundancyCeltToSilkApplied)
+			dec.dec.FixedRedundancySilkToCeltApplied, dec.dec.FixedRedundancyCeltToSilkApplied)
 	}
 }
 
@@ -718,12 +720,12 @@ func TestPublicFixedQEXTHybridRedundancyDirectionsMatchSelectedReference(t *test
 						}
 					}
 				}
-				if dec.fixedRedundancyApplied == 0 {
+				if dec.dec.FixedRedundancyApplied == 0 {
 					t.Fatalf("sequence did not exercise QEXT redundancy (Silk→CELT=%d CELT→Silk=%d)",
-						dec.fixedRedundancySilkToCeltApplied, dec.fixedRedundancyCeltToSilkApplied)
+						dec.dec.FixedRedundancySilkToCeltApplied, dec.dec.FixedRedundancyCeltToSilkApplied)
 				}
-				totalSilkToCelt += dec.fixedRedundancySilkToCeltApplied
-				totalCeltToSilk += dec.fixedRedundancyCeltToSilkApplied
+				totalSilkToCelt += dec.dec.FixedRedundancySilkToCeltApplied
+				totalCeltToSilk += dec.dec.FixedRedundancyCeltToSilkApplied
 				var decodeErr error
 				allocs := testing.AllocsPerRun(20, func() {
 					_, decodeErr = dec.DecodeInt24(packets[len(packets)-1], frame)
@@ -937,7 +939,7 @@ func TestPublicFixedQEXTCELTShortFramesMatchSelectedReference(t *testing.T) {
 						if frameCount != 1 {
 							t.Fatalf("C packet %d padding frame count=%d, want 1", i, frameCount)
 						}
-						ext, ok, err := findPacketExtension(padding, frameCount, qextPacketExtensionID)
+						ext, ok, err := findPacketExtension(padding, frameCount, opuspacket.QEXTExtensionID)
 						if err != nil {
 							t.Fatalf("find C packet %d QEXT extension: %v", i, err)
 						}
@@ -1976,7 +1978,7 @@ func fixedQEXTPacketParts(t *testing.T, packet []byte) (main, qext []byte) {
 	main = packet[frameStart:end]
 	if padding > 0 {
 		var payloads [maxRepacketizerFrames][]byte
-		collectQEXTPacketExtensions(packet[end:], 1, qextPacketExtensionID, &payloads)
+		streamdec.CollectQEXTPacketExtensions(packet[end:], 1, opuspacket.QEXTExtensionID, &payloads)
 		qext = payloads[0]
 	}
 	return main, qext
@@ -2321,7 +2323,7 @@ func TestFixedQEXTMultistreamDecodeUsesSidePayload(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse QEXT packet: %v", err)
 	}
-	if _, found, _ := findPacketExtension(padding, frameCount, qextPacketExtensionID); !found {
+	if _, found, _ := findPacketExtension(padding, frameCount, opuspacket.QEXTExtensionID); !found {
 		t.Fatalf("reference packet has no CELT QEXT payload (TOC %#02x)", packet[0])
 	}
 
@@ -2456,7 +2458,7 @@ func TestFixedQEXTMultistreamDecodeUsesSidePayload(t *testing.T) {
 		if multiFrames < 2 {
 			t.Fatalf("opus_demo %d ms packet has %d frame(s), want at least 2", frameSizeMs, multiFrames)
 		}
-		if _, found, _ := findPacketExtension(multiPadding, multiFrames, qextPacketExtensionID); !found {
+		if _, found, _ := findPacketExtension(multiPadding, multiFrames, opuspacket.QEXTExtensionID); !found {
 			t.Fatalf("reference multiframe packet has no QEXT payload (TOC %#02x)", multiPacket[0])
 		}
 		multiPackets := [][]byte{multiPacket, multiPacket}
