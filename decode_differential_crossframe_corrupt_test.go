@@ -5492,17 +5492,15 @@ func TestDecoder_PitchGetter(t *testing.T) {
 	}
 
 	for _, tc := range []struct {
-		bandwidth Bandwidth
-		want      int
+		rateKHz int
+		want    int
 	}{
-		{BandwidthNarrowband, 6},
-		{BandwidthMediumband, 4},
-		{BandwidthWideband, 3},
-		{BandwidthSuperwideband, 3},
-		{BandwidthFullband, 3},
+		{8, 6},
+		{12, 4},
+		{16, 3},
 	} {
-		if got := silkPitchScale(tc.bandwidth); got != tc.want {
-			t.Fatalf("silkPitchScale(%v)=%d want=%d", tc.bandwidth, got, tc.want)
+		if got := silkPitchScale(tc.rateKHz); got != tc.want {
+			t.Fatalf("silkPitchScale(%d)=%d want=%d", tc.rateKHz, got, tc.want)
 		}
 	}
 }
