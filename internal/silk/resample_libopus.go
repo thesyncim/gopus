@@ -314,6 +314,13 @@ func (r *LibopusResampler) init(fsIn, fsOut int, forEnc bool) {
 	r.reserveScratch(int(2*r.batchSize + resamplerOrderFIR12))
 }
 
+// useScratch makes r work in the given buffers instead of allocating its own.
+// They must fit every rate r is initialized for.
+func (r *LibopusResampler) useScratch(slab []int16, fir []int32) {
+	r.i16Slab = slab
+	r.downVal.scratchBuf = fir
+}
+
 // reserveScratch carves the input, output and bufLen-sample FIR work buffers of
 // a 60 ms call from i16Slab, which it replaces when it is too small.
 func (r *LibopusResampler) reserveScratch(bufLen int) {

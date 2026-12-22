@@ -590,9 +590,6 @@ func (d *Decoder) decodeOpusFrameIntoWithStatePolicyAndQEXT(
 			useScratch := frameSize < silkDecodeSize
 			if useScratch {
 				neededPLC := silkDecodeSize * channels
-				if cap(d.scratch.silkPLC) < neededPLC {
-					d.scratch.silkPLC = make([]float32, neededPLC)
-				}
 				plcDst = d.scratch.silkPLC[:neededPLC]
 			}
 			var n int

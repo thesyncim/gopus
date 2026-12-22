@@ -33,7 +33,7 @@ func (d *Decoder) DecodeFrame(
 
 	frameLength := int(st.frameLength)
 	totalLen := framesPerPacket * frameLength
-	outInt16 := d.int16OutputBuffer(totalLen)
+	outInt16 := d.native.mono[:totalLen]
 
 	for i := range framesPerPacket {
 		frameOut := outInt16[i*frameLength : (i+1)*frameLength]
@@ -48,7 +48,7 @@ func (d *Decoder) DecodeFrame(
 	// 2. Resampler input delay from delay_matrix_dec (varies by rate)
 	delayedInt16 := d.applyMonoDelay(outInt16, fsKHz)
 
-	output := d.float32OutputBuffer(len(delayedInt16))
+	output := d.ws.mid[:len(delayedInt16)]
 	for i, v := range delayedInt16 {
 		output[i] = float32(v) / 32768.0
 	}
@@ -86,12 +86,7 @@ func (d *Decoder) DecodeFrameRaw(
 
 	// Convert to float32 WITHOUT delay compensation.
 	// The caller handles sMid buffering before resampling.
-	var output []float32
-	if d.scratchOutput != nil && len(d.scratchOutput) >= len(outInt16) {
-		output = d.scratchOutput[:len(outInt16)]
-	} else {
-		output = make([]float32, len(outInt16))
-	}
+	output := d.ws.mid[:len(outInt16)]
 	for i, v := range outInt16 {
 		output[i] = float32(v) / 32768.0
 	}
@@ -126,7 +121,7 @@ func (d *Decoder) decodeFrameRawInt16(
 
 	frameLength := int(st.frameLength)
 	totalLen := framesPerPacket * frameLength
-	outInt16 := d.int16OutputBuffer(totalLen)
+	outInt16 := d.native.mono[:totalLen]
 
 	for i := range framesPerPacket {
 		frameOut := outInt16[i*frameLength : (i+1)*frameLength]
@@ -208,8 +203,8 @@ func (d *Decoder) DecodeStereoFrame(
 
 		ctrlMid := d.decodeFrameCoreInto(stMid, rd, midOut, frameCondCoding(frameIndex), stMid.VADFlags[frameIndex] != 0)
 		d.finalizeDecodedChannelFrame(0, stMid, &ctrlMid, midOut, false)
-		if nativeLowbandCaptureEnabled && len(d.stereoMidNative) >= (i+1)*frameLength {
-			copy(d.stereoMidNative[i*frameLength:(i+1)*frameLength], midOut[:frameLength])
+		if nativeLowbandCaptureEnabled {
+			copy(d.native.mid[i*frameLength:(i+1)*frameLength], midOut[:frameLength])
 		}
 
 		if hasSide {
@@ -275,17 +270,14 @@ func (d *Decoder) DecodeStereoFrameInt16Into(
 		d.maybeResetStereoSideChannel(decodeOnlyMiddle, stSide)
 
 		hasSide := decodeOnlyMiddle == 0
-		midFrame, sideFrame, ok := d.stereoFrameScratch(frameLength)
-		if !ok {
-			return 0, ErrDecodeFailed
-		}
+		midFrame, sideFrame := d.stereoFrameScratch(frameLength)
 		midOut := midFrame[2:]
 		sideOut := sideFrame[2:]
 
 		ctrlMid := d.decodeFrameCoreInto(stMid, rd, midOut, frameCondCoding(frameIndex), stMid.VADFlags[frameIndex] != 0)
 		d.finalizeDecodedChannelFrame(0, stMid, &ctrlMid, midOut, false)
-		if nativeLowbandCaptureEnabled && len(d.stereoMidNative) >= (i+1)*frameLength {
-			copy(d.stereoMidNative[i*frameLength:(i+1)*frameLength], midOut[:frameLength])
+		if nativeLowbandCaptureEnabled {
+			copy(d.native.mid[i*frameLength:(i+1)*frameLength], midOut[:frameLength])
 		}
 
 		if hasSide {
@@ -308,10 +300,8 @@ func (d *Decoder) DecodeStereoFrameInt16Into(
 	if nativeLowbandCaptureEnabled {
 		d.lastNativeMonoLen = 0
 		d.lastNativeMonoFsKHz = 0
-		if len(d.stereoMidNative) >= totalLen {
-			d.lastNativeMidLen = int32(totalLen)
-			d.lastNativeMidFsKHz = int32(fsKHz)
-		}
+		d.lastNativeMidLen = int32(totalLen)
+		d.lastNativeMidFsKHz = int32(fsKHz)
 	}
 	return totalLen, nil
 }
@@ -330,10 +320,7 @@ func (d *Decoder) decodeStereoMidNative(
 		return nil, 0, err
 	}
 	totalLen := framesPerPacket * frameLength
-	if cap(d.stereoMidNative) < totalLen {
-		d.stereoMidNative = make([]int16, totalLen)
-	}
-	midNative := d.stereoMidNative[:totalLen]
+	midNative := d.native.mid[:totalLen]
 	var predQ13 [2]int32
 	decodeOnlyMiddle := 0
 
@@ -354,10 +341,7 @@ func (d *Decoder) decodeStereoMidNative(
 		d.finalizeDecodedChannelFrame(0, stMid, &ctrlMid, midOut, false)
 
 		if hasSide {
-			_, sideFrame, ok := d.stereoFrameScratch(frameLength)
-			if !ok {
-				return nil, 0, ErrDecodeFailed
-			}
+			_, sideFrame := d.stereoFrameScratch(frameLength)
 			sideOut := sideFrame[2:]
 			sideFrameIndex := int(stSide.nFramesDecoded)
 			ctrlSide := d.decodeFrameCoreInto(stSide, rd, sideOut, sideFrameCondCoding(frameIndex, d.prevDecodeOnlyMiddle), stSide.VADFlags[sideFrameIndex] != 0)

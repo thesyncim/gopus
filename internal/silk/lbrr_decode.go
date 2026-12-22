@@ -117,12 +117,12 @@ func (d *Decoder) DecodeFECInto(
 	frameLength := int(stMid.frameLength)
 	totalLen := framesPerPacket * frameLength
 
-	// The FEC output accumulator must not alias scratchOutInt16: concealed
+	// The FEC output accumulator must not alias native.mono: concealed
 	// sub-frames (LBRR_flags[i]==0) run recordPLCLossForState, which writes its
-	// int16 concealment + per-frame state updates through scratchOutInt16. If the
+	// int16 concealment + per-frame state updates through native.mono. If the
 	// accumulator shared that buffer, concealing a later sub-frame would clobber
 	// the already-decoded LBRR output of earlier sub-frames in the same packet.
-	outInt16 := d.fecOutputBuffer(totalLen)
+	outInt16 := d.ws.packet[:totalLen]
 	clear(outInt16)
 	lastFrameLost := false
 
@@ -265,10 +265,7 @@ func (d *Decoder) decodeStereoFECFrames(
 		d.maybeResetStereoSideChannel(decodeOnlyMiddle, stSide)
 
 		hasSide := d.prevDecodeOnlyMiddle == 0 || stSide.LBRRFlags[frameIndex] != 0
-		midFrame, sideFrame, ok := d.stereoFrameScratch(frameLength)
-		if !ok {
-			return 0, ErrDecodeFailed
-		}
+		midFrame, sideFrame := d.stereoFrameScratch(frameLength)
 		clear(midFrame)
 		clear(sideFrame)
 		midOut := midFrame[2:]
@@ -383,10 +380,10 @@ func (d *Decoder) decodeFECLostFrameInto(channel int, st *decoderState, frameOut
 // mono 16 kHz output before silk_decode_frame runs CNG and PLC glue.
 func (d *Decoder) replaceFECLossWithDeepPLC(channel int, st *decoderState, frame []int16) (bool, int) {
 	if !dredHooksEnabled || channel != 0 || st == nil || st.fsKHz != 16 ||
-		len(frame) == 0 || len(frame) > len(d.scratchOutput) || !d.hasDeepPLCLossMonoHook() {
+		len(frame) == 0 || len(frame) > len(d.ws.mid) || !d.hasDeepPLCLossMonoHook() {
 		return false, 0
 	}
-	concealed := d.scratchOutput[:len(frame)]
+	concealed := d.ws.mid[:len(frame)]
 	const scale = float32(1.0 / 32768.0)
 	for i, sample := range frame {
 		concealed[i] = float32(sample) * scale

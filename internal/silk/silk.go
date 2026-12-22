@@ -197,7 +197,7 @@ func (d *Decoder) DecodeStereo(
 }
 
 // recordNativeStereoFromFloat32 copies the float32 native SILK left/right
-// channels into the int16 scratch slots that back LatestNativeStereo. Used by
+// channels into the int16 buffers that back LatestNativeStereo. Used by
 // DecodeStereo so multistream stream decoders (which take this path) can
 // expose the pre-resample SILK lowband to optional post-processing such as
 // OSCE BWE / LACE.
@@ -205,10 +205,7 @@ func (d *Decoder) recordNativeStereoFromFloat32(leftNative, rightNative []float3
 	if !nativeLowbandCaptureEnabled {
 		return
 	}
-	n := min(min(len(leftNative), len(d.stereoLeftNative)), len(rightNative))
-	if n > len(d.stereoRightNative) {
-		n = len(d.stereoRightNative)
-	}
+	n := min(len(leftNative), len(rightNative), maxPacketNativeSamples)
 	for i := 0; i < n; i++ {
 		l := leftNative[i] * 32768.0
 		if l > 32767.0 {
@@ -222,8 +219,8 @@ func (d *Decoder) recordNativeStereoFromFloat32(leftNative, rightNative []float3
 		} else if r < -32768.0 {
 			r = -32768.0
 		}
-		d.stereoLeftNative[i] = int16(l)
-		d.stereoRightNative[i] = int16(r)
+		d.native.left[i] = int16(l)
+		d.native.right[i] = int16(r)
 	}
 	d.lastNativeStereoLen = int32(n)
 	d.lastNativeStereoFsKHz = int32(GetBandwidthConfig(bandwidth).SampleRate / 1000)
@@ -487,7 +484,7 @@ func (d *Decoder) DecodeStereoWithDecoderInto(
 	}
 	// Record native-rate length / fs for optional decoder-side post-
 	// processing (OSCE BWE). LatestNativeStereo reads back from
-	// stereoLeftNative / stereoRightNative which are aliased by the
+	// native.left / native.right, which are aliased by the
 	// `leftNative` / `rightNative` slices returned by GetStereoInt16Scratch
 	// above, so the pre-resample SILK lowband is available to the caller
 	// without performing a second decode pass. Mirrors LatestNativeMono.

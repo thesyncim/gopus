@@ -122,8 +122,7 @@ func (d *Decoder) Init(cfg Config, scratch *Scratch) error {
 	d.scalarInt16 = cfg.ScalarInt16
 	d.resetState()
 
-	d.silkDecVal.Init()
-	d.silkDecVal.SetAPISampleRate(rate)
+	d.silkDecVal.Init(rate, scratch.silk)
 	d.SILK = &d.silkDecVal
 	d.celtDecVal.Init(cfg.Channels)
 	if err := d.celtDecVal.SetAPISampleRate(rate); err != nil {

@@ -231,23 +231,34 @@ func (s *SILKPLCState) resetForRateChange(fsKHz, frameLength int) {
 	s.FsKHz = int32(fsKHz)
 }
 
-// SILKPLCScratch holds the working buffers for one channel's concealment.
-// Each decoder channel keeps its own scratch; none of these slices is codec
-// history and every used element is initialized on each concealment call.
+const (
+	maxLTPMemLength   = 320 // MAX_FRAME_LENGTH: 20 ms at 16 kHz
+	maxConcealSamples = 960 // 60 ms at 16 kHz, the longest SILK packet
+)
+
+// SILKPLCScratch holds the working buffers for one channel's concealment of at
+// most maxConcealSamples. None of them is codec history: every used element is
+// initialized on each concealment call, so channels and decoders can share one.
 type SILKPLCScratch struct {
-	sLTPQ15 []int32
-	sLTP    []int16
-	sLPCQ14 []int32
-	lpcQ12  [maxLPCOrder]int16
+	sLTPQ15 [maxLTPMemLength + maxConcealSamples]int32
+	sLPCQ14 [maxLPCOrder + maxConcealSamples]int32
 	randBuf [randBufSize]int32
+	sLTP    [maxLTPMemLength]int16
+	lpcQ12  [maxLPCOrder]int16
 }
 
-// NewSILKPLCState returns a SILKPLCState initialized to the zero-initialized
-// decoder state followed by libopus silk_PLC_Reset (unit gains, 16 kHz WB
-// geometry, zero random scale and seed), with the pitch lag pre-seeded to half
-// a 16 kHz 20 ms frame.
+// NewSILKPLCState returns a SILKPLCState set up by Init.
 func NewSILKPLCState() *SILKPLCState {
-	return &SILKPLCState{
+	s := &SILKPLCState{}
+	s.Init()
+	return s
+}
+
+// Init sets s to the zero-initialized decoder state followed by libopus
+// silk_PLC_Reset (unit gains, 16 kHz WB geometry, zero random scale and seed),
+// with the pitch lag pre-seeded to half a 16 kHz 20 ms frame.
+func (s *SILKPLCState) Init() {
+	*s = SILKPLCState{
 		// Default pitch lag: half frame length in Q8
 		// 160 samples * 256 / 2 = 20480 (10ms at 16kHz)
 		PitchLQ8: 160 << 7, // 160 samples = 10ms at 16kHz
@@ -467,7 +478,7 @@ func ConcealSILK(dec SILKDecoderState, frameSize int, fadeFactor float32) []floa
 	return output
 }
 
-// ConcealSILKWithLTP is the bit-exact SILK concealer: a Go port of
+// ConcealSILKWithLTPInto is the bit-exact SILK concealer: a Go port of
 // silk_PLC_conceal (libopus silk/PLC.c) that generates one lost frame's residual
 // and synthesizes it through the LPC filter, advancing plcState exactly as
 // libopus does so consecutive losses behave identically. The pipeline is:
@@ -489,33 +500,22 @@ func ConcealSILK(dec SILKDecoderState, frameSize int, fadeFactor float32) []floa
 //   - dec: extended SILK decoder state from the last good frame
 //   - plcState: persistent concealment state, updated in place
 //   - lossCnt: consecutive lost-frame count (0 for the first loss)
-//   - frameSize: samples to generate at the native SILK rate
-//
-// Returns the concealed mono samples at the native SILK rate (int16 Q0).
-func ConcealSILKWithLTP(dec SILKDecoderStateExtended, plcState *SILKPLCState, lossCnt int, frameSize int) []int16 {
-	if frameSize <= 0 {
-		// Nothing to generate; a negative size would also panic make().
-		return []int16{}
-	}
-	output := make([]int16, frameSize)
-	ConcealSILKWithLTPInto(dec, plcState, lossCnt, output, nil)
-	return output
-}
-
-// ConcealSILKWithLTPInto writes one native-rate concealed channel into output.
-// A decoder-owned scratch value makes consecutive packet losses allocation-free.
+//   - output: receives the concealed mono samples at the native SILK rate
+//     (int16 Q0), at most maxConcealSamples; the rest is cleared
+//   - scratch: working buffers
 func ConcealSILKWithLTPInto(dec SILKDecoderStateExtended, plcState *SILKPLCState, lossCnt int, output []int16, scratch *SILKPLCScratch) {
-	frameSize := len(output)
-	if frameSize == 0 {
+	if len(output) == 0 {
 		return
 	}
 	if dec == nil || plcState == nil {
 		clear(output)
 		return
 	}
-	if scratch == nil {
-		scratch = &SILKPLCScratch{}
+	if len(output) > maxConcealSamples {
+		clear(output[maxConcealSamples:])
+		output = output[:maxConcealSamples]
 	}
+	frameSize := len(output)
 
 	// silk/PLC.c:silk_PLC_conceal clears the complete cached LPC vector
 	// after a decoder reset, including a stereo side-channel reset.
@@ -555,8 +555,9 @@ func ConcealSILKWithLTPInto(dec SILKDecoderStateExtended, plcState *SILKPLCState
 
 	ltpMemLength := dec.GetLTPMemoryLength()
 	if ltpMemLength <= 0 {
-		ltpMemLength = 320
+		ltpMemLength = maxLTPMemLength
 	}
+	ltpMemLength = min(ltpMemLength, maxLTPMemLength)
 
 	signalType := dec.GetLastSignalType()
 	prevGainQ10 := [2]int32{
@@ -648,9 +649,6 @@ func ConcealSILKWithLTPInto(dec SILKDecoderStateExtended, plcState *SILKPLCState
 	}
 
 	// LTP synthesis filtering
-	if cap(scratch.sLTPQ15) < ltpMemLength+frameSize {
-		scratch.sLTPQ15 = make([]int32, ltpMemLength+frameSize)
-	}
 	sLTPQ15 := scratch.sLTPQ15[:ltpMemLength+frameSize]
 	clear(sLTPQ15)
 	sLTPBufIdx := ltpMemLength
@@ -663,9 +661,6 @@ func ConcealSILKWithLTPInto(dec SILKDecoderStateExtended, plcState *SILKPLCState
 
 	// Perform LPC analysis to get sLTP.
 	// Prefer decoder outBuf history (Q0), which matches libopus PLC inputs.
-	if cap(scratch.sLTP) < ltpMemLength {
-		scratch.sLTP = make([]int16, ltpMemLength)
-	}
 	sLTP := scratch.sLTP[:ltpMemLength]
 	clear(sLTP)
 	haveOutBufQ0 := false
@@ -701,9 +696,6 @@ func ConcealSILKWithLTPInto(dec SILKDecoderStateExtended, plcState *SILKPLCState
 	B_Q14 := plcState.LTPCoefQ14
 
 	// Process each subframe
-	if cap(scratch.sLPCQ14) < frameSize+maxLPCOrder {
-		scratch.sLPCQ14 = make([]int32, frameSize+maxLPCOrder)
-	}
 	sLPCQ14 := scratch.sLPCQ14[:frameSize+maxLPCOrder]
 	clear(sLPCQ14)
 	haveSLPCHistory := false

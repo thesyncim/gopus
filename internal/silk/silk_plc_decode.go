@@ -29,13 +29,15 @@ func (d *Decoder) DecodePLCInto(bandwidth Bandwidth, frameSizeSamples int, outpu
 	if frameSizeSamples <= 0 || len(output) < frameSizeSamples {
 		return 0, ErrDecodeFailed
 	}
-	d.preparePLCFrameDecodeState(bandwidth, frameSizeSamples, 1)
-	// Get fade factor for this loss
-	fadeFactor := d.plcState.RecordLoss()
-
 	// Get native sample count from the API-rate frame size.
 	config := GetBandwidthConfig(bandwidth)
 	nativeSamples := frameSizeSamples * config.SampleRate / d.outputSampleRate()
+	if nativeSamples > maxPacketNativeSamples {
+		return 0, ErrDecodeFailed
+	}
+	d.preparePLCFrameDecodeState(bandwidth, frameSizeSamples, 1)
+	// Get fade factor for this loss
+	fadeFactor := d.plcState.RecordLoss()
 
 	// Generate concealment at native rate.
 	// Use LTP-aware concealment whenever per-channel SILK PLC state is valid.
@@ -51,11 +53,7 @@ func (d *Decoder) DecodePLCInto(bandwidth Bandwidth, frameSizeSamples int, outpu
 		// Decoder-level accessor reports a stale order and would force the
 		// float-derived LPC fallback, corrupting unvoiced concealment.
 		concealedQ0 = d.concealSILKFrame(0, &d.state[0], nativeSamples)
-		if d.scratchOutput != nil && len(d.scratchOutput) >= nativeSamples {
-			concealed = d.scratchOutput[:nativeSamples]
-		} else {
-			concealed = make([]float32, nativeSamples)
-		}
+		concealed = d.ws.mid[:nativeSamples]
 		// ConcealSILKWithLTP already applies libopus PLC attenuation cadence.
 		// Keep only Q0 -> float scaling here (no extra external fade).
 		scale := float32(1.0 / 32768.0)
@@ -111,13 +109,8 @@ func (d *Decoder) DecodePLCInto(bandwidth Bandwidth, frameSizeSamples int, outpu
 	// libopus enables OSCE_MODE_SILK_BBWE on `data == NULL` whenever the
 	// internal sample rate is 16 kHz; the gopus equivalent needs access to the
 	// native-rate samples for the 16k -> 48k BWE input.
+	// recordPLCLossForState leaves them in native.mono.
 	if nativeLowbandCaptureEnabled {
-		if cap(d.scratchOutInt16) >= len(concealed) {
-			buf := d.scratchOutInt16[:len(concealed)]
-			for i, v := range concealed {
-				buf[i] = float32ToInt16(v)
-			}
-		}
 		d.lastNativeMonoLen = int32(len(concealed))
 		d.lastNativeMonoFsKHz = int32(config.SampleRate / 1000)
 		d.lastNativeStereoLen = 0
@@ -126,10 +119,10 @@ func (d *Decoder) DecodePLCInto(bandwidth Bandwidth, frameSizeSamples int, outpu
 		d.lastNativeMidFsKHz = 0
 	}
 
-	// recordPLCLossForState leaves the concealed frame, after comfort noise and
-	// glue, in scratchOutInt16. Resample it to the decoder API rate using the
-	// same mono sMid buffering cadence as good frames.
-	concealedI16 := d.scratchOutInt16[:len(concealed)]
+	// native.mono holds the concealed frame after comfort noise and glue.
+	// Resample it to the decoder API rate using the same mono sMid buffering
+	// cadence as good frames.
+	concealedI16 := d.native.mono[:len(concealed)]
 	duration := d.frameDurationFromAPISamples(frameSizeSamples)
 	framesPerPacket, nbSubfr, err := frameParams(duration)
 	frameLength := len(concealed)
@@ -171,14 +164,6 @@ func (d *Decoder) capturingPLCLowband() bool {
 	return d.plcLowbandCaptureArm && len(d.plcLowbandCapture) > 0
 }
 
-func (d *Decoder) plcConcealQ0For(channel, n int) []int16 {
-	buf := &d.plcConcealQ0[channel]
-	if cap(*buf) < n {
-		*buf = make([]int16, n)
-	}
-	return (*buf)[:n]
-}
-
 // RecordPLCLossMono records a mono SILK PLC loss event for glue-frame tracking.
 // This mirrors the state bookkeeping performed by decodePLC.
 func (d *Decoder) RecordPLCLossMono(concealed []float32) {
@@ -214,10 +199,7 @@ func (d *Decoder) recordPLCLossForState(st *decoderState, concealed []float32) {
 		return
 	}
 
-	if cap(d.scratchOutInt16) < len(concealed) {
-		d.scratchOutInt16 = make([]int16, len(concealed))
-	}
-	tmp := d.scratchOutInt16[:len(concealed)]
+	tmp := d.native.mono[:len(concealed)]
 	for i, v := range concealed {
 		tmp[i] = float32ToInt16(v)
 	}
@@ -290,7 +272,7 @@ func (d *Decoder) ApplyDeepPLCLossMono(concealed, rendered []float32, lagPrev in
 	var plcLagPrev int
 	if plcState := d.ensureSILKPLCState(0); plcState != nil && st.nbSubfr > 0 {
 		if view := d.plcDecoderView(0); view != nil {
-			_ = plc.ConcealSILKWithLTP(view, plcState, int(max(0, st.lossCnt)), len(concealed))
+			plc.ConcealSILKWithLTPInto(view, plcState, int(max(0, st.lossCnt)), d.ws.concealedQ0[:len(concealed)], &d.ws.plc)
 			plcLagPrev = int((plcState.PitchLQ8 + 128) >> 8)
 		}
 	}
@@ -441,6 +423,9 @@ func (d *Decoder) decodePLCStereoInto(bandwidth Bandwidth, frameSizeSamples int,
 	if nativeSamples < minStereoSamples {
 		return 0, nil
 	}
+	if nativeSamples > maxPacketNativeSamples {
+		return 0, ErrDecodeFailed
+	}
 	d.preparePLCFrameDecodeState(bandwidth, frameSizeSamples, 2)
 
 	// Get fade factor for this loss
@@ -450,8 +435,10 @@ func (d *Decoder) decodePLCStereoInto(bandwidth Bandwidth, frameSizeSamples int,
 	// back to left/right through silk_stereo_MS_to_LR before resampling.
 	// Our decoder states 0/1 track mid/side, not left/right.
 	hasSide := d.prevDecodeOnlyMiddle == 0
-	mid := d.plcStereoFloatScratch(&d.plcMidNative, nativeSamples)
-	side := d.plcStereoFloatScratch(&d.plcSideNative, nativeSamples)
+	mid := d.ws.mid[:nativeSamples]
+	side := d.ws.side[:nativeSamples]
+	clear(mid)
+	clear(side)
 
 	midState := d.ensureSILKPLCState(0)
 	sideState := d.ensureSILKPLCState(1)
@@ -522,13 +509,9 @@ func (d *Decoder) decodePLCStereoInto(bandwidth Bandwidth, frameSizeSamples int,
 
 	// Prepare the concealed mid/side history. A mono API output receives the
 	// mid channel directly; stereo output converts mid/side to left/right.
-	midFrame, sideFrame, ok := d.stereoFrameScratch(nativeSamples)
-	if !ok {
-		midFrame = make([]int16, nativeSamples+2)
-		sideFrame = make([]int16, nativeSamples+2)
-	}
-	clear(midFrame[:nativeSamples+2])
-	clear(sideFrame[:nativeSamples+2])
+	midFrame, sideFrame := d.stereoFrameScratch(nativeSamples)
+	clear(midFrame)
+	clear(sideFrame)
 	for i := range nativeSamples {
 		midFrame[i+2] = float32ToInt16(mid[i])
 		if hasSide {
@@ -573,21 +556,6 @@ func (d *Decoder) decodePLCStereoInto(bandwidth Bandwidth, frameSizeSamples int,
 	}
 
 	return 2 * n, nil
-}
-
-// plcStereoFloatScratch returns a zeroed slice of length n backed by *buf,
-// growing the backing buffer if necessary. Clearing the active slice preserves
-// the libopus zero tail when concealment writes only part of the output.
-func (d *Decoder) plcStereoFloatScratch(buf *[]float32, n int) []float32 {
-	if n < 0 {
-		n = 0
-	}
-	if cap(*buf) < n {
-		*buf = make([]float32, n)
-	}
-	s := (*buf)[:n]
-	clear(s)
-	return s
 }
 
 // duplicateMonoInPlace expands the n mono samples at the start of buf into n
