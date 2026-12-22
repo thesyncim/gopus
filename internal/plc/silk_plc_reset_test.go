@@ -81,3 +81,33 @@ func TestSILKPLCUpdateResetsBeforeGoodFrameAtNewRate(t *testing.T) {
 		t.Fatalf("good-frame update gains=%v, want last two frame gains", state.PrevGainQ16)
 	}
 }
+
+// TestSILKPLCFirstConcealmentStartsAtFrameLength covers a channel that is
+// concealed before any good frame: sPLC.fs_kHz is zero, so silk_PLC runs
+// silk_PLC_Reset and the lag starts at half the frame at every rate.
+func TestSILKPLCFirstConcealmentStartsAtFrameLength(t *testing.T) {
+	used := NewSILKPLCState()
+	used.UpdateFromGoodFrame(2, []int32{200, 200, 200, 200}, make([]int16, 4*ltpOrder), 16384,
+		[]int32{1 << 17, 1 << 17, 1 << 17, 1 << 17}, make([]int16, maxLPCOrder), 16, 4, 80)
+	used.Reset()
+
+	for _, fsKHz := range []int{8, 12, 16} {
+		for _, nbSubfr := range []int{2, 4} {
+			frame := 5 * fsKHz * nbSubfr
+			dec := makePLCExtDecoder(fsKHz, 5*fsKHz, nbSubfr, 20*fsKHz, 0, 0)
+			dec.firstFrameAfterReset = true
+
+			want := NewSILKPLCState()
+			want.FsKHz = int32(fsKHz)
+			want.PitchLQ8 = int32(frame) << 7
+			ConcealSILKWithLTP(dec, want, 0, frame)
+
+			for name, state := range map[string]SILKPLCState{"new": *NewSILKPLCState(), "reset": *used} {
+				ConcealSILKWithLTP(dec, &state, 0, frame)
+				if state.PitchLQ8 != want.PitchLQ8 {
+					t.Errorf("%s, %d kHz, %d subframes: PitchLQ8 = %d, want %d", name, fsKHz, nbSubfr, state.PitchLQ8, want.PitchLQ8)
+				}
+			}
+		}
+	}
+}

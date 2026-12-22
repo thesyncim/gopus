@@ -492,8 +492,6 @@ func FuzzSILKPLCStateUpdate(f *testing.F) {
 		state := NewSILKPLCState()
 		state.UpdateFromGoodFrame(signalType, pitchL, ltpCoef, 16384, gains, lpcQ, fsKHz, nbSubfr, subfr)
 
-		// Followed by a Reset on an arbitrary frame length, which must also be
-		// safe for any value.
-		state.Reset(int(subfrSel))
+		state.Reset()
 	})
 }

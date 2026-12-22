@@ -734,9 +734,9 @@ func abs32(x float32) float32 {
 func TestSILKPLCStateCreation(t *testing.T) {
 	state := NewSILKPLCState()
 
-	// Check default values
-	if state.PitchLQ8 == 0 {
-		t.Error("PitchLQ8 should not be zero after creation")
+	// silk_reset_decoder leaves pitchL_Q8 and fs_kHz at zero.
+	if state.PitchLQ8 != 0 || state.FsKHz != 0 {
+		t.Errorf("PitchLQ8 = %d, FsKHz = %d, want 0, 0", state.PitchLQ8, state.FsKHz)
 	}
 
 	if state.PrevGainQ16[0] != (1 << 16) {
@@ -771,7 +771,10 @@ func TestSILKPLCStateReset(t *testing.T) {
 	state.LastFrameLost = true
 
 	// Reset
-	state.Reset(320)
+	state.Reset()
+	if *state != *NewSILKPLCState() {
+		t.Errorf("After reset: %+v, want the state of a new one", *state)
+	}
 
 	// Check reset values
 	if state.PrevGainQ16[0] != (1 << 16) {
