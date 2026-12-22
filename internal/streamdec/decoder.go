@@ -41,6 +41,12 @@ type Config struct {
 	Channels         int
 	MaxPacketSamples int // samples per channel in one coded packet
 	MaxPacketBytes   int
+
+	// ScalarInt16 converts int16 output one sample at a time (FLOAT2INT16), as the
+	// opus_multistream_decode copy callback does. Otherwise it is converted with
+	// the celt_float2int16 kernel of opus_decode, whose NEON version rounds halves
+	// away from zero instead of to even.
+	ScalarInt16 bool
 }
 
 // State is the packet-to-packet state of a Decoder, outside its codec decoders.
@@ -91,6 +97,7 @@ type Decoder struct {
 	decodeGainQ8     int32 // OPUS_SET_GAIN
 	complexity       int32
 	ignoreExtensions bool // OPUS_SET_IGNORE_EXTENSIONS
+	scalarInt16      bool // Config.ScalarInt16
 
 	// Model families present in DNNBlob; optional paths require theirs.
 	PitchDNNLoaded    bool
@@ -111,6 +118,7 @@ func (d *Decoder) Init(cfg Config, scratch *Scratch) error {
 	d.channels = int32(cfg.Channels)
 	d.maxPacketSamples = cfg.MaxPacketSamples
 	d.maxPacketBytes = cfg.MaxPacketBytes
+	d.scalarInt16 = cfg.ScalarInt16
 	d.resetState()
 
 	d.silkDecVal.Init()

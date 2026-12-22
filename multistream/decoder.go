@@ -134,6 +134,7 @@ func NewDecoder(sampleRate, channels, streams, coupledStreams int, mapping []byt
 			Channels:         streamChannels(i, coupledStreams),
 			MaxPacketSamples: maxSamples,
 			MaxPacketBytes:   math.MaxInt,
+			ScalarInt16:      true,
 		}, &d.scratch); err != nil {
 			return nil, err
 		}

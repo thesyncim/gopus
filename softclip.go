@@ -21,27 +21,3 @@ func PCMSoftClip(pcm []float32, channels int, softclipMem []float32) {
 	}
 	opusmath.PCMSoftClip(pcm, n, channels, softclipMem)
 }
-
-func softClipAndFloat32ToInt16Scalar(dst []int16, src []float32, n, channels int, declipMem []float32) {
-	if channels < 1 || n < 1 || len(src) == 0 || len(dst) == 0 {
-		return
-	}
-	total := min(min(n*channels, len(src)), len(dst))
-	if total <= 0 {
-		return
-	}
-	opusmath.PCMSoftClip(src[:total], n, channels, declipMem)
-	for i := 0; i < total; i++ {
-		dst[i] = opusmath.Float32ToInt16(src[i])
-	}
-}
-
-func float32ToInt16NoSoftClipScalar(dst []int16, src []float32, n, channels int) {
-	if channels < 1 || n < 1 || len(src) == 0 || len(dst) == 0 {
-		return
-	}
-	total := min(min(n*channels, len(src)), len(dst))
-	for i := 0; i < total; i++ {
-		dst[i] = opusmath.Float32ToInt16(src[i])
-	}
-}

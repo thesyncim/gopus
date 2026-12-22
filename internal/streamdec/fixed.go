@@ -805,7 +805,7 @@ func (d *Decoder) finishInt16Output(pcm []int16, scratch []float32, n, channels 
 		copy(pcm[:needed], d.fixedInt16[:needed])
 		return true
 	}
-	SoftClipAndFloat32ToInt16(pcm, scratch, n, channels, d.SoftClipMem[:])
+	d.softClipToInt16(pcm, scratch, n, channels)
 	return false
 }
 

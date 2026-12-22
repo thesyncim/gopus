@@ -539,7 +539,7 @@ func (d *Decoder) DecodeInt16(data []byte, pcm []int16) (int, error) {
 		// clipped), matching the default build.
 		d.fixedApplyDecodeGain(n * channels)
 		if !d.fixedInt16PLCOutput(pcm, n, channels) {
-			Float32ToInt16NoSoftClip(pcm, d.scratch.PCM, n, channels)
+			d.toInt16(pcm, d.scratch.PCM, n, channels)
 		}
 		return n, nil
 	}

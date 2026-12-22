@@ -1,6 +1,7 @@
 package gopus
 
 import (
+	"github.com/thesyncim/gopus/internal/streamdec"
 	"github.com/thesyncim/gopus/multistream"
 )
 
@@ -139,7 +140,7 @@ func (d *MultistreamDecoder) DecodeInt16(data []byte, pcm []int16) (int, error) 
 		if err := d.decodePLC(samples, frameSize); err != nil {
 			return 0, err
 		}
-		float32ToInt16NoSoftClipScalar(pcm[:needed], samples, frameSize, channels)
+		streamdec.Float32ToInt16NoSoftClipScalar(pcm[:needed], samples, frameSize, channels)
 		return frameSize, nil
 	}
 
@@ -159,7 +160,7 @@ func (d *MultistreamDecoder) DecodeInt16(data []byte, pcm []int16) (int, error) 
 		return 0, err
 	}
 	total := n * channels
-	softClipAndFloat32ToInt16Scalar(pcm[:total], samples[:total], n, channels, d.softClipMem)
+	streamdec.SoftClipAndFloat32ToInt16Scalar(pcm[:total], samples[:total], n, channels, d.softClipMem)
 	d.lastFrameSize = int32(frameSize)
 
 	return n, nil

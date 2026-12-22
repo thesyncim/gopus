@@ -93,7 +93,7 @@ func (d *Decoder) decodeInt1696k(data []byte, pcm []int16) (int, error) {
 		// opus_decode_native returns from its PLC branch before soft clipping.
 		// Keep the existing clip history for the next received packet.
 		if !d.fixedInt16PLCOutput(pcm, n, channels) {
-			Float32ToInt16NoSoftClip(pcm, d.scratch.PCM, n, channels)
+			d.toInt16(pcm, d.scratch.PCM, n, channels)
 		}
 	} else {
 		d.finishInt16Output(pcm, d.scratch.PCM, n, channels)
