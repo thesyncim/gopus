@@ -119,9 +119,6 @@ func antiCollapseGLogMode(
 				r = thresh
 			}
 			r *= sqrt1
-			if r <= 0 {
-				continue
-			}
 
 			coeffs := coeffsL
 			if c != 0 {
