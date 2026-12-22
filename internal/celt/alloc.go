@@ -653,6 +653,15 @@ type AllocEncodeScratch struct {
 	modeWork     []int32
 }
 
+// Reserve sizes the scratch for allocations of up to bands bands.
+func (sc *AllocEncodeScratch) Reserve(bands int) {
+	bands = min(bands, MaxBands)
+	ensureInt32Slice(&sc.bandBits, bands)
+	ensureInt32Slice(&sc.fineBits, bands)
+	ensureInt32Slice(&sc.finePriority, bands)
+	ensureInt32Slice(&sc.caps, bands)
+}
+
 // ComputeAllocationWithEncoderStartInto is the allocation-free counterpart to
 // ComputeAllocationWithEncoderStart: it writes the result into caller-owned
 // scratch slices (grown once) and returns a pointer into that scratch. It is

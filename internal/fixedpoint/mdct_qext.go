@@ -160,3 +160,9 @@ func (l *QEXTMDCTLookup) mdctForward(in, out []int32, window []int32, overlap, s
 		capture.outputSize = stride*(n2-1) + 1
 	}
 }
+
+// reserve sizes the scratch for forward transforms of up to n coefficients.
+func (s *QEXTMDCTScratch) reserve(n int) {
+	ensureInt32(&s.fold, n)
+	ensureFFTCpx(&s.fft, n/2)
+}

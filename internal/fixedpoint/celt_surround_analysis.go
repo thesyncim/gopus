@@ -15,6 +15,12 @@ func NewSurroundAnalysis() *SurroundAnalysis {
 	return &SurroundAnalysis{mdct: newSurroundAnalysisMDCT()}
 }
 
+// Reserve sizes the scratch for transforms of up to n coefficients.
+func (a *SurroundAnalysis) Reserve(n int) {
+	ensureInt32(&a.freq, n)
+	a.mdct.reserve(n)
+}
+
 // BandLogEInto applies one integer MDCT and computes the 21 band log energies
 // for a surround-analysis frame. in contains shortMdctSize<<lm signal samples
 // followed by the CELT overlap. The output uses Q24 celt_glog values.

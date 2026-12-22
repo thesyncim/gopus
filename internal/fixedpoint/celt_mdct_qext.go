@@ -18,3 +18,8 @@ func (e *CELTEncoder) mdctForward(in, out []int32, overlap, shift, stride int, s
 	}
 	lookup.MDCTForward(in, out, nil, overlap, shift, stride, &scratch.qextMDCT.mdct)
 }
+
+// reserveMDCT sizes the transform buffers for up to n coefficients.
+func (s *celtEncodeScratch) reserveMDCT(n int) {
+	s.qextMDCT.mdct.reserve(n)
+}

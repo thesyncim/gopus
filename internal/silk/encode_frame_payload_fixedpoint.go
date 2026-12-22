@@ -298,8 +298,7 @@ func (e *Encoder) silkLBRREncodeFIX(
 		return sideInfoIndices{}, nil, false
 	}
 
-	// Copy NSQ state and indices from the regular encoding; share scratch.
-	st.nsq.ensureScratch()
+	// Copy NSQ state and indices from the regular encoding.
 	sNSQLBRR := st.nsq
 	indicesLBRR := ctrlToIndices(ctrl, gainIndices, seed)
 
