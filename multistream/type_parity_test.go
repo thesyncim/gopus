@@ -14,6 +14,7 @@ func TestStreamDecoderControlFieldWidthsMatchLibopusFloatBuild(t *testing.T) {
 		"complexity",
 		"lastMode",
 		"lastBandwidth",
+		"packetBandwidth",
 		"lastFrameSize",
 		"lastTOCFrameSize",
 		"lastPacketDuration",
