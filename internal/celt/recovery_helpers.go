@@ -306,6 +306,8 @@ func (d *Decoder) DecodeHybridFECPLC(frameSize int, out []float32) error {
 	d.setPrevEnergyGLog(concealEnergy)
 	d.rng = seed
 
+	// celt_decode_lost() raises both periods to COMBFILTER_MINPERIOD in the state.
+	d.clampDecodePostfilterPeriods()
 	d.postfilterDecodeMem(frameSize, mode.LM, int(d.postfilterPeriod), d.postfilterGain, int(d.postfilterTapset))
 	savedOut, savedAccum := d.directOutPCM, d.directOutAccum
 	d.directOutPCM, d.directOutAccum = out, true
@@ -499,6 +501,8 @@ func (d *Decoder) concealNoisePLC(frameSize, prevLossDuration int) []float32 {
 		}
 	}
 
+	// celt_decode_lost() raises both periods to COMBFILTER_MINPERIOD in the state.
+	d.clampDecodePostfilterPeriods()
 	d.postfilterDecodeMem(frameSize, mode.LM, int(d.postfilterPeriod), d.postfilterGain, int(d.postfilterTapset))
 	samples := d.deemphasisDecodeMem(frameSize)
 	if d.plcStageTrace != nil && d.plcStageTrace.armed() {
