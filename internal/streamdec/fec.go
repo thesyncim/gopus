@@ -223,6 +223,8 @@ func (d *Decoder) DecodeFECFrame(pcm []float32, requestedFrameSize int) (int, er
 	// selected the packet mode before entering the frame decoder.
 	if len(d.FEC.Data) > 1 {
 		d.PrevMode = d.FEC.Mode
+		d.PrevRedundancy = false
+		d.HaveDecoded = true
 	}
 	d.LastPacketMode = d.FEC.Mode
 	d.LastBandwidth = d.FEC.Bandwidth
@@ -231,8 +233,6 @@ func (d *Decoder) DecodeFECFrame(pcm []float32, requestedFrameSize int) (int, er
 	d.LastFrameSize = int32(packetFrameSize)
 	d.State.LastPacketDuration = int32(frameSize)
 	d.LastDataLen = int32(len(d.FEC.Data))
-	d.PrevRedundancy = false
-	d.HaveDecoded = true
 
 	d.clearFECState()
 
@@ -269,7 +269,17 @@ func (d *Decoder) decodeLBRRFrames(pcm []float32, frameSize int) (int, error) {
 	}
 }
 
+// fecFollowsCELT reports whether the FEC frame ends a run of CELT audio. A DTX
+// packet changes the packet mode without producing audio, so this can hold
+// after a SILK or Hybrid packet.
+func (d *Decoder) fecFollowsCELT() bool {
+	return d.HaveDecoded && d.PrevMode == ModeCELT
+}
+
 func (d *Decoder) decodeFECViaSILK(pcm []float32, frameSize int) (int, error) {
+	if d.fecFollowsCELT() {
+		d.SILK.Reset()
+	}
 	silkBW, ok := silk.BandwidthFromOpus(int(d.FEC.Bandwidth))
 	if !ok {
 		silkBW = silk.BandwidthWideband
@@ -307,10 +317,21 @@ func (d *Decoder) decodeSILKFEC(pcm []float32, frameSize int) (int, error) {
 	if n != frameSize*int(d.channels) || !d.fixedCaptureSILKOutput(pcm[:n]) {
 		d.markFixedUnhandled()
 	}
+	d.MainRange = d.SILK.FinalRange()
+	var pcmTransition []float32
+	if d.fecFollowsCELT() {
+		pcmTransition, err = d.decodeCELTTransition(int(d.sampleRate)/200, frameSize)
+		if err != nil {
+			return 0, err
+		}
+	}
+	d.CELT.SetBandwidth(celt.BandwidthFromOpusConfig(int(d.FEC.Bandwidth)))
 	if err := d.applyFECHybridToSILKFade(pcm, frameSize); err != nil {
 		return 0, err
 	}
-	d.MainRange = d.SILK.FinalRange()
+	if len(pcmTransition) > 0 {
+		d.applyTransition(pcm, pcmTransition, frameSize, false)
+	}
 	d.RedundantRange = 0
 	return frameSize, nil
 }
@@ -337,7 +358,6 @@ func (d *Decoder) applyFECHybridToSILKFade(pcm []float32, frameSize int) error {
 	if !d.fixedAccumulateHybridToSILKFade(frameSize, fadeSamples, d.FEC.Stereo, celtBW) {
 		d.markFixedUnhandled()
 	}
-	d.CELT.SetBandwidth(celtBW)
 	return d.CELT.AccumulateFrameWithPacketStereoAtAPIRate(
 		celtSilenceFrame2B[:], fadeSamples, d.FEC.Stereo, pcm[:fadeSamples*channels],
 	)
@@ -351,6 +371,13 @@ func (d *Decoder) decodeHybridFEC(pcm []float32, frameSize int) (int, error) {
 		return 0, err
 	}
 
+	var pcmTransition []float32
+	if d.fecFollowsCELT() {
+		pcmTransition, err = d.decodeCELTTransition(int(d.sampleRate)/200, frameSize)
+		if err != nil {
+			return 0, err
+		}
+	}
 	celtBW := celt.BandwidthFromOpusConfig(int(d.FEC.Bandwidth))
 	d.CELT.SetBandwidth(celtBW)
 	if d.HaveDecoded && d.PrevMode != ModeHybrid && !d.PrevRedundancy {
@@ -366,7 +393,8 @@ func (d *Decoder) decodeHybridFEC(pcm []float32, frameSize int) (int, error) {
 	// receive the equivalent 48 kHz frame size.
 	celtFrameSize := min(d.frameSize48FromAPI(frameSize), 48000/50)
 	celtAPIFrames := min(frameSize, celtFrameSize*int(d.sampleRate)/48000)
-	if !d.fixedDecodeHybridFEC(pcm[:needed], frameSize, celtFrameSize, celtBW) {
+	fixedHybridFrame := d.fixedDecodeHybridFEC(pcm[:needed], frameSize, celtFrameSize, celtBW)
+	if !fixedHybridFrame {
 		d.markFixedUnhandled()
 	}
 	celtPLCFrameSize := celtFrameSize
@@ -375,6 +403,9 @@ func (d *Decoder) decodeHybridFEC(pcm []float32, frameSize int) (int, error) {
 	}
 	if err := d.CELT.DecodeHybridFECPLC(celtPLCFrameSize, pcm[:min(needed, celtAPIFrames*channels)]); err != nil {
 		return 0, err
+	}
+	if len(pcmTransition) > 0 {
+		d.applyTransition(pcm, pcmTransition, frameSize, fixedHybridFrame)
 	}
 	d.MainRange = d.CELT.FinalRange()
 	d.RedundantRange = 0
