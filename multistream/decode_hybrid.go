@@ -133,6 +133,9 @@ func (d *streamState) decodeHybridToFloat32(frame []byte, frameSize int, toc str
 	if err := d.hybridDec.DecodeWithDecoderHookToFloat32(rd, frameSize, toc.stereo, afterSilk, out); err != nil {
 		return nil, err
 	}
+	// The redundant CELT frame shares this CELT decoder, so read the main range
+	// before decoding it (src/opus_decoder.c: opus_decode_frame).
+	mainRange := d.hybridDec.FinalRange()
 
 	if redundancy {
 		valid := redundancyBytes > 0 && mainLen >= 0 && mainLen+redundancyBytes <= len(frame)
@@ -159,7 +162,7 @@ func (d *streamState) decodeHybridToFloat32(frame []byte, frameSize int, toc str
 	}
 
 	d.prevRedundancy = redundancy && !celtToSilk
-	d.lastHybridRange = d.hybridDec.FinalRange() ^ redundantRange
+	d.lastHybridRange = mainRange ^ redundantRange
 	if mainLen <= 1 {
 		d.lastHybridRange = 0
 	}
