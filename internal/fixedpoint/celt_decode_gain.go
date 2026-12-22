@@ -7,16 +7,16 @@ package fixedpoint
 //
 //	gain = celt_exp2(MULT16_16_P15(QCONST16(6.48814081e-4f, 25), st->decode_gain));
 //
-// QCONST16(6.48814081e-4f, 25) = (opus_val16)(0.5 + 6.48814081e-4*(1<<25)) = 21772.
+// QCONST16(6.48814081e-4f, 25) = (opus_val16)(0.5 + 6.48814081e-4*(1<<25)) = 21771.
 // MULT16_16_P15(a,b) = SHR(ADD32(16384, MULT16_16(a,b)), 15), with a,b taken as
 // int16 (decode_gain is in [-32768, 32767]). The MULT16_16_P15 result is the Q10
 // exponent fed to celt_exp2, whose output is Q16.
 func DecodeGainQ16(decodeGain int) int32 {
-	const qconst = 21772 // QCONST16(6.48814081e-4f, 25)
+	const qconst = 21771 // QCONST16(6.48814081e-4f, 25)
 	// MULT16_16 treats both operands as int16; reproduce that truncation.
 	a := int32(int16(qconst))
 	b := int32(int16(decodeGain))
-	// MULT16_16_P15: (16384 + a*b) >> 15. a*b fits int32 (|a*b| <= 21772*32768).
+	// MULT16_16_P15: (16384 + a*b) >> 15. a*b fits int32 (|a*b| <= 21771*32768).
 	exp := int16((16384 + a*b) >> 15)
 	return CeltExp2(exp)
 }
