@@ -7,6 +7,7 @@ import (
 	"testing"
 	"unsafe"
 
+	"github.com/thesyncim/gopus"
 	"github.com/thesyncim/gopus/internal/extsupport"
 )
 
@@ -128,7 +129,7 @@ func TestDecodeWorkspaceCarriesNoStateFirstCalls(t *testing.T) {
 	}
 	for _, layout := range []seqLayout{seqPlainMono, seqPlainStereo, seqMSCoupled} {
 		for _, rate := range rates {
-			for _, sequence := range firstCallSequences(firstCallPackets(t, layout, rate), layout.plain, rate) {
+			for _, sequence := range firstCallSequences(firstCallPackets(t, gopus.ModeCELT, layout, rate), layout.plain, rate) {
 				program := newFirstCallProgram(layout, rate, seqFloat32, sequence.steps)
 				t.Run(fmt.Sprintf("%s/%dHz/%s", layout.name, rate, sequence.name), func(t *testing.T) {
 					requireWorkspaceUnused(t, &program)
