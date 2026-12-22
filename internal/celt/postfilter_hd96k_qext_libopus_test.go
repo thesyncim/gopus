@@ -99,7 +99,7 @@ func TestHD96kQEXTCombMatchesLibopus(t *testing.T) {
 					}
 				} else {
 					copyInput := append([]float32(nil), input...)
-					var scratch hd96kCombPhase
+					scratch := hd96kCombPhase{window: make([]float32, 120), phase: make([]float32, combFilterMaxPeriod+tc.n/2)}
 					combFilterQEXTFloat32(copyInput, start, tc.t0, tc.t1, tc.n,
 						tc.g0, tc.g1, tc.tap0, tc.tap1, window, 240, &scratch)
 					copy(got, copyInput[start:start+tc.n])

@@ -804,7 +804,8 @@ func (d *Decoder) initFixed(sampleRate int) error {
 // scratchFixedFields holds the integer counterparts of the Scratch buffers.
 type scratchFixedFields struct {
 	// fixedRes accumulates the integer output of the current packet, interleaved
-	// at the API rate (channels stride).
+	// at the API rate (channels stride). It holds the longest packet, and grows
+	// only for a concealment request of more than 120 ms.
 	fixedRes []int32
 	// fixedRedundant holds the 5 ms opus_res redundancy frame, mirroring the
 	// float redundant_audio buffer.
@@ -822,7 +823,7 @@ type scratchFixedFields struct {
 
 func (s *Scratch) initFixed(sampleRate, channels, pcmSamples int) {
 	transLen := sampleRate / 200 * channels
-	packetLen := pcmSamples * channels
+	packetLen := min(pcmSamples, sampleRate*3/25) * channels // At most 120 ms.
 	buf := make([]int32, packetLen+2*transLen)
 	s.fixedRes = buf[:0:packetLen]
 	s.fixedRedundant = buf[packetLen : packetLen+transLen : packetLen+transLen]
