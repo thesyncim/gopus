@@ -36,7 +36,7 @@ func (d *Decoder) FillPLCUpdate16kMonoWithPreemphasisMem(dst []float32) (int, fl
 		return 0, 0
 	}
 	d.ensureDecodeMem()
-	buf48k := ensureFloat32Slice(&d.scratchPLCUpdate48k, plcDecodeBufferSize)
+	buf48k := d.scratchPLCBuf[:plcDecodeBufferSize]
 	histL := d.decodeMemChannel(0)[:plcDecodeBufferSize]
 	if d.channels == 1 {
 		copy(buf48k, histL)

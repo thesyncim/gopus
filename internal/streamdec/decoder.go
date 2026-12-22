@@ -124,7 +124,7 @@ func (d *Decoder) Init(cfg Config, scratch *Scratch) error {
 
 	d.silkDecVal.Init(rate, scratch.silk)
 	d.SILK = &d.silkDecVal
-	d.celtDecVal.Init(cfg.Channels)
+	d.celtDecVal.InitWithWorkspace(cfg.Channels, &scratch.celt)
 	if err := d.celtDecVal.SetAPISampleRate(rate); err != nil {
 		return err
 	}
@@ -136,6 +136,7 @@ func (d *Decoder) Init(cfg Config, scratch *Scratch) error {
 		init96kDecoder(d)
 	}
 	d.initOSCELossHook()
+	d.initDREDCaptureHooks()
 	return nil
 }
 

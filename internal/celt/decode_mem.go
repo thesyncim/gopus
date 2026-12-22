@@ -147,7 +147,7 @@ func (d *Decoder) synthesizeFrame(specL, specR []float32, n, lm, shortBlocks int
 func (d *Decoder) synthesizeToDecodeMem(specL, specR []float32, n, shortBlocks int, transient bool) {
 	d.shiftDecodeMem(n)
 	overlap := d.synthOverlapLen()
-	shortCoeffs := ensureFloat32Slice(&d.scratchShortCoeffsF32, n)
+	shortCoeffs := d.scratchShortCoeffsF32[:n]
 	trace := d.synthTrace
 	scratch := &d.scratchIMDCTF32
 	for c := range int(d.channels) {
@@ -185,7 +185,7 @@ func (d *Decoder) deemphasisDecodeMem(n int) []float32 {
 		d.deemphasis(d.directOutPCM, x0, x1, 1, n, d.outputDownsample(d.directOutPCM, n), d.directOutAccum)
 		return nil
 	}
-	pcm := ensureFloat32Slice(&d.scratchPCM, n*int(d.channels))
+	pcm := d.scratchPLC[:n*int(d.channels)]
 	d.deemphasis(pcm, x0, x1, 1, n, 1, false)
 	return pcm
 }

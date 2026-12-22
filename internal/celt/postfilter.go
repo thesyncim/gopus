@@ -109,16 +109,16 @@ func postfilterHistoryNeed(t0, t1, t1b, t2 int) int {
 // postfilterWindowSquareF32 returns the squared mode window the comb-filter
 // cross-fade weights with (celt/celt.c comb_filter's window[i]*window[i]).
 // The squares depend only on the window, so they are computed once per window
-// and kept until the window or a reset changes them.
+// and kept in the workspace, whose decoders all use the same window.
 func (d *Decoder) postfilterWindowSquareF32(overlap int) []float32 {
 	window := d.scratchIMDCTF32.modeWindow(overlap)
 	if len(window) == 0 {
 		return nil
 	}
-	if d.postfilterWindowSqOf == &window[0] && len(d.postfilterWindowSqF32) == len(window) {
-		return d.postfilterWindowSqF32
+	windowSq := d.postfilterWindowSqF32[:len(window)]
+	if d.postfilterWindowSqOf == &window[0] {
+		return windowSq
 	}
-	windowSq := ensureFloat32Slice(&d.postfilterWindowSqF32, len(window))
 	for i, w := range window {
 		windowSq[i] = noFMA32Mul(w, w)
 	}

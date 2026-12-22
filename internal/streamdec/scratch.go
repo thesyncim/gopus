@@ -2,6 +2,7 @@ package streamdec
 
 import (
 	"github.com/thesyncim/gopus/internal/arena"
+	"github.com/thesyncim/gopus/internal/celt"
 	"github.com/thesyncim/gopus/internal/rangecoding"
 	"github.com/thesyncim/gopus/internal/silk"
 )
@@ -19,8 +20,8 @@ type Scratch struct {
 	silkPLC    []float32 // 10 ms SILK concealment for shorter requests
 	hybridSILK []float32 // 20 ms Hybrid lowband at the API rate
 
-	silk *silk.DecodeWorkspace
-
+	silk         *silk.DecodeWorkspace
+	celt         celt.DecodeWorkspace
 	rangeDecoder rangecoding.Decoder
 	buf          arena.Bump[float32]
 }
@@ -46,6 +47,7 @@ func (s *Scratch) Init(sampleRate, channels, pcmSamples int) error {
 	s.silkPLC = s.buf.AllocN(silkPLCLen)
 	s.hybridSILK = s.buf.AllocN(hybridLen)
 	s.silk = silk.NewDecodeWorkspace(sampleRate)
+	s.celt.Reserve(sampleRate, channels)
 	return nil
 }
 

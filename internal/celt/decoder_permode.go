@@ -45,6 +45,7 @@ type perModeTables struct {
 func (d *Decoder) EnablePerModeTables(nbEBands, scaleBase int, eBands []int16, logN []int16, allocVectors []uint8, cacheIndex []int16, cacheBits, cacheCaps []uint8) {
 	if pm := buildPerModeTables(nbEBands, scaleBase, eBands, logN, allocVectors, cacheIndex, cacheBits, cacheCaps); pm != nil {
 		d.perMode = pm
+		d.reserveWorkspace()
 		d.Reset()
 	}
 }

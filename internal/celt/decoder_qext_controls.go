@@ -6,5 +6,5 @@ package celt
 // CELT decode call. It is used by the outer Opus decoder to forward optional
 // packet extensions without allocating.
 func (d *Decoder) SetQEXTPayload(payload []byte) {
-	d.ensureQEXTState().pendingPayload = payload
+	d.qextState().pendingPayload = payload
 }

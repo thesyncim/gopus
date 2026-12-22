@@ -39,9 +39,13 @@ var (
 
 // Decoder decodes CELT frame data and synthesizes PCM. It retains band-energy
 // prediction, overlap, de-emphasis, postfilter, and loss history across frames.
-// Its scratch and history are mutable, so use one decoder per stream and
-// serialize access. See RFC 6716 Section 4.3.
+// Its working buffers live in a DecodeWorkspace, which decoders may share, and
+// its history is mutable, so use one decoder per stream and serialize access.
+// See RFC 6716 Section 4.3.
 type Decoder struct {
+	// Working buffers whose contents no later call reads.
+	*DecodeWorkspace
+
 	// Pointer-bearing fields are grouped first so Go's GC stops scanning at
 	// ptrdata, leaving scalar state and fixed-size value arrays in the noscan
 	// tail.
@@ -63,7 +67,6 @@ type Decoder struct {
 	plcStageTrace *plcStageTrace
 
 	decoderQEXTFields
-	decoderDREDState
 
 	// Energy state (persists across frames for inter-frame prediction)
 	prevEnergy       []celtGLog // Previous frame band energies [MaxBands * channels]
@@ -78,45 +81,7 @@ type Decoder struct {
 	preemphState []celtSig // De-emphasis filter state [channels]
 	plcLPC       []float32 // Stored LPC coefficients per channel for periodic PLC continuation.
 
-	redundancyBytes []byte
-	directOutPCM    []float32
-
-	// Scratch buffers to reduce per-frame allocations (decoder is not thread-safe).
-	scratchPrevEnergyGLog   []celtGLog
-	scratchEnergies         []celtGLog
-	scratchStereoEnergies   []celtGLog
-	scratchTFRes            []int32
-	scratchOffsets          []int32
-	scratchPulses           []int32
-	scratchFineQuant        []int32
-	scratchFinePriority     []int32
-	scratchPrevBandEnergy   []float32
-	scratchCaps             []int32
-	scratchAllocWork        []int32
-	scratchBands            bandDecodeScratch
-	scratchIMDCTF32         imdctScratchF32
-	scratchSpecRF32         []float32
-	scratchStereoF32        []float32
-	scratchShortCoeffsF32   []float32
-	scratchPCM              []float32
-	scratchSynthF32         []float32
-	scratchSynthRF32        []float32
-	scratchPLCPitchHist     []celtSig
-	scratchMonoToStereoRF32 []float32
-	scratchMonoMixF32       []float32
-	postfilterWindowSqF32   []float32
-	postfilterWindowSqOf    *float32  // first element of the window postfilterWindowSqF32 squares
-	scratchPLC              []float32 // Scratch buffer for PLC concealment samples
-	scratchPLCPitchLP       []float32
-	scratchPLCPitchSearch   plcPitchSearchScratch
-	scratchPLCFIRTmp        []celtSig
-	scratchPLCWindowed      []celtSig
-	scratchPLCIIRY          []float32
-	scratchPLCBuf           []celtSig
-	scratchPLCExc           []celtSig
-	scratchPLCFoldDst       []celtSig
-	scratchPLCHybridNormL   []celtNorm
-	scratchPLCHybridNormR   []celtNorm
+	directOutPCM []float32
 
 	// --- Pointer-free (noscan) tail ---
 
@@ -164,6 +129,5 @@ type Decoder struct {
 	directOutAccum         bool
 
 	plcStateVal plc.State
-	stdAlloc    stdAllocState
 	stateBuf    [4*MaxBands*2 + 2 + celtPLCLPCOrder*2]float32
 }

@@ -166,7 +166,7 @@ func (d *Decoder) decodeMonoPacketToStereo(data []byte, frameSize int) ([]float3
 	start := 0
 
 	bandStride := d.predStride()
-	prev1Energy := ensureGLogSlice(&d.scratchPrevEnergyGLog, bandStride)
+	prev1Energy := d.scratchPrevEnergyGLog[:bandStride]
 	prev1LogE := d.prevLogE
 	prev2LogE := d.prevLogE2
 	for i := range bandStride {
@@ -198,7 +198,7 @@ func (d *Decoder) decodeMonoPacketToStereo(data []byte, frameSize int) ([]float3
 	intra := header.intra
 	shortBlocks := header.shortBlocks
 
-	monoEnergies := d.decodeCoarseEnergyGLogInto(ensureGLogSlice(&d.scratchEnergies, end*int(d.channels)), end, intra, lm)
+	monoEnergies := d.decodeCoarseEnergyGLogInto(d.scratchEnergies[:end*int(d.channels)], end, intra, lm)
 
 	allocation := d.decodeBandAllocation(rd, totalBits, start, end, lm, transient)
 	tfRes := allocation.tfRes
@@ -268,15 +268,10 @@ func (d *Decoder) decodeMonoPacketToStereo(data []byte, frameSize int) ([]float3
 	}
 
 	downsample := d.downsampleFactor()
-	specMono := ensureFloat32Slice(&d.scratchMonoMixF32, len(coeffsMono))
-	if extsupport.QEXT && qext != nil && qext.end > 0 {
-		specMono = ensureFloat32Slice(&d.scratchStereoF32, len(coeffsMono))
-		denormalizeBandsPackedDownsampleIntoFloat32(specMono, coeffsMono, monoEnergies, 0, end, lm, d.modeEdges(), downsample)
-		if qext.coeffsL != nil {
-			denormalizeBandsPackedDownsampleIntoFloat32(specMono, qext.coeffsL, qext.energies[:qext.end], 0, qext.end, lm, qext.cfg.EBands, downsample)
-		}
-	} else {
-		denormalizeBandsPackedDownsampleIntoFloat32(specMono, coeffsMono, monoEnergies, 0, end, lm, d.modeEdges(), downsample)
+	specMono := d.scratchStereoF32[:len(coeffsMono)]
+	denormalizeBandsPackedDownsampleIntoFloat32(specMono, coeffsMono, monoEnergies, 0, end, lm, d.modeEdges(), downsample)
+	if extsupport.QEXT && qext != nil && qext.end > 0 && qext.coeffsL != nil {
+		denormalizeBandsPackedDownsampleIntoFloat32(specMono, qext.coeffsL, qext.energies[:qext.end], 0, qext.end, lm, qext.cfg.EBands, downsample)
 	}
 
 	d.channels = int32(origChannels)
@@ -287,7 +282,7 @@ func (d *Decoder) decodeMonoPacketToStereo(data []byte, frameSize int) ([]float3
 	// spectrum into both output channels.
 	samples := d.synthesizeFrame(specMono, specMono, frameSize, mode.LM, shortBlocks, transient, postfilterPeriod, postfilterGain, postfilterTapset)
 
-	stereoEnergies := ensureGLogSlice(&d.scratchStereoEnergies, bandStride*2)
+	stereoEnergies := d.scratchStereoEnergies[:bandStride*2]
 	for i := range bandStride {
 		// Update background energy from oldBandE before clearing the inactive bands.
 		energy := prev1Energy[i]
@@ -329,7 +324,6 @@ func (d *Decoder) decodeStereoPacketToMono(data []byte, frameSize int) ([]float3
 	}
 
 	d.beginDecodedPacketPLCState()
-	d.ensureEnergyState(2)
 
 	origChannels := int(d.channels)
 	d.channels = 2
@@ -359,7 +353,7 @@ func (d *Decoder) decodeStereoPacketToMono(data []byte, frameSize int) ([]float3
 	intra := header.intra
 	shortBlocks := header.shortBlocks
 
-	energies := d.decodeCoarseEnergyGLogInto(ensureGLogSlice(&d.scratchEnergies, end*int(d.channels)), end, intra, lm)
+	energies := d.decodeCoarseEnergyGLogInto(d.scratchEnergies[:end*int(d.channels)], end, intra, lm)
 
 	allocation := d.decodeBandAllocation(rd, totalBits, start, end, lm, transient)
 	tfRes := allocation.tfRes
@@ -432,28 +426,23 @@ func (d *Decoder) decodeStereoPacketToMono(data []byte, frameSize int) ([]float3
 	energiesL := energies[:end]
 	energiesR := energies[end:]
 	downsample := d.downsampleFactor()
-	var specL []float32
-	var specR []float32
+	specL := d.scratchStereoF32[:len(coeffsL)]
+	specR := d.scratchSpecRF32[:len(coeffsR)]
+	denormalizeBandsPackedDownsampleIntoFloat32(specL, coeffsL, energiesL, 0, end, lm, d.modeEdges(), downsample)
+	denormalizeBandsPackedDownsampleIntoFloat32(specR, coeffsR, energiesR, 0, end, lm, d.modeEdges(), downsample)
 	if extsupport.QEXT && qext != nil && qext.end > 0 {
-		specL = ensureFloat32Slice(&d.scratchStereoF32, len(coeffsL))
-		specR = ensureFloat32Slice(&d.scratchSpecRF32, len(coeffsR))
-		denormalizeBandsPackedDownsampleIntoFloat32(specL, coeffsL, energiesL, 0, end, lm, d.modeEdges(), downsample)
-		denormalizeBandsPackedDownsampleIntoFloat32(specR, coeffsR, energiesR, 0, end, lm, d.modeEdges(), downsample)
 		if qext.coeffsL != nil {
 			denormalizeBandsPackedDownsampleIntoFloat32(specL, qext.coeffsL, qext.energies[:qext.end], 0, qext.end, lm, qext.cfg.EBands, downsample)
 		}
 		if qext.coeffsR != nil {
 			denormalizeBandsPackedDownsampleIntoFloat32(specR, qext.coeffsR, qext.energies[qext.end:], 0, qext.end, lm, qext.cfg.EBands, downsample)
 		}
-	} else {
-		specL = ensureFloat32Slice(&d.scratchStereoF32, len(coeffsL))
-		specR = ensureFloat32Slice(&d.scratchMonoToStereoRF32, len(coeffsR))
-		denormalizeBandsPackedDownsampleIntoFloat32(specL, coeffsL, energiesL, 0, end, lm, d.modeEdges(), downsample)
-		denormalizeBandsPackedDownsampleIntoFloat32(specR, coeffsR, energiesR, 0, end, lm, d.modeEdges(), downsample)
 	}
-	coeffsMono := ensureFloat32Slice(&d.scratchMonoMixF32, len(specL))
-	for i := range coeffsMono {
-		coeffsMono[i] = 0.5 * (specL[i] + specR[i])
+	// celt_synthesis with C=2, CC=1 averages the spectra in place.
+	coeffsMono := specL
+	specR = specR[:len(coeffsMono)]
+	for i, r := range specR {
+		coeffsMono[i] = 0.5 * (coeffsMono[i] + r)
 	}
 
 	d.updateLogEGLog(energies, end, transient)
@@ -528,7 +517,7 @@ func (d *Decoder) decodeMonoPacketToStereoHybrid(rd *rangecoding.Decoder, frameS
 	origChannels := int(d.channels)
 	d.channels = 1
 
-	prev1Energy := ensureGLogSlice(&d.scratchPrevEnergyGLog, MaxBands)
+	prev1Energy := d.scratchPrevEnergyGLog[:MaxBands]
 	prev1LogE := d.prevLogE
 	prev2LogE := d.prevLogE2
 	for i := range MaxBands {
@@ -571,7 +560,7 @@ func (d *Decoder) decodeMonoPacketToStereoHybrid(rd *rangecoding.Decoder, frameS
 	intra := header.intra
 	shortBlocks := header.shortBlocks
 
-	monoEnergies := ensureGLogSlice(&d.scratchEnergies, end*int(d.channels))
+	monoEnergies := d.scratchEnergies[:end*int(d.channels)]
 	for band := 0; band < end; band++ {
 		monoEnergies[band] = d.prevEnergy[band]
 	}
@@ -595,15 +584,10 @@ func (d *Decoder) decodeMonoPacketToStereoHybrid(rd *rangecoding.Decoder, frameS
 	}
 
 	downsample := d.downsampleFactor()
-	specMono := ensureFloat32Slice(&d.scratchMonoMixF32, len(coeffsMono))
-	if extsupport.QEXT && qext != nil && qext.end > 0 {
-		specMono = ensureFloat32Slice(&d.scratchStereoF32, len(coeffsMono))
-		denormalizeBandsPackedDownsampleIntoFloat32(specMono, coeffsMono, monoEnergies, HybridCELTStartBand, end, lm, EBands[:], downsample)
-		if qext.coeffsL != nil {
-			denormalizeBandsPackedDownsampleIntoFloat32(specMono, qext.coeffsL, qext.energies[:qext.end], 0, qext.end, lm, qext.cfg.EBands, downsample)
-		}
-	} else {
-		denormalizeBandsPackedDownsampleIntoFloat32(specMono, coeffsMono, monoEnergies, HybridCELTStartBand, end, lm, EBands[:], downsample)
+	specMono := d.scratchStereoF32[:len(coeffsMono)]
+	denormalizeBandsPackedDownsampleIntoFloat32(specMono, coeffsMono, monoEnergies, HybridCELTStartBand, end, lm, EBands[:], downsample)
+	if extsupport.QEXT && qext != nil && qext.end > 0 && qext.coeffsL != nil {
+		denormalizeBandsPackedDownsampleIntoFloat32(specMono, qext.coeffsL, qext.energies[:qext.end], 0, qext.end, lm, qext.cfg.EBands, downsample)
 	}
 
 	d.channels = int32(origChannels)
@@ -653,7 +637,6 @@ func (d *Decoder) decodeStereoPacketToMonoHybrid(rd *rangecoding.Decoder, frameS
 	}
 
 	d.beginDecodedPacketPLCState()
-	d.ensureEnergyState(2)
 
 	origChannels := int(d.channels)
 	d.channels = 2
@@ -686,7 +669,7 @@ func (d *Decoder) decodeStereoPacketToMonoHybrid(rd *rangecoding.Decoder, frameS
 	shortBlocks := header.shortBlocks
 
 	channels := int(d.channels)
-	energies := ensureGLogSlice(&d.scratchEnergies, end*channels)
+	energies := d.scratchEnergies[:end*channels]
 	for c := range channels {
 		for band := 0; band < end; band++ {
 			energies[c*end+band] = d.prevEnergy[c*MaxBands+band]
@@ -715,13 +698,11 @@ func (d *Decoder) decodeStereoPacketToMonoHybrid(rd *rangecoding.Decoder, frameS
 	energiesL := energies[:end]
 	energiesR := energies[end:]
 	downsample := d.downsampleFactor()
-	var specL []float32
-	var specR []float32
+	specL := d.scratchStereoF32[:len(coeffsL)]
+	specR := d.scratchSpecRF32[:len(coeffsR)]
+	denormalizeBandsPackedDownsampleIntoFloat32(specL, coeffsL, energiesL, HybridCELTStartBand, end, lm, EBands[:], downsample)
+	denormalizeBandsPackedDownsampleIntoFloat32(specR, coeffsR, energiesR, HybridCELTStartBand, end, lm, EBands[:], downsample)
 	if extsupport.QEXT && qext != nil && qext.end > 0 {
-		specL = ensureFloat32Slice(&d.scratchStereoF32, len(coeffsL))
-		specR = ensureFloat32Slice(&d.scratchSpecRF32, len(coeffsR))
-		denormalizeBandsPackedDownsampleIntoFloat32(specL, coeffsL, energiesL, HybridCELTStartBand, end, lm, EBands[:], downsample)
-		denormalizeBandsPackedDownsampleIntoFloat32(specR, coeffsR, energiesR, HybridCELTStartBand, end, lm, EBands[:], downsample)
 		if qext.coeffsL != nil {
 			denormalizeBandsPackedDownsampleIntoFloat32(specL, qext.coeffsL, qext.energies[:qext.end], 0, qext.end, lm, qext.cfg.EBands, downsample)
 		}
@@ -729,17 +710,15 @@ func (d *Decoder) decodeStereoPacketToMonoHybrid(rd *rangecoding.Decoder, frameS
 			denormalizeBandsPackedDownsampleIntoFloat32(specR, qext.coeffsR, qext.energies[qext.end:], 0, qext.end, lm, qext.cfg.EBands, downsample)
 		}
 	} else {
-		specL = ensureFloat32Slice(&d.scratchStereoF32, len(coeffsL))
-		specR = ensureFloat32Slice(&d.scratchMonoToStereoRF32, len(coeffsR))
-		denormalizeBandsPackedDownsampleIntoFloat32(specL, coeffsL, energiesL, HybridCELTStartBand, end, lm, EBands[:], downsample)
-		denormalizeBandsPackedDownsampleIntoFloat32(specR, coeffsR, energiesR, HybridCELTStartBand, end, lm, EBands[:], downsample)
 		clear(specL[:min(hybridBinStart, len(specL))])
 		clear(specR[:min(hybridBinStart, len(specR))])
 	}
 
-	coeffsMono := ensureFloat32Slice(&d.scratchMonoMixF32, len(specL))
-	for i := range coeffsMono {
-		coeffsMono[i] = 0.5 * (specL[i] + specR[i])
+	// celt_synthesis with C=2, CC=1 averages the spectra in place.
+	coeffsMono := specL
+	specR = specR[:len(coeffsMono)]
+	for i, r := range specR {
+		coeffsMono[i] = 0.5 * (coeffsMono[i] + r)
 	}
 
 	d.updateLogEGLog(energies, end, transient)

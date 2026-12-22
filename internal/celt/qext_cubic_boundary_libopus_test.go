@@ -2028,7 +2028,6 @@ func TestEncodeFrameClearsQEXTPayloadWhenDisabled(t *testing.T) {
 func TestHandleChannelTransitionLeavesQEXTOldBandEMonoToStereoUnchanged(t *testing.T) {
 	dec := NewDecoder(2)
 
-	dec.ensureQEXTState()
 	dec.prevStreamChannels = 1
 	dec.qext.oldBandE = make([]celtGLog, MaxBands)
 	for i := 0; i < MaxBands; i++ {
@@ -2053,7 +2052,6 @@ func TestHandleChannelTransitionLeavesQEXTOldBandEMonoToStereoUnchanged(t *testi
 func TestHandleChannelTransitionStereoToMonoLeavesQEXTOldBandEUnchanged(t *testing.T) {
 	dec := NewDecoder(2)
 
-	dec.ensureQEXTState()
 	dec.prevStreamChannels = 2
 	dec.qext.oldBandE = make([]celtGLog, MaxBands*2)
 	for i := 0; i < MaxBands; i++ {

@@ -181,7 +181,7 @@ func (d *Decoder) celtIIRFloat32(dst []celtSig, hist []celtSig, lpc []float32, l
 		rden[i] = float32(lpc[ord-1-i])
 		mem[i] = float32(hist[len(hist)-1-i])
 	}
-	y := ensureFloat32Slice(&d.scratchPLCIIRY, length+ord)
+	y := d.scratchPLCIIRY[:length+ord]
 	for i := range ord {
 		y[i] = -mem[ord-i-1]
 	}

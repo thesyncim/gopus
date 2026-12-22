@@ -57,7 +57,6 @@ func quantAllBandsDecodeStd(rd *rangecoding.Decoder, channels, frameSize, lm int
 	// The standard mode's band widths never decrease, so its widest band in
 	// [start, end) is the last.
 	maxBand := M * eBandWidths[end-1]
-	scratch.ensureFloatScratch(channels, frameSize, normLen, maxBand)
 	// The band loop writes every coefficient of bands [start, end), so only
 	// the coefficients outside them need clearing.
 	left = ensureNormSliceNoClear(&scratch.left, frameSize)
@@ -151,11 +150,6 @@ func quantAllBandsDecodeWithScratchWithMode(rd *rangecoding.Decoder, channels, f
 		}
 	}
 	maxBand := M * maxWidth
-	if scratch != nil {
-		// Back the band-decode-local float scratch with one contiguous arena
-		// before the inline/getter sizing below reslices within each slot.
-		scratch.ensureFloatScratch(channels, N, normLen, maxBand)
-	}
 	if scratch == nil {
 		left = make([]celtNorm, N)
 		if channels == 2 {

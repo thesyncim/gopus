@@ -42,7 +42,7 @@ func (d *Decoder) hd96kPostfilterDecodeMem(n, lm int, newPeriod int, newGain flo
 	if shortMdctSize <= 0 || shortMdctSize > n {
 		shortMdctSize = n
 	}
-	phase := &d.ensureQEXTState().hd96kPostPhase
+	phase := &d.qextScratch().combPhase
 	start := d.decodeMemHistoryLen() - n
 	for c := range int(d.channels) {
 		x := d.decodeMemChannel(c)
@@ -76,9 +76,9 @@ func combFilterQEXTFloat32(tl []float32, pos, t0, t1, n int, g0, g1 float32, tap
 	if n2 <= 0 {
 		return
 	}
-	newWindow := ensureFloat32Slice(&scratch.window, overlap2)
+	newWindow := scratch.window[:overlap2]
 	// phase buffer: COMBFILTER_MAXPERIOD history + n2 samples.
-	phase := ensureFloat32Slice(&scratch.phase, combFilterMaxPeriod+n2)
+	phase := scratch.phase[:combFilterMaxPeriod+n2]
 
 	for s := 0; s < 2; s++ {
 		for i := 0; i < overlap2; i++ {

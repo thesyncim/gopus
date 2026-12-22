@@ -15,9 +15,15 @@ func NewDecoder(channels int) *Decoder {
 	return d
 }
 
-// Init initializes d in place for channels (1 or 2) so callers can embed
-// celt.Decoder inline without a separate heap allocation.
+// Init initializes d in place for channels (1 or 2) with a workspace of its
+// own, so callers can embed celt.Decoder inline.
 func (d *Decoder) Init(channels int) {
+	d.InitWithWorkspace(channels, new(DecodeWorkspace))
+}
+
+// InitWithWorkspace is Init with ws as the decoder's working buffers. Decoders
+// of the same mode that never run concurrently may share ws.
+func (d *Decoder) InitWithWorkspace(channels int, ws *DecodeWorkspace) {
 	if channels < 1 {
 		channels = 1
 	}
@@ -37,6 +43,7 @@ func (d *Decoder) Init(channels int) {
 		return s
 	}
 
+	d.DecodeWorkspace = ws
 	d.channels = int32(channels)
 	d.sampleRate = 48000 // Standard-mode default; EnableHD96kMode selects 96 kHz.
 	d.downsample = 1
@@ -62,6 +69,8 @@ func (d *Decoder) Init(channels int) {
 	d.phaseInversionDisabled = channels == 1
 	d.plcStateVal.Init()
 	d.plcState = &d.plcStateVal
+	d.initQEXTState()
+	d.reserveWorkspace()
 
 	// Match libopus init/reset defaults (oldLogE/oldLogE2 = -28, buffers cleared).
 	d.Reset()
@@ -121,7 +130,6 @@ func (d *Decoder) Reset() {
 		plcState.Reset()
 		plcState.SetLastFrameParams(plc.ModeSILK, 960, 1)
 	}
-	d.clearDecoderScratchForReset()
 
 	d.prevEnergy = prevEnergy
 	d.prevLogE = prevLogE
@@ -145,7 +153,6 @@ func (d *Decoder) Reset() {
 	d.rangeDecoderScratch = rangecoding.Decoder{}
 	d.directOutPCM = nil
 	d.directOutAccum = false
-	d.decoderDREDState = decoderDREDState{}
 	d.rng = 0
 	d.prevStreamChannels = 0
 	d.postfilterPeriod = 0
@@ -161,7 +168,6 @@ func (d *Decoder) Reset() {
 	d.plcDuration = 0
 	d.collapseMask = 0
 	d.redundancyActive = false
-	d.redundancyBytes = nil
 	d.redundancyRange = 0
 	d.redundancyFrameSize = 0
 
@@ -172,109 +178,4 @@ func (d *Decoder) Reset() {
 	if extsupport.QEXT {
 		d.clearQEXTState()
 	}
-}
-
-func (d *Decoder) clearDecoderScratchForReset() {
-	clearGLogCap(d.scratchPrevEnergyGLog)
-	clearGLogCap(d.scratchEnergies)
-	clearInt32Cap(d.scratchTFRes)
-	clearInt32Cap(d.scratchOffsets)
-	clearInt32Cap(d.scratchPulses)
-	clearInt32Cap(d.scratchFineQuant)
-	clearInt32Cap(d.scratchFinePriority)
-	clearFloat32Cap(d.scratchPrevBandEnergy)
-	clearInt32Cap(d.scratchCaps)
-	d.stdAlloc = stdAllocState{}
-	clearInt32Cap(d.scratchAllocWork)
-	d.scratchBands.clearForReset()
-	d.scratchIMDCTF32.clearForReset()
-	clearFloat32Cap(d.scratchSpecRF32)
-	clearFloat32Cap(d.scratchStereoF32)
-	clearFloat32Cap(d.scratchShortCoeffsF32)
-	clearFloat32Cap(d.scratchPCM)
-	clearFloat32Cap(d.scratchSynthF32)
-	clearFloat32Cap(d.scratchSynthRF32)
-	clearSigCap(d.scratchPLCPitchHist)
-	clearFloat32Cap(d.scratchMonoToStereoRF32)
-	clearFloat32Cap(d.scratchMonoMixF32)
-	clearFloat32Cap(d.postfilterWindowSqF32)
-	d.postfilterWindowSqOf = nil
-	clearFloat32Cap(d.scratchPLC)
-	clearFloat32Cap(d.scratchPLCPitchLP)
-	d.scratchPLCPitchSearch.clearForReset()
-	clearSigCap(d.scratchPLCFIRTmp)
-	clearSigCap(d.scratchPLCWindowed)
-	clearFloat32Cap(d.scratchPLCIIRY)
-	clearSigCap(d.scratchPLCBuf)
-	clearSigCap(d.scratchPLCExc)
-	clearSigCap(d.scratchPLCFoldDst)
-	clearNormCap(d.scratchPLCHybridNormL)
-	clearNormCap(d.scratchPLCHybridNormR)
-}
-
-func (s *bandDecodeScratch) clearForReset() {
-	clearNormCap(s.left)
-	clearNormCap(s.right)
-	clearByteCap(s.collapse)
-	clearNormCap(s.norm)
-	clearNormCap(s.lowband)
-	clearNormCap(s.coeffs)
-	if lb := s.legacyBands; lb != nil {
-		clear(lb.bandVectors)
-		clear(lb.bandVectorsL)
-		clear(lb.bandVectorsR)
-		for i := range lb.bandStorage {
-			clearNormCap(lb.bandStorage[i])
-			clearNormCap(lb.bandStorageL[i])
-			clearNormCap(lb.bandStorageR[i])
-		}
-	}
-	clearInt32Cap(s.pvqPulses)
-	clearInt32Cap(s.pvqRefine)
-	clearNormCap(s.pvqNorm)
-	clearNormCap(s.foldResult)
-	clearUint32Cap(s.cwrsU)
-	clearNormCap(s.hadamardTmpNorm)
-	clearNormCap(s.quantWork)
-}
-
-func (s *imdctScratchF32) clearForReset() {
-	clearFloat32Cap(s.fftIn)
-	clearFloat32Cap(s.fftTmp)
-	clearFloat32Cap(s.buf)
-	clearFloat32Cap(s.out)
-}
-
-func (s *plcPitchSearchScratch) clearForReset() {
-	clearFloat32Cap(s.xLP4)
-	clearFloat32Cap(s.yLP4)
-	clearFloat32Cap(s.xcorr)
-}
-
-func clearFloat32Cap(s []float32) {
-	clear(s[:cap(s)])
-}
-
-func clearGLogCap(s []celtGLog) {
-	clear(s[:cap(s)])
-}
-
-func clearSigCap(s []celtSig) {
-	clear(s[:cap(s)])
-}
-
-func clearNormCap(s []celtNorm) {
-	clear(s[:cap(s)])
-}
-
-func clearInt32Cap(s []int32) {
-	clear(s[:cap(s)])
-}
-
-func clearByteCap(s []byte) {
-	clear(s[:cap(s)])
-}
-
-func clearUint32Cap(s []uint32) {
-	clear(s[:cap(s)])
 }

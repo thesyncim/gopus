@@ -61,10 +61,7 @@ func (d *Decoder) decodeCoarseEnergyIntoWithPrevState(dst []celtGLog, nbBands in
 	}
 
 	budget := rd.StorageBits()
-	prevBandEnergy := ensureFloat32Slice(&d.scratchPrevBandEnergy, channels)
-	for i := range prevBandEnergy {
-		prevBandEnergy[i] = 0
-	}
+	var prevBandEnergy [2]float32
 
 	for band := 0; band < nbBands; band++ {
 		for c := range channels {
@@ -111,7 +108,7 @@ func (d *Decoder) storeQEXTEnergyState(energies []celtGLog, nbBands int) {
 	if nbBands <= 0 || len(energies) < nbBands*channels {
 		return
 	}
-	oldBandE := d.ensureQEXTOldBandE()
+	oldBandE := d.qextOldBandE()
 	for c := range channels {
 		base := c * nbQEXTBands
 		src := energies[c*nbBands : c*nbBands+nbBands]
@@ -136,18 +133,18 @@ func (d *Decoder) prepareQEXTDecodeRange(payload []byte, mainRD *rangecoding.Dec
 		start = end
 	}
 
-	qextState := d.ensureQEXTState()
-	extDec := &qextState.rangeDecoderScratch
+	scratch := d.qextScratch()
+	extDec := &scratch.rangeDecoder
 	extDec.Init(payload)
 	channels := int(d.channels)
 
-	qext := &qextState.scratchDecode
+	qext := &scratch.decode
 	mainBands := d.modeNbEBands()
 	*qext = preparedQEXTDecode{
 		dec:         extDec,
 		totalBitsQ3: len(payload) * (8 << bitRes),
-		extraPulses: ensureInt32Slice(&qextState.scratchPulses, qextMaxBaseBands+nbQEXTBands),
-		extraQuant:  ensureInt32Slice(&qextState.scratchFineQuant, qextMaxBaseBands+nbQEXTBands),
+		extraPulses: scratch.extraPulses[:],
+		extraQuant:  scratch.extraQuant[:],
 	}
 
 	var qextMode *qextModeConfig
@@ -167,10 +164,9 @@ func (d *Decoder) prepareQEXTDecodeRange(payload []byte, mainRD *rangecoding.Dec
 					qext.dualStereo = 1
 				}
 
-				qext.energies = ensureGLogSlice(&qextState.scratchEnergies, qext.end*channels)
-				qext.energies = qext.energies[:qext.end*channels]
+				qext.energies = scratch.energies[:qext.end*channels]
 				intra := extDec.Tell()+3 <= extDec.StorageBits() && extDec.DecodeBit(3) == 1
-				qext.energies = d.decodeCoarseEnergyIntoWithPrevState(qext.energies, qext.end, intra, lm, d.ensureQEXTOldBandE(), nbQEXTBands, extDec)
+				qext.energies = d.decodeCoarseEnergyIntoWithPrevState(qext.energies, qext.end, intra, lm, d.qextOldBandE(), nbQEXTBands, extDec)
 				qextMode = &qext.cfg
 			}
 		}
@@ -199,11 +195,8 @@ func (d *Decoder) decodeQEXTBands(frameSize, lm, shortBlocks, spread int, disabl
 	}
 
 	d.decodeFineEnergyGLogWithDecoder(qext.dec, qext.energies, qext.end, qext.extraQuant[mainBands:mainBands+qext.end])
-	zeros := ensureInt32Slice(&d.scratchTFRes, qext.end)
-	for i := 0; i < qext.end; i++ {
-		zeros[i] = 0
-	}
-	qextState := d.ensureQEXTState()
+	zeros := d.scratchTFRes[:qext.end]
+	clear(zeros)
 	var dummyDec rangecoding.Decoder
 	dummyDec.Init(nil)
 
@@ -219,15 +212,15 @@ func (d *Decoder) decodeQEXTBands(frameSize, lm, shortBlocks, spread int, disabl
 		spread,
 		qext.dualStereo,
 		qext.intensity,
-		zeros[:qext.end],
+		zeros,
 		qext.totalBitsQ3,
 		extBalance,
 		qext.end,
 		disableInv,
 		&d.rng,
-		&qextState.scratchBands,
+		&d.qextScratch().bands,
 		&dummyDec,
-		zeros[:qext.end],
+		zeros,
 		0,
 		qext.cfg.EBands,
 		qext.cfg.LogN,

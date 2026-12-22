@@ -55,10 +55,10 @@ func (d *Decoder) decodeHybridSpectrum(qextPayload []byte, rd *rangecoding.Decod
 func (d *Decoder) synthesizeHybridDecodedFrame(frameSize, modeLM, end, hybridBinStart, shortBlocks int, transient bool, postfilterPeriod int, postfilterGain float32, postfilterTapset int, energies []celtGLog, coeffsL, coeffsR []celtNorm, qext *preparedQEXTDecode) []float32 {
 	downsample := d.downsampleFactor()
 	withQEXT := extsupport.QEXT && qext != nil && qext.end > 0
-	specL := ensureFloat32Slice(&d.scratchStereoF32, len(coeffsL))
+	specL := d.scratchStereoF32[:len(coeffsL)]
 	var specR []float32
 	if d.channels == 2 {
-		specR = ensureFloat32Slice(&d.scratchSpecRF32, len(coeffsR))
+		specR = d.scratchSpecRF32[:len(coeffsR)]
 	}
 	for c := range int(d.channels) {
 		spec := specL

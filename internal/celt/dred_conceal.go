@@ -249,13 +249,14 @@ func (d *Decoder) runStereoDREDConceal(
 
 	totalSamples := frameSize + Overlap
 	stereoSamples := totalSamples * 2
-	d.scratchPLC = ensureFloat32Slice(&d.scratchPLC, stereoSamples)
 	if !d.concealPeriodicPLC(d.scratchPLC[:stereoSamples], frameSize, lossCount, d.lastPLCFrameWasPeriodic() || *lastNeural, false) {
 		return false
 	}
 
-	baseline := ensureSigSlice(&d.scratchPLCDREDBase, Overlap*2)
-	copyFloat32ToSig(baseline[:Overlap*2], d.scratchPLC[:Overlap*2])
+	// The periodic concealment has returned, so its buffers are free for the
+	// neural one.
+	baseline := d.scratchPLCExc[:Overlap*2]
+	copyFloat32ToSig(baseline, d.scratchPLC[:Overlap*2])
 
 	samplesNeeded16k := (frameSize + dred48kSincOrder + Overlap) / 3
 	if !*lastNeural {
@@ -265,7 +266,7 @@ func (d *Decoder) runStereoDREDConceal(
 		if *plcFill+160 > len(plcPCM) {
 			return false
 		}
-		frame := ensureFloat32Slice(&d.scratchPLCDREDFrame, 160)
+		frame := d.scratchPLCFIRTmp[:160]
 		if !generate(frame) {
 			return false
 		}
@@ -275,7 +276,7 @@ func (d *Decoder) runStereoDREDConceal(
 		*plcFill += 160
 	}
 
-	neural := ensureFloat32Slice(&d.scratchPLCDREDNeural, totalSamples)
+	neural := d.scratchPLCIIRY[:totalSamples]
 	for i := 0; i < totalSamples/3; i++ {
 		var sum float32
 		for j := 0; j < 17; j++ {
@@ -453,13 +454,14 @@ func (d *Decoder) concealNeural48kMono(
 	*lastNeural = d.lastPLCFrameWasNeural()
 
 	totalSamples := frameSize + Overlap
-	d.scratchPLC = ensureFloat32Slice(&d.scratchPLC, totalSamples)
 	if !d.concealPeriodicPLC(d.scratchPLC[:totalSamples], frameSize, lossCount, d.lastPLCFrameWasPeriodic() || *lastNeural, false) {
 		return false
 	}
 
-	baseline := ensureSigSlice(&d.scratchPLCDREDBase, Overlap)
-	copyFloat32ToSig(baseline[:Overlap], d.scratchPLC[:Overlap])
+	// The periodic concealment has returned, so its buffers are free for the
+	// neural one.
+	baseline := d.scratchPLCExc[:Overlap]
+	copyFloat32ToSig(baseline, d.scratchPLC[:Overlap])
 
 	samplesNeeded16k := (frameSize + dred48kSincOrder + Overlap) / 3
 	if !*lastNeural {
@@ -469,7 +471,7 @@ func (d *Decoder) concealNeural48kMono(
 		if *plcFill+160 > len(plcPCM) {
 			return false
 		}
-		frame := ensureFloat32Slice(&d.scratchPLCDREDFrame, 160)
+		frame := d.scratchPLCFIRTmp[:160]
 		if !generate(frame) {
 			return false
 		}
@@ -479,7 +481,7 @@ func (d *Decoder) concealNeural48kMono(
 		*plcFill += 160
 	}
 
-	neural := ensureFloat32Slice(&d.scratchPLCDREDNeural, totalSamples)
+	neural := d.scratchPLCIIRY[:totalSamples]
 	for i := 0; i < totalSamples/3; i++ {
 		var sum float32
 		for j := 0; j < 17; j++ {
