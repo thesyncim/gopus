@@ -473,7 +473,7 @@ func (e *Encoder) prepareOpusResInput(pcm []float32) []opusRes {
 		if n := (sr / 100) * ch; len(e.delayBuffer) == 0 && n > 0 {
 			e.delayBuffer = make([]opusRes, n)
 		}
-		e.Workspace.reservePCM(len(pcm), (sr/400)*ch)
+		e.reservePCM(len(pcm), (sr/400)*ch)
 	}
 	return pcm
 }
