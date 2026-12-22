@@ -90,14 +90,15 @@ type Decoder struct {
 
 	// --- Pointer-free (noscan) tail ---
 	State
-	sampleRate       int32
-	channels         int32
-	maxPacketSamples int
-	maxPacketBytes   int
-	decodeGainQ8     int32 // OPUS_SET_GAIN
-	complexity       int32
-	ignoreExtensions bool // OPUS_SET_IGNORE_EXTENSIONS
-	scalarInt16      bool // Config.ScalarInt16
+	pitchLagBeforeReset int32 // DecControl.prevPitchLag, which OPUS_RESET_STATE keeps
+	sampleRate          int32
+	channels            int32
+	maxPacketSamples    int
+	maxPacketBytes      int
+	decodeGainQ8        int32 // OPUS_SET_GAIN
+	complexity          int32
+	ignoreExtensions    bool // OPUS_SET_IGNORE_EXTENSIONS
+	scalarInt16         bool // Config.ScalarInt16
 
 	// Model families present in DNNBlob; optional paths require theirs.
 	PitchDNNLoaded    bool
