@@ -307,7 +307,8 @@ func (d *MultistreamDecoder) Complexity() int {
 	return d.dec.Complexity()
 }
 
-// Bandwidth returns the bandwidth of the first elementary stream decoder.
+// Bandwidth returns the bandwidth of the first elementary stream decoder's last
+// packet. It is zero before the first packet and after Reset.
 func (d *MultistreamDecoder) Bandwidth() Bandwidth {
 	return Bandwidth(d.dec.Bandwidth())
 }

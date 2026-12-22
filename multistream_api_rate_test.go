@@ -1262,8 +1262,9 @@ func TestMultistreamDecoder_Controls(t *testing.T) {
 	if got := stereo.Complexity(); got != 6 {
 		t.Fatalf("Reset changed Complexity() to %d", got)
 	}
-	if got := stereo.Bandwidth(); got != BandwidthFullband {
-		t.Fatalf("Bandwidth()=%v want %v", got, BandwidthFullband)
+	// OPUS_RESET_STATE clears st->bandwidth, which OPUS_GET_BANDWIDTH reads.
+	if got := stereo.Bandwidth(); got != 0 {
+		t.Fatalf("Bandwidth()=%v after Reset, want 0", got)
 	}
 	if got := stereo.LastPacketDuration(); got != 0 {
 		t.Fatalf("LastPacketDuration()=%d want 0", got)
