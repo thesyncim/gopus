@@ -264,7 +264,7 @@ func (d *Decoder) decodeMonoPacketToStereo(data []byte, frameSize int) ([]float3
 		}
 	}
 	if silence {
-		applyDecodedSilence(monoEnergies, coeffsMono, nil, qext)
+		d.applyDecodedSilence(monoEnergies, coeffsMono, nil, qext)
 	}
 
 	downsample := d.downsampleFactor()
@@ -426,7 +426,7 @@ func (d *Decoder) decodeStereoPacketToMono(data []byte, frameSize int) ([]float3
 		}
 	}
 	if silence {
-		applyDecodedSilence(energies, coeffsL, coeffsR, qext)
+		d.applyDecodedSilence(energies, coeffsL, coeffsR, qext)
 	}
 
 	energiesL := energies[:end]
@@ -591,7 +591,7 @@ func (d *Decoder) decodeMonoPacketToStereoHybrid(rd *rangecoding.Decoder, frameS
 
 	coeffsMono, _, qext := d.decodeHybridSpectrum(qextPayload, rd, totalBits, frameSize, start, end, lm, shortBlocks, spread, antiCollapseRsv, 1, false, monoEnergies, prev1LogE, prev2LogE, pulses, fineQuant, finePriority, tfRes, intensity, dualStereo, balance, codedBands)
 	if silence {
-		applyDecodedSilence(monoEnergies, coeffsMono, nil, qext)
+		d.applyDecodedSilence(monoEnergies, coeffsMono, nil, qext)
 	}
 
 	downsample := d.downsampleFactor()
@@ -708,7 +708,7 @@ func (d *Decoder) decodeStereoPacketToMonoHybrid(rd *rangecoding.Decoder, frameS
 
 	coeffsL, coeffsR, qext := d.decodeHybridSpectrum(qextPayload, rd, totalBits, frameSize, start, end, lm, shortBlocks, spread, antiCollapseRsv, channels, d.phaseInversionDisabled, energies, prev1LogE, prev2LogE, pulses, fineQuant, finePriority, tfRes, intensity, dualStereo, balance, codedBands)
 	if silence {
-		applyDecodedSilence(energies, coeffsL, coeffsR, qext)
+		d.applyDecodedSilence(energies, coeffsL, coeffsR, qext)
 	}
 
 	hybridBinStart := d.hybridBandStart(frameSize)

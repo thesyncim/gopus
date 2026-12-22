@@ -44,12 +44,17 @@ func decodeSilenceFlag(rd *rangecoding.Decoder, totalBits int) bool {
 }
 
 // applyDecodedSilence mirrors the silence handling of celt_decode_with_ec()
-// just before celt_synthesis(): oldBandE is set to -28 for every coded band,
+// just before celt_synthesis(): oldBandE is set to -28 for every band,
 // and denormalise_bands(silence=1) produces an all-zero spectrum, including
 // QEXT bands, which synthesis overlap-adds against the carried decode memory.
-func applyDecodedSilence(energies []celtGLog, coeffsL, coeffsR []celtNorm, qext *preparedQEXTDecode) {
+func (d *Decoder) applyDecodedSilence(energies []celtGLog, coeffsL, coeffsR []celtNorm, qext *preparedQEXTDecode) {
 	for i := range energies {
 		energies[i] = -28.0
+	}
+	// libopus sets oldBandE for all nbEBands, not only the coded ones, so the
+	// noise floor above the coded bandwidth falls too.
+	for i := range d.prevEnergy {
+		d.prevEnergy[i] = -28.0
 	}
 	clear(coeffsL)
 	clear(coeffsR)
