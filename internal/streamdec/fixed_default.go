@@ -70,6 +70,7 @@ func (d *Decoder) fixedCELTPLCHookSuppressed() bool         { return false }
 // int16/int24 wrappers there always use the float conversion.
 func (d *Decoder) beginFixedPacket()          {}
 func (d *Decoder) endFixedPacket()            {}
+func (d *Decoder) fixedAppendSilence(int)     {}
 func (d *Decoder) markFixedUnhandled()        {}
 func (d *Decoder) fixedApplyDecodeGain(_ int) {}
 

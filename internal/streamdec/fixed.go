@@ -778,6 +778,20 @@ func (d *Decoder) appendFixedOutput(int16Out []int16, res []int32) {
 	d.fixedCursor += len(int16Out)
 }
 
+// fixedAppendSilence adds the zero samples opus_decode_frame returns before any
+// packet has been decoded.
+func (d *Decoder) fixedAppendSilence(n int) {
+	if !d.fixedPacketActive {
+		return
+	}
+	d.fixedInt16 = append(d.fixedInt16, d.fixedCELTScratch(n)...)
+	clear(d.fixedInt16[len(d.fixedInt16)-n:])
+	for range n {
+		d.fixedRes = append(d.fixedRes, 0)
+	}
+	d.fixedCursor += n
+}
+
 // markFixedUnhandled records that the in-flight packet contains a frame the
 // integer CELT path did not produce (a SILK/Hybrid frame, a float CELT
 // fallback, or a concealment frame), so the int16/int24 wrappers must use the
