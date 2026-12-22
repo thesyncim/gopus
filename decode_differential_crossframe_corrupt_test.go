@@ -12026,7 +12026,7 @@ func TestDecodeWithFEC_SILKNoLBRRDoesNotStoreFEC(t *testing.T) {
 	t.Log("DecodeWithFEC correctly left FEC state clear for SILK without LBRR")
 }
 
-func TestStoreFECData_StagesPacketWithoutAllocating(t *testing.T) {
+func TestStoreFECData_ReusesBackingBuffer(t *testing.T) {
 	dec, err := NewDecoder(DefaultDecoderConfig(48000, 1))
 	if err != nil {
 		t.Fatalf("NewDecoder error: %v", err)

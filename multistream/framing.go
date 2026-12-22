@@ -545,10 +545,6 @@ func buildOpusPacketFromFramesAndPaddingInto(scratch *packetScratch, tocBase byt
 	return offset, nil
 }
 
-func parsePacketExtensionList(padding []byte, nbFrames int) ([]packetExtensionData, error) {
-	return parsePacketExtensionListInto(nil, padding, nbFrames)
-}
-
 func parsePacketExtensionListInto(scratch *packetScratch, padding []byte, nbFrames int) ([]packetExtensionData, error) {
 	if len(padding) == 0 || nbFrames <= 0 {
 		if scratch != nil {

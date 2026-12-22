@@ -1,6 +1,6 @@
 //go:build gopus_osce
 
-package multistream
+package streamdec
 
 import (
 	"testing"
@@ -20,8 +20,8 @@ func TestStreamOSCEFloatToInt16MatchesLibopusOutputScaleCGrid(t *testing.T) {
 		libopustest.HelperUnavailable(t, "float quant", err)
 	}
 	for i, sample := range samples {
-		if got := streamOSCEFloatToInt16(sample); got != want[i] {
-			t.Fatalf("streamOSCEFloatToInt16(%0.10g)=%d want %d", sample, got, want[i])
+		if got := OSCEFloatToInt16(sample); got != want[i] {
+			t.Fatalf("OSCEFloatToInt16(%0.10g)=%d want %d", sample, got, want[i])
 		}
 	}
 }

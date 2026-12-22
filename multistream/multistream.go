@@ -6,65 +6,151 @@
 package multistream
 
 import (
-	"fmt"
+	"errors"
 
-	"github.com/thesyncim/gopus/internal/extsupport"
-	"github.com/thesyncim/gopus/internal/opusmath"
-	"github.com/thesyncim/gopus/internal/plc"
+	"github.com/thesyncim/gopus/internal/opuspacket"
+	"github.com/thesyncim/gopus/internal/streamdec"
 )
 
-// ensureDecodedStreamsScratch returns a reusable [][]float32 header sized to
-// d.streams, clearing any stale per-stream references so a decode failure or
-// short stream cannot leak a previous frame's buffer into the channel mapping.
-func (d *Decoder) ensureDecodedStreamsScratch() [][]float32 {
-	s := d.decodedStreamsScratch
-	if cap(s) < d.streams {
-		s = make([][]float32, d.streams)
-	}
-	s = s[:d.streams]
-	for i := range s {
-		s[i] = nil
-	}
-	d.decodedStreamsScratch = s
-	return s
+// pcmSample is an output sample type of the Decode methods.
+type pcmSample interface{ float32 | int16 | int32 }
+
+// pcmFormat describes how one output format is decoded and demixed.
+type pcmFormat[T pcmSample] struct {
+	// decode runs one stream through opus_decode_native and its output
+	// conversion. Empty data conceals the whole buffer.
+	decode func(*streamdec.Decoder, []byte, []T) (int, error)
+	// demix adds one stream channel, scaled by its matrix column, to every
+	// output channel.
+	demix func(out, in []T, inStride int, column []int16)
 }
 
-func applyChannelMapping32(decodedStreams [][]float32, mapping []byte, coupledStreams, frameSize, outputChannels int) []float32 {
-	output := make([]float32, frameSize*outputChannels)
-	applyChannelMapping32Into(output, decodedStreams, mapping, coupledStreams, frameSize, outputChannels)
-	return output
+var (
+	float32Format = pcmFormat[float32]{(*streamdec.Decoder).Decode, demixFloat32}
+	int16Format   = pcmFormat[int16]{(*streamdec.Decoder).DecodeInt16, demixInt16}
+	int24Format   = pcmFormat[int32]{(*streamdec.Decoder).DecodeInt24, demixInt24}
+)
+
+// maxFrameSize returns 120 ms at the decoder rate.
+func (d *Decoder) maxFrameSize() int {
+	return int(d.sampleRate) * 3 / 25
 }
 
-func applyChannelMapping32Into(output []float32, decodedStreams [][]float32, mapping []byte, coupledStreams, frameSize, outputChannels int) {
-	clear(output[:frameSize*outputChannels])
-	for outCh := range outputChannels {
-		mappingIdx := mapping[outCh]
-		if mappingIdx == 255 {
+// prepare validates one decode request and returns the samples per channel it
+// produces. For a packet it also splits data into d.packetsScratch. It runs
+// before any stream state advances.
+func (d *Decoder) prepare(data []byte, frameSize int) (int, error) {
+	if frameSize <= 0 {
+		return 0, ErrInvalidPacket
+	}
+	frameSize = min(frameSize, d.maxFrameSize())
+
+	// A nil OR zero-length packet is packet loss: libopus opus_multistream_decode
+	// sets do_plc=1 for len==0 (opus_multistream_decoder.c:213), concealing the
+	// requested frame size exactly as for a NULL packet.
+	if len(data) == 0 {
+		// opus_decode_native rejects PLC sizes that are not a multiple of 2.5 ms
+		// before advancing decoder state (opus_decoder.c:733).
+		if frameSize%(int(d.sampleRate)/400) != 0 {
+			return 0, ErrInvalidPacket
+		}
+		return frameSize, nil
+	}
+
+	packets, duration, err := parseAndValidateMultistreamPacketScratch(d.packetsScratch, &d.packetParser, &d.reframeArena, data, d.streams, int(d.sampleRate))
+	if err != nil {
+		return 0, err
+	}
+	d.packetsScratch = packets
+	if duration > frameSize {
+		return 0, ErrBufferTooSmall
+	}
+	return duration, nil
+}
+
+// decodeStreams decodes the prepared request into out, which holds frameSize
+// interleaved samples per output channel. Like opus_multistream_decode_native,
+// it copies each stream's channels to the output before decoding the next
+// stream, so buf is shared by all of them. Errors are returned unwrapped, so
+// that rejecting a corrupt packet does not allocate.
+func decodeStreams[T pcmSample](d *Decoder, lost bool, frameSize int, buf, out []T, format *pcmFormat[T]) error {
+	clear(out)
+	for i := range d.decoders {
+		var packet []byte
+		if !lost {
+			packet = d.packetsScratch[i]
+		}
+		channels := streamChannels(i, d.coupledStreams)
+		pcm := buf[:frameSize*channels]
+		n, err := format.decode(&d.decoders[i], packet, pcm)
+		if err == nil && n != frameSize {
+			err = ErrInvalidPacket
+		}
+		if err != nil {
+			return streamError(err)
+		}
+		routeStream(d, i, pcm, out, format)
+	}
+	return nil
+}
+
+// routeStream copies the channels of stream i from pcm to out.
+func routeStream[T pcmSample](d *Decoder, i int, pcm, out []T, format *pcmFormat[T]) {
+	channels := streamChannels(i, d.coupledStreams)
+	firstIndex := i + min(i, d.coupledStreams) // mapping index of the stream's first channel
+	for c := range channels {
+		copyStreamChannel(d, pcm[c:], channels, firstIndex+c, out, format)
+	}
+}
+
+// copyStreamChannel routes the stream channel with the given mapping index to
+// every output channel that selects it.
+func copyStreamChannel[T pcmSample](d *Decoder, in []T, inStride, index int, out []T, format *pcmFormat[T]) {
+	stride := d.outputChannels
+	for outCh, m := range d.mapping {
+		if int(m) != index {
 			continue
 		}
-
-		streamIdx, chanInStream := resolveMapping(mappingIdx, coupledStreams)
-		if streamIdx < 0 || streamIdx >= len(decodedStreams) {
+		if d.projectionActive() {
+			// Projection layouts use identity mapping, so the output channel is
+			// the matrix column. The C projection decoder makes no callback for
+			// columns beyond the output channel count.
+			format.demix(out, in, inStride, d.projectionDemixing[outCh*stride:(outCh+1)*stride])
 			continue
 		}
-
-		src := decodedStreams[streamIdx]
-		srcChannels := streamChannels(streamIdx, coupledStreams)
-		for s := range frameSize {
-			srcIdx := s*srcChannels + chanInStream
-			if srcIdx < len(src) {
-				output[s*outputChannels+outCh] = src[srcIdx]
-			}
+		dst := out[outCh:]
+		for s, o := 0, 0; o < len(dst) && s < len(in); s, o = s+inStride, o+stride {
+			dst[o] = in[s]
 		}
 	}
-
 }
 
-func (d *Decoder) decodeStreamToFloat32(stream int, packet []byte, frameSize int) ([]float32, error) {
-	if stream < d.coupledStreams {
-		return d.decoders[stream].DecodeStereo(packet, frameSize)
+// streamError maps the stream decoder's packet and buffer errors to this
+// package's.
+func streamError(err error) error {
+	switch {
+	case errors.Is(err, streamdec.ErrBufferTooSmall):
+		return ErrBufferTooSmall
+	case errors.Is(err, opuspacket.ErrTooShort), errors.Is(err, opuspacket.ErrInvalidFrameCount), errors.Is(err, opuspacket.ErrInvalidPacket):
+		return ErrInvalidPacket
 	}
-	return d.decoders[stream].Decode(packet, frameSize)
+	return err
+}
+
+func (d *Decoder) int16Buffer(frameSize int) []int16 {
+	n := frameSize * streamChannels(0, d.coupledStreams)
+	if cap(d.int16PCM) < n {
+		d.int16PCM = make([]int16, n)
+	}
+	return d.int16PCM[:n]
+}
+
+func (d *Decoder) int24Buffer(frameSize int) []int32 {
+	n := frameSize * streamChannels(0, d.coupledStreams)
+	if cap(d.int24PCM) < n {
+		d.int24PCM = make([]int32, n)
+	}
+	return d.int24PCM[:n]
 }
 
 // Decode returns a newly allocated interleaved float32 PCM slice. frameSize is
@@ -76,58 +162,20 @@ func (d *Decoder) Decode(data []byte, frameSize int) ([]float32, error) {
 	return d.DecodeToFloat32(data, frameSize)
 }
 
-// DecodeToInt16 returns newly allocated interleaved signed 16-bit PCM.
-// frameSize is the maximum number of samples per channel at SampleRate; requests
-// above 120 ms are capped. A packet returns its actual duration, and nil or empty
-// data requests PLC for the capped frameSize.
-func (d *Decoder) DecodeToInt16(data []byte, frameSize int) ([]int16, error) {
-	if len(d.projectionDemixing) != 0 && d.projectionCols > 0 {
-		if pcm, handled, err := d.decodeFixedProjectionInt16(data, frameSize); err != nil {
-			return nil, err
-		} else if handled {
-			return pcm, nil
-		}
-		// libopus opus_projection_decode passes OPTIONAL_CLIP, so each per-stream
-		// decoded buffer is soft-clipped before the int16 mapping-matrix multiply.
-		// Request that here (the float demix path in DecodeToFloat32 does not).
-		samples, err := d.decodeToFloat32(data, frameSize, false, true)
-		if err != nil {
-			return nil, err
-		}
-		output := make([]int16, len(samples))
-		d.applyProjectionDemixingInt16(output, samples, len(samples)/d.outputChannels)
-		return output, nil
-	}
-
-	if pcm, handled, err := d.decodeFixedOutputInt16(data, frameSize); err != nil {
-		return nil, err
-	} else if handled {
-		return pcm, nil
-	}
-
-	samples, err := d.decodeToFloat32(data, frameSize, true, true)
-	if err != nil {
-		return nil, err
-	}
-
-	return float32ToInt16(samples), nil
-}
-
 // DecodeToFloat32 returns newly allocated interleaved float32 PCM with values
 // approximately in [-1, 1]. frameSize is the maximum number of samples per
 // channel at SampleRate; requests above 120 ms are capped. A packet returns its
 // actual duration, and nil or empty data requests PLC for the capped frameSize.
 func (d *Decoder) DecodeToFloat32(data []byte, frameSize int) ([]float32, error) {
-	if frameSize <= 0 {
-		return nil, ErrInvalidPacket
-	}
-	frameSize = min(frameSize, int(d.sampleRate)*3/25)
-	output := d.outputScratchFor(frameSize * d.outputChannels)
-	n, err := d.DecodeIntoFloat32(data, output, frameSize)
+	n, err := d.prepare(data, frameSize)
 	if err != nil {
 		return nil, err
 	}
-	return append([]float32(nil), output[:n*d.outputChannels]...), nil
+	output := make([]float32, n*d.outputChannels)
+	if err := decodeStreams(d, len(data) == 0, n, d.scratch.PCM, output, &float32Format); err != nil {
+		return nil, err
+	}
+	return output, nil
 }
 
 // DecodeIntoFloat32 decodes into output and returns the number of samples per
@@ -136,240 +184,49 @@ func (d *Decoder) DecodeToFloat32(data []byte, frameSize int) ([]float32, error)
 // the decoded duration is written. It returns ErrBufferTooSmall when the packet
 // exceeds frameSize or output is too short.
 func (d *Decoder) DecodeIntoFloat32(data []byte, output []float32, frameSize int) (int, error) {
-	if n, handled, err := d.decodeFixedOutputFloat32(data, output, frameSize); err != nil {
+	n, err := d.prepare(data, frameSize)
+	if err != nil {
 		return 0, err
-	} else if handled {
-		return n, nil
 	}
-	return d.decodeToFloat32Into(data, frameSize, true, false, output)
-}
-
-func (d *Decoder) outputScratchFor(n int) []float32 {
-	if cap(d.outputScratch) < n {
-		d.outputScratch = make([]float32, n)
-	}
-	return d.outputScratch[:n]
-}
-
-func (d *Decoder) decodeToFloat32(data []byte, frameSize int, applyProjection, perStreamSoftClip bool) ([]float32, error) {
-	if frameSize <= 0 {
-		return nil, ErrInvalidPacket
-	}
-	frameSize = min(frameSize, int(d.sampleRate)*3/25)
-	scratch := d.outputScratchFor(frameSize * d.outputChannels)
-	n, err := d.decodeToFloat32Into(data, frameSize, applyProjection, perStreamSoftClip, scratch)
-	if err != nil {
-		return nil, err
-	}
-	return append([]float32(nil), scratch[:n*d.outputChannels]...), nil
-}
-
-func (d *Decoder) decodeToFloat32Into(data []byte, frameSize int, applyProjection, perStreamSoftClip bool, output []float32) (int, error) {
-	if frameSize <= 0 {
-		return 0, ErrInvalidPacket
-	}
-	frameSize = min(frameSize, int(d.sampleRate)*3/25)
-
-	// A nil OR zero-length packet is packet loss: libopus opus_multistream_decode
-	// sets do_plc=1 for len==0 (opus_multistream_decoder.c:213), concealing the
-	// requested frame size exactly as for a NULL packet.
-	if len(data) == 0 {
-		// opus_decode_native rejects PLC sizes that are not a multiple of 2.5 ms
-		// before advancing decoder state (opus_decoder.c:733).
-		if frameSize%(int(d.sampleRate)/400) != 0 {
-			return 0, ErrInvalidPacket
-		}
-		n, err := d.decodePLCToFloat32Into(frameSize, applyProjection, output)
-		if err == nil && extsupport.DREDRuntime && d.dredSidecarActive() {
-			d.markDREDConcealedAll()
-		}
-		return n, err
-	}
-
-	packets, duration, err := parseAndValidateMultistreamPacketScratch(d.packetsScratch, &d.packetParser, &d.reframeArena, data, d.streams, int(d.sampleRate))
-	if err != nil {
-		if err == ErrDurationMismatch || err == ErrInvalidPacket {
-			return 0, err
-		}
-		return 0, fmt.Errorf("multistream: parse error: %w", err)
-	}
-	d.packetsScratch = packets
-	if duration > frameSize {
-		return 0, ErrBufferTooSmall
-	}
-	decodeFrameSize := duration
-	needed := decodeFrameSize * d.outputChannels
+	needed := n * d.outputChannels
 	if len(output) < needed {
 		return 0, ErrBufferTooSmall
 	}
-	if extsupport.DREDRuntime && d.dredSidecarActive() {
-		d.invalidateDREDPayloadState()
-	}
-
-	decodedStreams := d.ensureDecodedStreamsScratch()
-	for i := 0; i < d.streams; i++ {
-		var captureState *streamState
-		capturing := false
-		if extsupport.DREDRuntime && len(packets[i]) > 0 {
-			if st, ok := d.decoders[i].(*streamState); ok {
-				toc := parseStreamTOC(packets[i][0])
-				captureState = st
-				capturing = d.beginDREDRawMonoFrameCapture(i, st, toc.mode, packets[i])
-			}
-		}
-		decoded, decodeErr := d.decodeStreamToFloat32(i, packets[i], decodeFrameSize)
-		if capturing {
-			d.endDREDRawMonoFrameCapture(i, captureState)
-		}
-		if decodeErr != nil {
-			return 0, fmt.Errorf("multistream: stream %d decode error: %w", i, decodeErr)
-		}
-		// libopus opus_decode_native soft-clips each stream's output (sized to the
-		// stream's channels) when soft_clip is requested, before the copy/demix
-		// callback; otherwise it clears the per-stream soft-clip memory.
-		d.applyPerStreamSoftClip(i, decoded, decodeFrameSize, perStreamSoftClip)
-		decodedStreams[i] = decoded
-	}
-	if extsupport.DREDRuntime && d.dredPayloadScannerActive() {
-		for i := 0; i < d.streams; i++ {
-			d.maybeCacheDREDPayload(i, packets[i])
-		}
-	}
-	if extsupport.DREDRuntime && d.dredSidecarActive() {
-		for i := 0; i < d.streams; i++ {
-			d.markDREDUpdated(i)
-		}
-	}
-
-	output = output[:needed]
-	applyChannelMapping32Into(output, decodedStreams, d.mapping, d.coupledStreams, decodeFrameSize, d.outputChannels)
-	if applyProjection {
-		d.applyProjectionDemixing32(output, decodeFrameSize)
-	}
-
-	d.plcState.Reset()
-	d.plcState.SetLastFrameParams(plc.ModeHybrid, decodeFrameSize, d.outputChannels)
-
-	return decodeFrameSize, nil
-}
-
-func (d *Decoder) decodePLCToFloat32Into(frameSize int, applyProjection bool, output []float32) (int, error) {
-	totalSamples := frameSize * d.outputChannels
-	if len(output) < totalSamples {
-		return 0, ErrBufferTooSmall
-	}
-	// Each elementary codec owns its concealment decay and history updates.
-	// opus_multistream_decode_native keeps calling it throughout a loss burst.
-	_ = d.plcState.RecordLoss()
-
-	maxChunk := int(d.sampleRate) / 50
-	if maxChunk > 0 && frameSize > maxChunk {
-		remaining := frameSize
-		offset := 0
-		for remaining > 0 {
-			chunk := min(remaining, maxChunk)
-			total := chunk * d.outputChannels
-			err := d.decodePLCChunkToFloat32Into(chunk, applyProjection, output[offset:offset+total])
-			if err != nil {
-				return 0, err
-			}
-			offset += total
-			remaining -= chunk
-		}
-		d.recordCompletedPLCPacket(frameSize)
-		return frameSize, nil
-	}
-
-	if err := d.decodePLCChunkToFloat32Into(frameSize, applyProjection, output[:totalSamples]); err != nil {
+	if err := decodeStreams(d, len(data) == 0, n, d.scratch.PCM, output[:needed], &float32Format); err != nil {
 		return 0, err
 	}
-	d.recordCompletedPLCPacket(frameSize)
-	return frameSize, nil
+	return n, nil
 }
 
-// src/opus_decoder.c: opus_decode_native reports pcm_count after the full PLC loop.
-func (d *Decoder) recordCompletedPLCPacket(frameSize int) {
-	for _, decoder := range d.decoders {
-		if st, ok := decoder.(*streamState); ok {
-			st.lastPacketDuration = int32(frameSize)
-		}
+// DecodeToInt16 returns newly allocated interleaved signed 16-bit PCM.
+// frameSize is the maximum number of samples per channel at SampleRate; requests
+// above 120 ms are capped. A packet returns its actual duration, and nil or empty
+// data requests PLC for the capped frameSize.
+func (d *Decoder) DecodeToInt16(data []byte, frameSize int) ([]int16, error) {
+	n, err := d.prepare(data, frameSize)
+	if err != nil {
+		return nil, err
 	}
+	output := make([]int16, n*d.outputChannels)
+	if err := decodeStreams(d, len(data) == 0, n, d.int16Buffer(n), output, &int16Format); err != nil {
+		return nil, err
+	}
+	return output, nil
 }
 
-func (d *Decoder) decodePLCChunkToFloat32Into(frameSize int, applyProjection bool, output []float32) error {
-	// opus_decode_native returns loss output before its soft-clip step. Keep
-	// each stream's clipping memory intact for the next received packet.
-	decodedStreams := d.ensureDecodedStreamsScratch()
-	for i := 0; i < d.streams; i++ {
-		st, _ := d.decoders[i].(*streamState)
-		capturing := false
-		if extsupport.DREDRuntime && st != nil {
-			capturing = d.beginDREDRawMonoFrameCapture(i, st, int(st.lastMode), nil)
-		}
-		if extsupport.DREDRuntime {
-			if decoded, ok, err := d.decodeDREDPLCStream(i, frameSize); err != nil {
-				if capturing {
-					d.endDREDRawMonoFrameCapture(i, st)
-				}
-				return err
-			} else if ok {
-				if capturing {
-					d.endDREDRawMonoFrameCapture(i, st)
-				}
-				decodedStreams[i] = decoded
-				continue
-			}
-		}
-		decoded, err := d.decodeStreamToFloat32(i, nil, frameSize)
-		if capturing {
-			d.endDREDRawMonoFrameCapture(i, st)
-		}
-		if err != nil {
-			channels := streamChannels(i, d.coupledStreams)
-			decoded = d.silenceScratchFor(frameSize * channels)
-		}
-		decodedStreams[i] = decoded
+// DecodeToInt24 returns newly allocated interleaved signed 24-bit PCM stored
+// right-justified in int32 values. frameSize is the maximum number of samples
+// per channel at SampleRate; requests above 120 ms are capped. A packet returns
+// its actual duration, and nil or empty data requests PLC for the capped
+// frameSize.
+func (d *Decoder) DecodeToInt24(data []byte, frameSize int) ([]int32, error) {
+	n, err := d.prepare(data, frameSize)
+	if err != nil {
+		return nil, err
 	}
-
-	applyChannelMapping32Into(output, decodedStreams, d.mapping, d.coupledStreams, frameSize, d.outputChannels)
-	if applyProjection {
-		d.applyProjectionDemixing32(output, frameSize)
+	output := make([]int32, n*d.outputChannels)
+	if err := decodeStreams(d, len(data) == 0, n, d.int24Buffer(n), output, &int24Format); err != nil {
+		return nil, err
 	}
-	return nil
-}
-
-func (d *Decoder) silenceScratchFor(n int) []float32 {
-	if cap(d.silenceScratch) < n {
-		d.silenceScratch = make([]float32, n)
-	}
-	out := d.silenceScratch[:n]
-	clear(out)
-	return out
-}
-
-// applyPerStreamSoftClip soft-clips stream i's interleaved decoded buffer in
-// place when enabled (the int16 OPTIONAL_CLIP path), advancing that stream's
-// soft-clip memory; when disabled it clears the memory. This mirrors libopus
-// opus_decode_native's per-stream soft_clip step, run before the multistream
-// copy/demix callback. A no-op when the stream is not a *streamState (e.g. a
-// stub/test decoder).
-func (d *Decoder) applyPerStreamSoftClip(i int, decoded []float32, frameSize int, perStreamSoftClip bool) {
-	st, ok := d.decoders[i].(*streamState)
-	if !ok {
-		return
-	}
-	channels := streamChannels(i, d.coupledStreams)
-	if !perStreamSoftClip {
-		st.clearSoftClipMem()
-		return
-	}
-	st.softClipStreamOutput(decoded, frameSize, channels)
-}
-
-func float32ToInt16(samples []float32) []int16 {
-	output := make([]int16, len(samples))
-	for i, s := range samples {
-		output[i] = opusmath.Float32ToInt16(s)
-	}
-	return output
+	return output, nil
 }

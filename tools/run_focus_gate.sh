@@ -345,7 +345,7 @@ gate_extra_controls_tag() {
 gate_extra_controls_parity() {
 	run_tagged_parity "$tag_extra_controls" . -run "$extra_controls_parity_root" -count=1
 	run_tagged_parity "$tag_extra_controls" . -run 'Test(OSCEBWEForwardPassMatchesLibopusNumericalParity|OSCEBWERawSignalNetMatchesLibopus|OSCEBWEForwardPassPLCContinuityMatchesLibopus|OSCEBWECrossFade10msMatchesLibopus|OSCEBWEModelForwardPassMatchesLibopus|OSCEBWEInt8LibopusKernelParity|OSCEBWEForwardPassInt8KernelReproducible|OSCELACEForwardPassMatchesLibopus|DecoderOSCEFloatToInt16MatchesLibopusScaleOutput|DecoderOSCEBWERuntimeIntegration|DecoderOSCELACERuntimeIntegration|DecoderOSCEBWECrossFadeTransition|DecoderOSCEBWEPLC|DecoderOSCELACECrossFadeTransition|DecoderOSCELACEPLC|MultistreamDecoderOSCEBWELACERuntimeIntegration|MultistreamDecoderOSCEBWEMatchesSingleStreamDecoder|MultistreamDecoderOSCELACEFeedsPublicPCM|MultistreamDecoderOSCELACEMatchesSingleStreamDecoder)' -count=1
-	run_tagged_parity "$tag_extra_controls" ./multistream -run 'TestStreamOSCEFloatToInt16MatchesLibopusScaleOutput' -count=1
+	run_tagged_parity "$tag_extra_controls" ./internal/streamdec -run 'TestStreamOSCEFloatToInt16MatchesLibopusScaleOutput' -count=1
 	run_tagged_parity "$tag_extra_controls" ./multistream -run "Test($dred_multistream_neural_decodes)" -count=1
 	run_tagged_parity "$tag_extra_controls" ./internal/dnnblob -run "$dred_reference_dnnblob" -count=1
 	run_tagged_parity "$tag_extra_controls" ./internal/dred -run "$dred_reference_internal" -count=1

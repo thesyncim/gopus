@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"github.com/thesyncim/gopus/internal/encoder"
 	"github.com/thesyncim/gopus/internal/libopustest"
+	"github.com/thesyncim/gopus/internal/opuspacket"
 	"github.com/thesyncim/gopus/types"
 	"math"
 	"testing"
@@ -26,16 +27,16 @@ func TestHybridToSILKFadeRequiresDecodedHistoryMatchesLibopus(t *testing.T) {
 				[]encoder.Mode{encoder.ModeHybrid, encoder.ModeSILK},
 				types.BandwidthWideband,
 			)
-			modes := perStreamModes(packets)
-			if modes[0] != streamModeHybrid || modes[1] != streamModeSILK {
+			modes := perStreamModes(t, packets)
+			if modes[0] != types.ModeHybrid || modes[1] != types.ModeSILK {
 				t.Fatalf("encoder did not produce Hybrid then SILK packets: modes=%v", modes)
 			}
-			if got := parseStreamTOC(packets[1][0]).bandwidth; got != 2 {
+			if got := opuspacket.ParseTOC(packets[1][0]).Bandwidth; got != 2 {
 				t.Fatalf("SILK packet bandwidth=%d, want wideband (2)", got)
 			}
 			wantStereo := channels == 2
 			for i, packet := range packets {
-				if got := parseStreamTOC(packet[0]).stereo; got != wantStereo {
+				if got := opuspacket.ParseTOC(packet[0]).Stereo; got != wantStereo {
 					t.Fatalf("packet %d stereo=%t, want %t", i, got, wantStereo)
 				}
 			}
@@ -62,14 +63,6 @@ func TestHybridToSILKFadeRequiresDecodedHistoryMatchesLibopus(t *testing.T) {
 				}
 				return d
 			}
-			streamStateOf := func(t *testing.T, d *Decoder) *streamState {
-				t.Helper()
-				state, ok := d.decoders[0].(*streamState)
-				if !ok {
-					t.Fatal("decoder stream does not use streamState")
-				}
-				return state
-			}
 			decodeOne := func(t *testing.T, d *Decoder, packet []byte) []float32 {
 				t.Helper()
 				got, derr := d.DecodeToFloat32(packet, frameSize)
@@ -90,15 +83,15 @@ func TestHybridToSILKFadeRequiresDecodedHistoryMatchesLibopus(t *testing.T) {
 				}
 			}
 
-			// A new decoder has no previous mode even though lastMode's sentinel is Hybrid.
+			// A new decoder has no previous mode even though PrevMode starts as Hybrid.
 			fresh := newDecoder()
 			assertPCMExact("fresh SILK", decodeOne(t, fresh, packets[1]), freshSILK)
 
 			// Reset clears decoded history after a real non-silent Hybrid frame.
 			reset := newDecoder()
 			hybridPCM := decodeOne(t, reset, packets[0])
-			resetState := streamStateOf(t, reset)
-			if len(hybridPCM) == 0 || !resetState.haveDecoded || int(resetState.lastMode) != streamModeHybrid {
+			resetState := &reset.decoders[0]
+			if len(hybridPCM) == 0 || !resetState.HaveDecoded || resetState.PrevMode != types.ModeHybrid {
 				t.Fatal("Hybrid packet did not establish decoded history before Reset")
 			}
 			nonzero := false
@@ -109,7 +102,7 @@ func TestHybridToSILKFadeRequiresDecodedHistoryMatchesLibopus(t *testing.T) {
 				t.Fatal("Hybrid packet did not establish nonzero decoder history")
 			}
 			reset.Reset()
-			if streamStateOf(t, reset).haveDecoded {
+			if reset.decoders[0].HaveDecoded {
 				t.Fatal("Reset retained decoded history")
 			}
 			assertPCMExact("reset SILK", decodeOne(t, reset, packets[1]), freshSILK)
@@ -119,8 +112,8 @@ func TestHybridToSILKFadeRequiresDecodedHistoryMatchesLibopus(t *testing.T) {
 			gotSequence := make([]float32, 0, len(wholeSequence))
 			for i, packet := range packets {
 				gotSequence = append(gotSequence, decodeOne(t, transition, packet)...)
-				state := streamStateOf(t, transition)
-				if i == 0 && (!state.haveDecoded || int(state.lastMode) != streamModeHybrid) {
+				state := &transition.decoders[0]
+				if i == 0 && (!state.HaveDecoded || state.PrevMode != types.ModeHybrid) {
 					t.Fatal("Hybrid frame did not establish history before the real transition")
 				}
 			}
@@ -177,17 +170,19 @@ func encodeModeSwitchSingleStreamPacketsWithSILKBandwidth(t *testing.T, channels
 
 // streamModeOfPacket classifies the per-stream coding mode from the TOC of a
 // single-stream Opus packet.
-func streamModeOfPacket(pkt []byte) int {
+func streamModeOfPacket(t *testing.T, pkt []byte) types.Mode {
+	t.Helper()
 	if len(pkt) == 0 {
-		return -1
+		t.Fatal("empty packet has no mode")
 	}
-	return parseStreamTOC(pkt[0]).mode
+	return opuspacket.ParseTOC(pkt[0]).Mode
 }
 
-func perStreamModes(packets [][]byte) []int {
-	modes := make([]int, len(packets))
+func perStreamModes(t *testing.T, packets [][]byte) []types.Mode {
+	t.Helper()
+	modes := make([]types.Mode, len(packets))
 	for i, p := range packets {
-		modes[i] = streamModeOfPacket(p)
+		modes[i] = streamModeOfPacket(t, p)
 	}
 	return modes
 }
@@ -218,16 +213,14 @@ func TestMultistreamPerStreamModeTransitionMatchesLibopus(t *testing.T) {
 	for _, channels := range []int{1, 2} {
 		t.Run(fmt.Sprintf("ch%d", channels), func(t *testing.T) {
 			packets := encodeModeSwitchSingleStreamPackets(t, channels, frameSize, modeWalk)
-			modes := perStreamModes(packets)
+			modes := perStreamModes(t, packets)
 
 			// Require an actual SILK/Hybrid-to-CELT transition in the input.
 			sawCeltTarget := false
-			prev := -1
 			for i, m := range modes {
-				if i > 0 && m == streamModeCELT && prev != streamModeCELT {
+				if i > 0 && m == types.ModeCELT && modes[i-1] != types.ModeCELT {
 					sawCeltTarget = true
 				}
-				prev = m
 			}
 			if !sawCeltTarget {
 				t.Fatalf("encoder did not produce a CELT-target transition; modes=%v", modes)

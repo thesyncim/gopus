@@ -1,6 +1,7 @@
 package multistream
 
 import (
+	"github.com/thesyncim/gopus/internal/opuspacket"
 	"math"
 	"strconv"
 	"testing"
@@ -291,7 +292,7 @@ func TestLibopus_APIRateMultistreamCELTDecodeAndPLCMatchesReference(t *testing.T
 		t.Fatalf("parseMultistreamPacket: %v", err)
 	}
 	for i, streamPacket := range streamPackets {
-		if got := parseStreamTOC(streamPacket[0]).mode; got != streamModeCELT {
+		if got := opuspacket.ParseTOC(streamPacket[0]).Mode; got != types.ModeCELT {
 			t.Fatalf("stream %d mode=%d want CELT", i, got)
 		}
 	}
@@ -360,7 +361,7 @@ func TestLibopus_APIRateMultistreamSILKRequestedPLCMatchesReference(t *testing.T
 	if err != nil {
 		t.Fatalf("parseMultistreamPacket: %v", err)
 	}
-	if got := parseStreamTOC(streamPackets[0][0]).mode; got != streamModeSILK {
+	if got := opuspacket.ParseTOC(streamPackets[0][0]).Mode; got != types.ModeSILK {
 		t.Fatalf("stream mode=%d want SILK", got)
 	}
 

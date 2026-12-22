@@ -639,7 +639,7 @@ func TestRouteChannelsToStreams(t *testing.T) {
 	})
 }
 
-// TestRouteChannelsToStreams_RoundTrip tests that routing is the inverse of applyChannelMapping.
+// TestRouteChannelsToStreams_RoundTrip tests that routing is the inverse of the decoder channel mapping.
 func TestRouteChannelsToStreams_RoundTrip(t *testing.T) {
 	configs := []struct {
 		name           string
@@ -671,7 +671,7 @@ func TestRouteChannelsToStreams_RoundTrip(t *testing.T) {
 			streamBuffers := routeChannelsToStreams(nil, input, cfg.mapping, cfg.coupledStreams, frameSize, cfg.channels, cfg.streams)
 
 			// Apply channel mapping (decoding direction)
-			output := applyChannelMapping32(streamBuffers, cfg.mapping, cfg.coupledStreams, frameSize, cfg.channels)
+			output := applyChannelMappingForTest(streamBuffers, cfg.mapping, cfg.coupledStreams, frameSize, cfg.channels)
 
 			// Verify round-trip
 			if len(output) != len(input) {

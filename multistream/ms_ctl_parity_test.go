@@ -76,8 +76,8 @@ func TestMSDecoderCTL_GainBroadcast(t *testing.T) {
 	}
 
 	// Assert broadcast: every per-stream decoder must have the gain set.
-	for i, sd := range dec.decoders {
-		st := sd.(*streamState)
+	for i := range dec.decoders {
+		st := &dec.decoders[i]
 		if got := st.Gain(); got != gainQ8 {
 			t.Fatalf("stream %d Gain()=%d want %d (broadcast not applied)", i, got, gainQ8)
 		}
@@ -114,8 +114,8 @@ func TestMSDecoderCTL_GainZeroRoundtrip(t *testing.T) {
 	if got := dec.Gain(); got != 0 {
 		t.Fatalf("Gain()=%d after SetGain(0), want 0", got)
 	}
-	for i, sd := range dec.decoders {
-		st := sd.(*streamState)
+	for i := range dec.decoders {
+		st := &dec.decoders[i]
 		if got := st.Gain(); got != 0 {
 			t.Fatalf("stream %d Gain()=%d after SetGain(0), want 0 (broadcast not applied)", i, got)
 		}
@@ -169,8 +169,8 @@ func TestMSDecoderCTL_ComplexityBroadcast(t *testing.T) {
 		if got := dec.Complexity(); got != complexity {
 			t.Fatalf("Complexity()=%d want %d (get from first stream)", got, complexity)
 		}
-		for i, sd := range dec.decoders {
-			st := sd.(*streamState)
+		for i := range dec.decoders {
+			st := &dec.decoders[i]
 			if got := st.Complexity(); got != complexity {
 				t.Fatalf("stream %d Complexity()=%d want %d (broadcast)", i, got, complexity)
 			}
@@ -199,8 +199,8 @@ func TestMSDecoderCTL_PhaseInversionBroadcast(t *testing.T) {
 		if got := dec.PhaseInversionDisabled(); got != disabled {
 			t.Fatalf("PhaseInversionDisabled()=%v want %v", got, disabled)
 		}
-		for i, sd := range dec.decoders {
-			st := sd.(*streamState)
+		for i := range dec.decoders {
+			st := &dec.decoders[i]
 			if got := st.PhaseInversionDisabled(); got != disabled {
 				t.Fatalf("stream %d PhaseInversionDisabled()=%v want %v (broadcast)", i, got, disabled)
 			}
@@ -256,8 +256,8 @@ func TestMSDecoderCTL_FinalRangeXOR(t *testing.T) {
 
 	// XOR of per-stream ranges must equal the aggregate
 	var xored uint32
-	for _, sd := range dec.decoders {
-		st := sd.(*streamState)
+	for i := range dec.decoders {
+		st := &dec.decoders[i]
 		xored ^= st.FinalRange()
 	}
 	if got := dec.FinalRange(); got != xored {
@@ -303,7 +303,7 @@ func TestMSDecoderCTL_LastPacketDurationReflectsFirstStream(t *testing.T) {
 	}
 
 	// Matches stream 0 directly
-	st0 := dec.decoders[0].(*streamState)
+	st0 := &dec.decoders[0]
 	if got := st0.LastPacketDuration(); got != frameSize {
 		t.Fatalf("stream0 LastPacketDuration()=%d want %d", got, frameSize)
 	}
@@ -345,7 +345,7 @@ func TestMSDecoderCTL_BandwidthReflectsFirstStream(t *testing.T) {
 	}
 
 	// Must equal stream 0
-	st0 := dec.decoders[0].(*streamState)
+	st0 := &dec.decoders[0]
 	if got != st0.Bandwidth() {
 		t.Fatalf("dec.Bandwidth()=%v stream0.Bandwidth()=%v mismatch", got, st0.Bandwidth())
 	}
@@ -374,8 +374,8 @@ func TestMSDecoderCTL_ResetPreservesGainAndComplexity(t *testing.T) {
 		t.Fatalf("Reset() changed Complexity() to %d, want 7", got)
 	}
 	// Per stream
-	for i, sd := range dec.decoders {
-		st := sd.(*streamState)
+	for i := range dec.decoders {
+		st := &dec.decoders[i]
 		if got := st.Gain(); got != 512 {
 			t.Fatalf("Reset() cleared stream %d Gain()=%d want 512", i, got)
 		}
@@ -395,9 +395,9 @@ func TestMSDecoderCTL_IgnoreExtensionsBroadcast(t *testing.T) {
 		if got := dec.IgnoreExtensions(); got != ignore {
 			t.Fatalf("IgnoreExtensions()=%v want %v", got, ignore)
 		}
-		for i, sd := range dec.decoders {
-			st := sd.(*streamState)
-			if got := st.ignoreExtensions; got != ignore {
+		for i := range dec.decoders {
+			st := &dec.decoders[i]
+			if got := st.IgnoreExtensions(); got != ignore {
 				t.Fatalf("stream %d ignoreExtensions=%v want %v (broadcast)", i, got, ignore)
 			}
 		}

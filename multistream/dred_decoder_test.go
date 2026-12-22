@@ -5,8 +5,9 @@ package multistream
 import (
 	"bytes"
 	"encoding/binary"
-	"errors"
 	"fmt"
+	"github.com/thesyncim/gopus/internal/opuspacket"
+	"github.com/thesyncim/gopus/internal/streamdec"
 	"math"
 	"slices"
 	"testing"
@@ -20,11 +21,22 @@ import (
 	"github.com/thesyncim/gopus/types"
 )
 
+// dredSidecarLengthsForTest counts the streams with a cached payload, the cached
+// payload bytes allocated, and the streams with a PLC feature queue.
 func dredSidecarLengthsForTest(dec *Decoder) (cache, data, plc int) {
-	if dec == nil || dec.dred == nil {
-		return 0, 0, 0
+	for i := range dec.decoders {
+		c := dredCache(dec, i)
+		if !c.Empty() {
+			cache++
+		}
+		if p := dec.decoders[i].DREDPayloadState(); p != nil {
+			data += len(p.Data)
+		}
+		if dec.decoders[i].DREDRecoveryState() != nil {
+			plc++
+		}
 	}
-	return len(dec.dred.dredCache), len(dec.dred.dredData), len(dec.dred.dredPLC)
+	return cache, data, plc
 }
 
 func TestNewDecoderLeavesDREDSidecarDormant(t *testing.T) {
@@ -36,7 +48,7 @@ func TestNewDecoderLeavesDREDSidecarDormant(t *testing.T) {
 		t.Fatalf("dormant multistream DRED sidecar unexpectedly allocated: cache=%d data=%d plc=%d", cache, data, plc)
 	}
 
-	dec.SetDNNBlob(makeDecoderBlobForDREDTest(t, true))
+	setDNNBlobForTest(t, dec, makeDecoderBlobForDREDTest(t, true))
 	if cache, data, plc := dredSidecarLengthsForTest(dec); cache != 0 || data != 0 || plc != 0 {
 		t.Fatalf("main decoder SetDNNBlob eagerly allocated multistream DRED sidecar: cache=%d data=%d plc=%d", cache, data, plc)
 	}
@@ -46,25 +58,11 @@ func TestNewDecoderLeavesDREDSidecarDormant(t *testing.T) {
 		t.Fatalf("standalone DRED arm eagerly allocated multistream sidecar: cache=%d data=%d plc=%d", cache, data, plc)
 	}
 
-	dec.setDREDDecoderBlob(nil)
+	setDREDDecoderBlobForTest(dec, nil)
 	if cache, data, plc := dredSidecarLengthsForTest(dec); cache != 0 || data != 0 || plc != 0 {
 		t.Fatalf("standalone DRED clear left multistream sidecar allocated: cache=%d data=%d plc=%d", cache, data, plc)
 	}
 }
-func appendDNNBlobRecordForTest(dst []byte, name string, typ int32, payloadSize int) []byte {
-	const headerSize = 64
-	blockSize := ((payloadSize + headerSize - 1) / headerSize) * headerSize
-	out := make([]byte, headerSize+blockSize)
-	copy(out[:4], []byte("DNNw"))
-	binary.LittleEndian.PutUint32(out[4:8], 0)
-	binary.LittleEndian.PutUint32(out[8:12], uint32(typ))
-	binary.LittleEndian.PutUint32(out[12:16], uint32(payloadSize))
-	binary.LittleEndian.PutUint32(out[16:20], uint32(blockSize))
-	copy(out[20:63], []byte(name))
-	out[63] = 0
-	return append(dst, out...)
-}
-
 func appendDREDDecoderRecord(dst []byte, name string, typ int32, payload []byte) []byte {
 	const headerSize = 64
 	blockSize := ((len(payload) + headerSize - 1) / headerSize) * headerSize
@@ -80,27 +78,9 @@ func appendDREDDecoderRecord(dst []byte, name string, typ int32, payload []byte)
 	return append(dst, out...)
 }
 
+// makeDecoderBlobForDREDTest builds a zero-weight blob whose decoder model
+// families load, optionally with the standalone DRED decoder model.
 func makeDecoderBlobForDREDTest(t *testing.T, withDRED bool) *dnnblob.Blob {
-	t.Helper()
-
-	var raw []byte
-	for _, name := range dnnblob.RequiredDecoderControlRecordNames(false) {
-		raw = appendDNNBlobRecordForTest(raw, name, 0, 4)
-	}
-	if withDRED {
-		for _, spec := range rdovae.DecoderLayerSpecs() {
-			raw = appendDREDDecoderLayerTestRecords(raw, spec)
-		}
-	}
-
-	blob, err := dnnblob.Clone(raw)
-	if err != nil {
-		t.Fatalf("dnnblob.Clone error: %v", err)
-	}
-	return blob
-}
-
-func makeLoadableDecoderDREDControlTestBlob(t *testing.T) *dnnblob.Blob {
 	t.Helper()
 
 	var raw []byte
@@ -116,19 +96,23 @@ func makeLoadableDecoderDREDControlTestBlob(t *testing.T) *dnnblob.Blob {
 	for _, spec := range lpcnetplc.FARGANModelLayerSpecs() {
 		raw = appendLinearLayerSpecBlob(raw, spec)
 	}
-	for _, spec := range rdovae.DecoderLayerSpecs() {
-		raw = appendDREDDecoderLayerTestRecords(raw, spec)
+	if withDRED {
+		for _, spec := range rdovae.DecoderLayerSpecs() {
+			raw = appendDREDDecoderLayerTestRecords(raw, spec)
+		}
 	}
 
 	blob, err := dnnblob.Clone(raw)
 	if err != nil {
-		t.Fatalf("dnnblob.Clone(loadable decoder DRED control): %v", err)
+		t.Fatalf("dnnblob.Clone error: %v", err)
 	}
 	if err := blob.ValidateDecoderControl(false); err != nil {
-		t.Fatalf("ValidateDecoderControl(loadable decoder DRED control): %v", err)
+		t.Fatalf("ValidateDecoderControl: %v", err)
 	}
-	if err := blob.ValidateDREDDecoderControl(); err != nil {
-		t.Fatalf("ValidateDREDDecoderControl(loadable decoder DRED control): %v", err)
+	if withDRED {
+		if err := blob.ValidateDREDDecoderControl(); err != nil {
+			t.Fatalf("ValidateDREDDecoderControl: %v", err)
+		}
 	}
 	return blob
 }
@@ -183,7 +167,7 @@ func setStandaloneDREDDecoderBlobForTest(t *testing.T, dec *Decoder) {
 	if err := blob.ValidateDREDDecoderControl(); err != nil {
 		t.Fatalf("ValidateDREDDecoderControl error: %v", err)
 	}
-	dec.setDREDDecoderBlob(blob)
+	setDREDDecoderBlobForTest(dec, blob)
 }
 
 func setDecoderComplexityForDREDParityTest(t *testing.T, dec *Decoder) {
@@ -291,8 +275,8 @@ func makeCELTMultistreamPacketWithDREDForTest(t *testing.T, channels, targetStre
 	if targetStream < 0 || targetStream >= len(packets) {
 		t.Fatalf("targetStream=%d out of range for %d packets", targetStream, len(packets))
 	}
-	if toc := parseStreamTOC(packets[targetStream][0]); toc.mode != streamModeCELT {
-		t.Fatalf("target stream mode=%d want CELT", toc.mode)
+	if toc := opuspacket.ParseTOC(packets[targetStream][0]); toc.Mode != types.ModeCELT {
+		t.Fatalf("target stream mode=%d want CELT", toc.Mode)
 	}
 	packets[targetStream] = addDREDExtensionToOpusPacketFrameForTest(t, packets[targetStream], 0, body)
 	return rebuildMultistreamPacketForTest(t, packets)
@@ -333,17 +317,17 @@ func makeModeMultistreamPacketWithDREDForTest(t *testing.T, channels, targetStre
 		}
 		packets[stream] = packet
 	}
-	wantMode := streamModeCELT
+	wantMode := types.ModeCELT
 	switch mode {
 	case internalenc.ModeSILK:
-		wantMode = streamModeSILK
+		wantMode = types.ModeSILK
 	case internalenc.ModeHybrid:
-		wantMode = streamModeHybrid
+		wantMode = types.ModeHybrid
 	case internalenc.ModeCELT:
-		wantMode = streamModeCELT
+		wantMode = types.ModeCELT
 	}
-	if toc := parseStreamTOC(packets[targetStream][0]); toc.mode != wantMode {
-		t.Fatalf("target stream mode=%d want %d", toc.mode, wantMode)
+	if toc := opuspacket.ParseTOC(packets[targetStream][0]); toc.Mode != wantMode {
+		t.Fatalf("target stream mode=%d want %d", toc.Mode, wantMode)
 	}
 	packets[targetStream] = addDREDExtensionToOpusPacketFrameForTest(t, packets[targetStream], 0, body)
 	return rebuildMultistreamPacketForTest(t, packets)
@@ -435,46 +419,46 @@ func TestDecoderCachesDREDPayloadPerStreamWhenModelLoaded(t *testing.T) {
 	if len(samples) != 960*channels {
 		t.Fatalf("len(samples)=%d want %d", len(samples), 960*channels)
 	}
-	if dec.dred.dredCache[0] != (internaldred.Cache{}) {
-		t.Fatalf("stream 0 cached DRED cache=%+v want zero state", dec.dred.dredCache[0])
+	if dredCache(dec, 0) != (internaldred.Cache{}) {
+		t.Fatalf("stream 0 cached DRED cache=%+v want zero state", dredCache(dec, 0))
 	}
-	if dec.dred.dredCache[targetStream].Len != len(body) {
-		t.Fatalf("stream %d dredCache.Len=%d want %d", targetStream, dec.dred.dredCache[targetStream].Len, len(body))
+	if dredCache(dec, targetStream).Len != len(body) {
+		t.Fatalf("stream %d dredCache.Len=%d want %d", targetStream, dredCache(dec, targetStream).Len, len(body))
 	}
-	if dec.dred.dredCache[targetStream].Parsed.Header.DredOffset != 4 {
-		t.Fatalf("stream %d dredCache.Parsed.Header.DredOffset=%d want 4", targetStream, dec.dred.dredCache[targetStream].Parsed.Header.DredOffset)
+	if dredCache(dec, targetStream).Parsed.Header.DredOffset != 4 {
+		t.Fatalf("stream %d dredCache.Parsed.Header.DredOffset=%d want 4", targetStream, dredCache(dec, targetStream).Parsed.Header.DredOffset)
 	}
-	if dec.dred.dredCache[targetStream].Parsed.Header.DredFrameOffset != 0 || dec.dred.dredCache[targetStream].Parsed.Header.Q0 != 6 || dec.dred.dredCache[targetStream].Parsed.Header.DQ != 3 || dec.dred.dredCache[targetStream].Parsed.Header.QMax != 15 {
-		t.Fatalf("stream %d dredCache.Parsed.Header=(frame=%d q0=%d dq=%d qmax=%d) want (0,6,3,15)", targetStream, dec.dred.dredCache[targetStream].Parsed.Header.DredFrameOffset, dec.dred.dredCache[targetStream].Parsed.Header.Q0, dec.dred.dredCache[targetStream].Parsed.Header.DQ, dec.dred.dredCache[targetStream].Parsed.Header.QMax)
+	if dredCache(dec, targetStream).Parsed.Header.DredFrameOffset != 0 || dredCache(dec, targetStream).Parsed.Header.Q0 != 6 || dredCache(dec, targetStream).Parsed.Header.DQ != 3 || dredCache(dec, targetStream).Parsed.Header.QMax != 15 {
+		t.Fatalf("stream %d dredCache.Parsed.Header=(frame=%d q0=%d dq=%d qmax=%d) want (0,6,3,15)", targetStream, dredCache(dec, targetStream).Parsed.Header.DredFrameOffset, dredCache(dec, targetStream).Parsed.Header.Q0, dredCache(dec, targetStream).Parsed.Header.DQ, dredCache(dec, targetStream).Parsed.Header.QMax)
 	}
-	if !bytes.Equal(dec.dred.dredData[targetStream][:dec.dred.dredCache[targetStream].Len], body) {
-		t.Fatalf("stream %d cached DRED payload=%x want %x", targetStream, dec.dred.dredData[targetStream][:dec.dred.dredCache[targetStream].Len], body)
+	if !bytes.Equal(dec.decoders[targetStream].DREDPayloadState().Data[:dredCache(dec, targetStream).Len], body) {
+		t.Fatalf("stream %d cached DRED payload=%x want %x", targetStream, dec.decoders[targetStream].DREDPayloadState().Data[:dredCache(dec, targetStream).Len], body)
 	}
-	result := dec.cachedDREDResult(targetStream, 960)
+	result := dec.decoders[targetStream].CachedDREDResult(960)
 	if result.Availability.FeatureFrames != 4 || result.Availability.MaxLatents != 0 || result.Availability.OffsetSamples != 480 || result.Availability.EndSamples != 0 || result.Availability.AvailableSamples != 0 {
 		t.Fatalf("stream %d cachedDREDResult=%+v want availability {FeatureFrames:4 MaxLatents:0 OffsetSamples:480 EndSamples:0 AvailableSamples:0}", targetStream, result)
 	}
-	if got := dec.cachedDREDMaxAvailableSamples(targetStream, 960); got != 0 {
+	if got := dec.decoders[targetStream].CachedDREDMaxAvailableSamples(960); got != 0 {
 		t.Fatalf("stream %d cachedDREDMaxAvailableSamples=%d want 0", targetStream, got)
 	}
 	quant := make([]int32, 6)
-	if n := dec.cachedDREDResult(targetStream, 10080).FillQuantizerLevels(quant); n != 0 {
+	if n := dec.decoders[targetStream].CachedDREDResult(10080).FillQuantizerLevels(quant); n != 0 {
 		t.Fatalf("stream %d cachedDREDResult.FillQuantizerLevels count=%d want 0", targetStream, n)
 	}
 	if want := []int32{0, 0, 0, 0, 0, 0}; !slices.Equal(quant, want) {
 		t.Fatalf("stream %d cachedDREDResult.FillQuantizerLevels=%v want %v", targetStream, quant, want)
 	}
-	window := dec.cachedDREDFeatureWindow(targetStream, 960, 960, 960, 0)
+	window := dec.decoders[targetStream].CachedDREDFeatureWindow(960, 960, 960, 0)
 	if window.FeatureOffsetBase != 1 || window.RecoverableFeatureFrames != 0 || window.MissingPositiveFrames != 2 {
 		t.Fatalf("stream %d cachedDREDFeatureWindow=%+v want base=1 recoverable=0 missing=2", targetStream, window)
 	}
 
 	dec.Reset()
-	for i := range dec.dred.dredCache {
-		if dec.dred.dredCache[i] != (internaldred.Cache{}) {
-			t.Fatalf("Reset left stream %d DRED cache=%+v want zero state", i, dec.dred.dredCache[i])
+	for i := range dec.decoders {
+		if dredCache(dec, i) != (internaldred.Cache{}) {
+			t.Fatalf("Reset left stream %d DRED cache=%+v want zero state", i, dredCache(dec, i))
 		}
-		if got := dec.cachedDREDMaxAvailableSamples(i, 960); got != 0 {
+		if got := dec.decoders[i].CachedDREDMaxAvailableSamples(960); got != 0 {
 			t.Fatalf("stream %d cachedDREDMaxAvailableSamples after Reset=%d want 0", i, got)
 		}
 	}
@@ -499,24 +483,24 @@ func TestDecoderCachesDREDSampleTimingForLaterStreamFrame(t *testing.T) {
 	if len(samples) != 1920*channels {
 		t.Fatalf("len(samples)=%d want %d", len(samples), 1920*channels)
 	}
-	if dec.dred.dredCache[targetStream].Parsed.Header.DredOffset != -4 {
-		t.Fatalf("stream %d dredCache.Parsed.Header.DredOffset=%d want -4", targetStream, dec.dred.dredCache[targetStream].Parsed.Header.DredOffset)
+	if dredCache(dec, targetStream).Parsed.Header.DredOffset != -4 {
+		t.Fatalf("stream %d dredCache.Parsed.Header.DredOffset=%d want -4", targetStream, dredCache(dec, targetStream).Parsed.Header.DredOffset)
 	}
-	if dec.dred.dredCache[targetStream].Parsed.Header.DredFrameOffset != 8 {
-		t.Fatalf("stream %d dredCache.Parsed.Header.DredFrameOffset=%d want 8", targetStream, dec.dred.dredCache[targetStream].Parsed.Header.DredFrameOffset)
+	if dredCache(dec, targetStream).Parsed.Header.DredFrameOffset != 8 {
+		t.Fatalf("stream %d dredCache.Parsed.Header.DredFrameOffset=%d want 8", targetStream, dredCache(dec, targetStream).Parsed.Header.DredFrameOffset)
 	}
-	if dec.dred.dredCache[targetStream].Parsed.Header.QMax != 15 {
-		t.Fatalf("stream %d dredCache.Parsed.Header.QMax=%d want 15", targetStream, dec.dred.dredCache[targetStream].Parsed.Header.QMax)
+	if dredCache(dec, targetStream).Parsed.Header.QMax != 15 {
+		t.Fatalf("stream %d dredCache.Parsed.Header.QMax=%d want 15", targetStream, dredCache(dec, targetStream).Parsed.Header.QMax)
 	}
-	result := dec.cachedDREDResult(targetStream, 960)
+	result := dec.decoders[targetStream].CachedDREDResult(960)
 	if result.Availability.FeatureFrames != 4 || result.Availability.MaxLatents != 0 || result.Availability.OffsetSamples != -480 || result.Availability.EndSamples != 480 || result.Availability.AvailableSamples != 480 {
 		t.Fatalf("stream %d cachedDREDResult=%+v want availability {FeatureFrames:4 MaxLatents:0 OffsetSamples:-480 EndSamples:480 AvailableSamples:480}", targetStream, result)
 	}
-	window := dec.cachedDREDFeatureWindow(targetStream, 960, 3840, 960, 0)
+	window := dec.decoders[targetStream].CachedDREDFeatureWindow(960, 3840, 960, 0)
 	if window.FeatureOffsetBase != 5 || window.RecoverableFeatureFrames != 0 || window.MissingPositiveFrames != 2 {
 		t.Fatalf("stream %d cachedDREDFeatureWindow=%+v want base=5 recoverable=0 missing=2", targetStream, window)
 	}
-	if got := dec.cachedDREDMaxAvailableSamples(targetStream, 960); got != 480 {
+	if got := dec.decoders[targetStream].CachedDREDMaxAvailableSamples(960); got != 480 {
 		t.Fatalf("stream %d cachedDREDMaxAvailableSamples=%d want 480", targetStream, got)
 	}
 }
@@ -540,22 +524,22 @@ func TestDecoderDREDRecoveryBlendFollowsLifecycle(t *testing.T) {
 	if len(samples) != 960*channels {
 		t.Fatalf("len(samples)=%d want %d", len(samples), 960*channels)
 	}
-	if dec.dred.dredCache[targetStream].Empty() {
+	if dredCache(dec, targetStream).Empty() {
 		t.Fatal("expected cached DRED payload after successful multistream decode")
 	}
-	if got := dec.dred.dredPLC[targetStream].Blend(); got != 0 {
+	if got := dredBlend(dec, targetStream); got != 0 {
 		t.Fatalf("stream %d blend after good decode=%d want 0", targetStream, got)
 	}
-	window := dec.cachedDREDRecoveryWindow(targetStream, 960, 960, 960)
+	window := dec.decoders[targetStream].CachedDREDRecoveryWindow(960, 960, 960)
 	if window.FeatureOffsetBase != 3 || window.RecoverableFeatureFrames != 0 || window.MissingPositiveFrames != 4 {
 		t.Fatalf("stream %d cachedDREDRecoveryWindow=%+v want base=3 recoverable=0 missing=4", targetStream, window)
 	}
-	queued := dec.queueCachedDREDRecovery(targetStream, 960, 960, 960)
+	queued := dec.decoders[targetStream].QueueCachedDREDRecovery(960, 960, 960)
 	if queued != window {
 		t.Fatalf("stream %d queueCachedDREDRecovery=%+v want %+v", targetStream, queued, window)
 	}
-	if dec.dred.dredPLC[targetStream].FECFillPos() != 0 || dec.dred.dredPLC[targetStream].FECSkip() != 4 {
-		t.Fatalf("stream %d queued plc state=(fill=%d skip=%d) want (0,4)", targetStream, dec.dred.dredPLC[targetStream].FECFillPos(), dec.dred.dredPLC[targetStream].FECSkip())
+	if dec.decoders[targetStream].DREDRecoveryState().PLC.FECFillPos() != 0 || dec.decoders[targetStream].DREDRecoveryState().PLC.FECSkip() != 4 {
+		t.Fatalf("stream %d queued plc state=(fill=%d skip=%d) want (0,4)", targetStream, dec.decoders[targetStream].DREDRecoveryState().PLC.FECFillPos(), dec.decoders[targetStream].DREDRecoveryState().PLC.FECSkip())
 	}
 
 	plcSamples, err := dec.Decode(nil, 960)
@@ -565,10 +549,10 @@ func TestDecoderDREDRecoveryBlendFollowsLifecycle(t *testing.T) {
 	if len(plcSamples) != 960*channels {
 		t.Fatalf("len(plcSamples)=%d want %d", len(plcSamples), 960*channels)
 	}
-	if dec.dred.dredCache[targetStream].Empty() {
+	if dredCache(dec, targetStream).Empty() {
 		t.Fatal("Decode(nil) dropped cached DRED payload before recovery scheduling")
 	}
-	if got := dec.dred.dredPLC[targetStream].Blend(); got != 1 {
+	if got := dredBlend(dec, targetStream); got != 1 {
 		t.Fatalf("stream %d blend after PLC=%d want 1", targetStream, got)
 	}
 
@@ -579,19 +563,19 @@ func TestDecoderDREDRecoveryBlendFollowsLifecycle(t *testing.T) {
 	if len(samples) != 960*channels {
 		t.Fatalf("len(samples) after PLC=%d want %d", len(samples), 960*channels)
 	}
-	if dec.dred.dredCache[targetStream].Empty() {
+	if dredCache(dec, targetStream).Empty() {
 		t.Fatal("expected cached DRED payload after re-decoding multistream packet")
 	}
-	window = dec.cachedDREDRecoveryWindow(targetStream, 960, 960, 960)
+	window = dec.decoders[targetStream].CachedDREDRecoveryWindow(960, 960, 960)
 	if window.FeatureOffsetBase != 1 || window.RecoverableFeatureFrames != 0 || window.MissingPositiveFrames != 2 {
 		t.Fatalf("stream %d cachedDREDRecoveryWindow after PLC and re-decode=%+v want base=1 recoverable=0 missing=2", targetStream, window)
 	}
-	queued = dec.queueCachedDREDRecovery(targetStream, 960, 960, 960)
+	queued = dec.decoders[targetStream].QueueCachedDREDRecovery(960, 960, 960)
 	if queued != window {
 		t.Fatalf("stream %d queueCachedDREDRecovery after PLC and re-decode=%+v want %+v", targetStream, queued, window)
 	}
-	if dec.dred.dredPLC[targetStream].FECFillPos() != 0 || dec.dred.dredPLC[targetStream].FECSkip() != 2 {
-		t.Fatalf("stream %d queued plc state after PLC and re-decode=(fill=%d skip=%d) want (0,2)", targetStream, dec.dred.dredPLC[targetStream].FECFillPos(), dec.dred.dredPLC[targetStream].FECSkip())
+	if dec.decoders[targetStream].DREDRecoveryState().PLC.FECFillPos() != 0 || dec.decoders[targetStream].DREDRecoveryState().PLC.FECSkip() != 2 {
+		t.Fatalf("stream %d queued plc state after PLC and re-decode=(fill=%d skip=%d) want (0,2)", targetStream, dec.decoders[targetStream].DREDRecoveryState().PLC.FECFillPos(), dec.decoders[targetStream].DREDRecoveryState().PLC.FECSkip())
 	}
 }
 
@@ -602,7 +586,7 @@ func TestDecoderLeavesDREDPayloadDormantWithoutDREDModel(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewDecoderDefault error: %v", err)
 	}
-	dec.SetDNNBlob(makeDecoderBlobForDREDTest(t, false))
+	setDNNBlobForTest(t, dec, makeDecoderBlobForDREDTest(t, false))
 
 	samples, err := dec.Decode(packet, 960)
 	if err != nil {
@@ -611,10 +595,10 @@ func TestDecoderLeavesDREDPayloadDormantWithoutDREDModel(t *testing.T) {
 	if len(samples) != 960*3 {
 		t.Fatalf("len(samples)=%d want %d", len(samples), 960*3)
 	}
-	if dec.dred != nil && len(dec.dred.dredCache) != 0 {
-		t.Fatalf("decoder cached dormant DRED sidecar=%+v want nil/empty", dec.dred)
+	if dredPayloadAllocated(dec) {
+		t.Fatalf("decoder cached dormant DRED sidecar=%+v want nil/empty", dredStates(dec))
 	}
-	if got := dec.cachedDREDMaxAvailableSamples(0, 960); got != 0 {
+	if got := dec.decoders[0].CachedDREDMaxAvailableSamples(960); got != 0 {
 		t.Fatalf("cachedDREDMaxAvailableSamples without model=%d want 0", got)
 	}
 }
@@ -634,8 +618,8 @@ func TestDecoderLeavesDREDStateDormantWithoutAnySidecar(t *testing.T) {
 	if len(samples) != 960*3 {
 		t.Fatalf("len(samples)=%d want %d", len(samples), 960*3)
 	}
-	if dec.dred != nil {
-		t.Fatalf("decoder awakened dormant DRED sidecar=%+v want nil", dec.dred)
+	if len(dredStates(dec)) != 0 {
+		t.Fatalf("decoder awakened dormant DRED sidecar=%+v want nil", dredStates(dec))
 	}
 
 	samples, err = dec.Decode(nil, 960)
@@ -645,8 +629,8 @@ func TestDecoderLeavesDREDStateDormantWithoutAnySidecar(t *testing.T) {
 	if len(samples) != 960*3 {
 		t.Fatalf("len(samples)=%d want %d", len(samples), 960*3)
 	}
-	if dec.dred != nil {
-		t.Fatalf("decoder awakened dormant DRED sidecar after PLC=%+v want nil", dec.dred)
+	if len(dredStates(dec)) != 0 {
+		t.Fatalf("decoder awakened dormant DRED sidecar after PLC=%+v want nil", dredStates(dec))
 	}
 }
 
@@ -657,7 +641,7 @@ func TestDecoderLeavesDREDStateDormantWithOnlyMainDNNBlob(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewDecoderDefault error: %v", err)
 	}
-	dec.SetDNNBlob(makeDecoderBlobForDREDTest(t, false))
+	setDNNBlobForTest(t, dec, makeDecoderBlobForDREDTest(t, false))
 
 	samples, err := dec.Decode(packet, 960)
 	if err != nil {
@@ -666,8 +650,8 @@ func TestDecoderLeavesDREDStateDormantWithOnlyMainDNNBlob(t *testing.T) {
 	if len(samples) != 960*3 {
 		t.Fatalf("len(samples)=%d want %d", len(samples), 960*3)
 	}
-	if dec.dred != nil {
-		t.Fatalf("decoder awakened dormant DRED sidecar=%+v want nil", dec.dred)
+	if len(dredStates(dec)) != 0 {
+		t.Fatalf("decoder awakened dormant DRED sidecar=%+v want nil", dredStates(dec))
 	}
 
 	samples, err = dec.Decode(nil, 960)
@@ -677,8 +661,8 @@ func TestDecoderLeavesDREDStateDormantWithOnlyMainDNNBlob(t *testing.T) {
 	if len(samples) != 960*3 {
 		t.Fatalf("len(samples)=%d want %d", len(samples), 960*3)
 	}
-	if dec.dred != nil {
-		t.Fatalf("decoder awakened dormant DRED sidecar after PLC=%+v want nil", dec.dred)
+	if len(dredStates(dec)) != 0 {
+		t.Fatalf("decoder awakened dormant DRED sidecar after PLC=%+v want nil", dredStates(dec))
 	}
 }
 
@@ -689,8 +673,8 @@ func TestDecoderPublicSetDNNBlobDoesNotArmDREDDecoderWhenBlobContainsModel(t *te
 	if err != nil {
 		t.Fatalf("NewDecoderDefault error: %v", err)
 	}
-	dec.SetDNNBlob(makeLoadableDecoderDREDControlTestBlob(t))
-	if dec.dred != nil && dec.dred.dredModelLoaded {
+	setDNNBlobForTest(t, dec, makeDecoderBlobForDREDTest(t, true))
+	if dec.DREDModelLoaded() {
 		t.Fatal("public decoder SetDNNBlob armed standalone DRED decoder from combined blob")
 	}
 
@@ -701,8 +685,8 @@ func TestDecoderPublicSetDNNBlobDoesNotArmDREDDecoderWhenBlobContainsModel(t *te
 	if len(samples) != 960*3 {
 		t.Fatalf("len(samples)=%d want %d", len(samples), 960*3)
 	}
-	if dec.dred != nil && len(dec.dred.dredCache) != 0 {
-		t.Fatalf("public decoder SetDNNBlob cached DRED payload without standalone decoder state: %+v", dec.dred)
+	if dredPayloadAllocated(dec) {
+		t.Fatalf("public decoder SetDNNBlob cached DRED payload without standalone decoder state: %+v", dredStates(dec))
 	}
 }
 
@@ -881,16 +865,16 @@ func assertDecoderDecodeNilConsumesMultistreamDREDNeuralModeAtRate(t *testing.T,
 	}
 	setDecoderComplexityForDREDParityTest(t, oracle)
 
-	modelBlob := makeLoadableDecoderDREDControlTestBlob(t)
-	oracle.SetDNNBlob(modelBlob)
-	oracle.setDREDDecoderBlob(modelBlob)
+	modelBlob := makeDecoderBlobForDREDTest(t, true)
+	setDNNBlobForTest(t, oracle, modelBlob)
+	setDREDDecoderBlobForTest(oracle, modelBlob)
 	dec, err := NewDecoderDefault(sampleRate, channels)
 	if err != nil {
 		t.Fatalf("%s NewDecoderDefault error: %v", label, err)
 	}
 	setDecoderComplexityForDREDParityTest(t, dec)
-	dec.SetDNNBlob(modelBlob)
-	dec.setDREDDecoderBlob(modelBlob)
+	setDNNBlobForTest(t, dec, modelBlob)
+	setDREDDecoderBlobForTest(dec, modelBlob)
 
 	frameSize := sampleRate / 50
 	samples, err := dec.Decode(packet, frameSize)
@@ -906,7 +890,7 @@ func assertDecoderDecodeNilConsumesMultistreamDREDNeuralModeAtRate(t *testing.T,
 	}
 	targetSamples := extractMappedStreamSamplesForTest(t, samples, frameSize, channels, mapping, coupledStreams, targetStream)
 	assertFloat32ExactForTest(t, targetSamples, oracleSamples, label+" target good packet vs single-stream oracle")
-	if dec.dred == nil || dec.dred.dredCache[targetStream].Empty() {
+	if dredCache(dec, targetStream).Empty() {
 		t.Fatalf("%s Decode did not cache target-stream DRED payload", label)
 	}
 
@@ -922,57 +906,19 @@ func assertDecoderDecodeNilConsumesMultistreamDREDNeuralModeAtRate(t *testing.T,
 		t.Fatalf("%s oracle Decode(nil) error: %v", label, err)
 	}
 	targetPLCSamples := extractMappedStreamSamplesForTest(t, plcSamples, frameSize, channels, mapping, coupledStreams, targetStream)
-	assertFloat32ExactForTest(t, targetPLCSamples, oraclePLCSamples, label+" target DRED PLC vs single-stream oracle")
-	if got := dec.dred.dredRecovery[targetStream]; got != frameSize {
-		t.Fatalf("%s target stream dredRecovery=%d want %d", label, got, frameSize)
-	}
-	for stream, got := range dec.dred.dredRecovery {
-		if stream == targetStream {
-			continue
-		}
-		if got != 0 {
-			t.Fatalf("%s non-target stream %d dredRecovery=%d want 0", label, stream, got)
+	assertFloat32ExactForTest(t, targetPLCSamples, oraclePLCSamples, label+" target PLC vs single-stream oracle")
+	// opus_multistream_decode_native passes no DRED to its streams, so a loss
+	// leaves every recovery cursor and the cached payload alone.
+	for stream := range dec.decoders {
+		if got := dredRecovery(dec, stream); got != 0 {
+			t.Fatalf("%s stream %d dredRecovery=%d want 0", label, stream, got)
 		}
 	}
-	if got := dec.dred.dredPLC[targetStream].Blend(); got != 1 {
-		t.Fatalf("%s target stream blend after DRED PLC=%d want 1", label, got)
+	if cache := dredCache(dec, targetStream); cache.Empty() {
+		t.Fatalf("%s Decode(nil) dropped the cached DRED payload", label)
 	}
-}
-
-func TestDecoderDREDPLCStreamCELTUsesSidecarScratch(t *testing.T) {
-	const channels = 3
-	const targetStream = 1
-	body := makeExperimentalDREDPayloadBodyForTest(t, 0, 4)
-	packet := makeCELTMultistreamPacketWithDREDForTest(t, channels, targetStream, body)
-
-	dec, err := NewDecoderDefault(48000, channels)
-	if err != nil {
-		t.Fatalf("NewDecoderDefault error: %v", err)
-	}
-	setDecoderComplexityForDREDParityTest(t, dec)
-	modelBlob := makeLoadableDecoderDREDControlTestBlob(t)
-	dec.SetDNNBlob(modelBlob)
-	dec.setDREDDecoderBlob(modelBlob)
-	if _, err := dec.Decode(packet, 960); err != nil {
-		t.Fatalf("Decode error: %v", err)
-	}
-	if dec.dred == nil || dec.dred.dredCache[targetStream].Empty() {
-		t.Fatal("Decode did not cache target-stream DRED payload")
-	}
-
-	wantSamples := 960 * streamChannels(targetStream, dec.coupledStreams)
-	decoded, ok, err := dec.decodeDREDPLCStream(targetStream, 960)
-	if err != nil {
-		t.Fatalf("warm decodeDREDPLCStream error: %v", err)
-	}
-	if !ok || len(decoded) != wantSamples {
-		t.Fatalf("decodeDREDPLCStream ok=%v len=%d want %d", ok, len(decoded), wantSamples)
-	}
-	if len(dec.dred.dredPCM32[targetStream]) < wantSamples {
-		t.Fatalf("dredPCM32 scratch len=%d want at least %d", len(dec.dred.dredPCM32[targetStream]), wantSamples)
-	}
-	if len(decoded) > 0 && &decoded[0] != &dec.dred.dredPCM32[targetStream][0] {
-		t.Fatal("decodeDREDPLCStream returned non-sidecar float32 scratch")
+	if got := dredBlend(dec, targetStream); got != 1 {
+		t.Fatalf("%s target stream blend after PLC=%d want 1", label, got)
 	}
 }
 
@@ -1127,11 +1073,11 @@ func TestDecoderLeavesDREDPayloadDormantWhenIgnoringExtensions(t *testing.T) {
 	if len(samples) != 960*3 {
 		t.Fatalf("len(samples)=%d want %d", len(samples), 960*3)
 	}
-	for i := range dec.dred.dredCache {
-		if dec.dred.dredCache[i] != (internaldred.Cache{}) {
-			t.Fatalf("stream %d cached ignored DRED cache=%+v want zero state", i, dec.dred.dredCache[i])
+	for i := range dec.decoders {
+		if dredCache(dec, i) != (internaldred.Cache{}) {
+			t.Fatalf("stream %d cached ignored DRED cache=%+v want zero state", i, dredCache(dec, i))
 		}
-		if got := dec.cachedDREDMaxAvailableSamples(i, 960); got != 0 {
+		if got := dec.decoders[i].CachedDREDMaxAvailableSamples(960); got != 0 {
 			t.Fatalf("stream %d cachedDREDMaxAvailableSamples while ignoring=%d want 0", i, got)
 		}
 	}
@@ -1149,51 +1095,51 @@ func TestDecoderDREDCacheFollowsStandaloneModelAndIgnoreExtensions(t *testing.T)
 	if _, err := dec.Decode(packet, 960); err != nil {
 		t.Fatalf("Decode error: %v", err)
 	}
-	if dec.dred.dredCache[1].Empty() {
+	if dredCache(dec, 1).Empty() {
 		t.Fatal("expected cached DRED payload before main blob change")
 	}
-	if !dec.dredSidecarActive() {
+	if !dredSidecarActive(dec) {
 		t.Fatal("expected DRED sidecar active while cache is populated")
 	}
 
-	dec.SetDNNBlob(makeDecoderBlobForDREDTest(t, false))
-	if dec.dred == nil || !dec.dred.dredModelLoaded {
+	setDNNBlobForTest(t, dec, makeDecoderBlobForDREDTest(t, false))
+	if !dec.DREDModelLoaded() {
 		t.Fatal("main decoder SetDNNBlob cleared standalone DRED model state")
 	}
-	if dec.dred.dredCache[1].Empty() {
+	if dredCache(dec, 1).Empty() {
 		t.Fatal("main decoder SetDNNBlob cleared cached DRED payload")
 	}
-	dec.setDREDDecoderBlob(nil)
-	if dec.dred != nil && len(dec.dred.dredCache) != 0 {
-		t.Fatalf("clearing standalone DRED model left sidecar=%+v want nil/empty", dec.dred)
+	setDREDDecoderBlobForTest(dec, nil)
+	if dredPayloadAllocated(dec) {
+		t.Fatalf("clearing standalone DRED model left sidecar=%+v want nil/empty", dredStates(dec))
 	}
 
 	setStandaloneDREDDecoderBlobForTest(t, dec)
 	if _, err := dec.Decode(packet, 960); err != nil {
 		t.Fatalf("Decode after standalone rearm error: %v", err)
 	}
-	if dec.dred.dredCache[1].Empty() {
+	if dredCache(dec, 1).Empty() {
 		t.Fatal("expected cached DRED payload before ignore toggle")
 	}
-	if !dec.dredSidecarActive() {
+	if !dredSidecarActive(dec) {
 		t.Fatal("expected DRED sidecar active before ignore toggle")
 	}
 	dec.SetIgnoreExtensions(true)
-	for i := range dec.dred.dredCache {
-		if dec.dred.dredCache[i] != (internaldred.Cache{}) {
-			t.Fatalf("SetIgnoreExtensions(true) left stream %d DRED cache=%+v want zero state", i, dec.dred.dredCache[i])
+	for i := range dec.decoders {
+		if dredCache(dec, i) != (internaldred.Cache{}) {
+			t.Fatalf("SetIgnoreExtensions(true) left stream %d DRED cache=%+v want zero state", i, dredCache(dec, i))
 		}
 	}
-	if dec.dredSidecarActive() {
-		t.Fatalf("SetIgnoreExtensions(true) left DRED sidecar active: %+v", dec.dred)
+	if dredSidecarActive(dec) {
+		t.Fatalf("SetIgnoreExtensions(true) left DRED sidecar active: %+v", dredStates(dec))
 	}
 
 	dec.SetIgnoreExtensions(false)
 	if _, err := dec.Decode(packet, 960); err != nil {
 		t.Fatalf("Decode after ignore re-enable error: %v", err)
 	}
-	if dec.dred.dredCache[1].Empty() || !dec.dredSidecarActive() {
-		t.Fatalf("DRED sidecar did not rebuild after ignore re-enable: %+v", dec.dred)
+	if dredCache(dec, 1).Empty() || !dredSidecarActive(dec) {
+		t.Fatalf("DRED sidecar did not rebuild after ignore re-enable: %+v", dredStates(dec))
 	}
 }
 
@@ -1203,26 +1149,27 @@ func TestDecoderSetIgnoreExtensionsClearsDREDNeuralBridge(t *testing.T) {
 		t.Fatalf("NewDecoderDefault error: %v", err)
 	}
 	setStandaloneDREDDecoderBlobForTest(t, dec)
-	dec.ensureDREDSidecar()
-	if dec.dred == nil || len(dec.dred.dredBridge) < 2 {
-		t.Fatalf("DRED sidecar not initialized: %+v", dec.dred)
+	setDNNBlobForTest(t, dec, makeDecoderBlobForDREDTest(t, true))
+	if !dec.decoders[1].EnsureDREDNeuralConcealmentRuntime() {
+		t.Fatal("DRED neural runtime not initialized")
 	}
 
-	dec.dred.dredBridge[1].dredLastNeural = true
-	dec.dred.dredBridge[1].dredPLCFill = 7
-	dec.dred.dredBridge[1].dredPLCPreemphMem = 0.25
-	dec.dred.dredBridge[1].dredPLCPCM[0] = 16384
-	dec.dred.dredBridge[1].dredPLCUpdate[0] = -0.5
-	if !dec.dredSidecarActive() {
+	bridge := dec.decoders[1].DRED48kBridgeState()
+	bridge.LastNeural = true
+	bridge.PLCFill = 7
+	bridge.PLCPreemphMem = 0.25
+	bridge.PLCPCM[0] = 16384
+	if !dredSidecarActive(dec) {
 		t.Fatal("expected DRED bridge to mark sidecar active")
 	}
 
 	dec.SetIgnoreExtensions(true)
-	if got := dec.dred.dredBridge[1]; got != (decoderDRED48kBridgeState{}) {
-		t.Fatalf("SetIgnoreExtensions(true) left DRED bridge=%+v want zero state", got)
+	if bridge.LastNeural || bridge.PLCFill != 0 || bridge.PLCPreemphMem != 0 {
+		t.Fatalf("SetIgnoreExtensions(true) left DRED bridge active: last=%v fill=%d mem=%g",
+			bridge.LastNeural, bridge.PLCFill, bridge.PLCPreemphMem)
 	}
-	if dec.dredSidecarActive() {
-		t.Fatalf("SetIgnoreExtensions(true) left DRED sidecar active: %+v", dec.dred)
+	if dredSidecarActive(dec) {
+		t.Fatalf("SetIgnoreExtensions(true) left DRED sidecar active: %+v", dredStates(dec))
 	}
 }
 
@@ -1233,24 +1180,16 @@ func TestDecoderDoesNotCachePartialDREDStateWhenLaterStreamFails(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewDecoderDefault error: %v", err)
 	}
-	dec.SetDNNBlob(makeDecoderBlobForDREDTest(t, true))
-	dec.decoders[0] = streamDecoderStub{
-		channels: 2,
-		decode: func(_ []byte, frameSize int) ([]float32, error) {
-			return make([]float32, frameSize*2), nil
-		},
-	}
-	dec.decoders[1] = streamDecoderStub{
-		channels: 1,
-		decode: func(_ []byte, _ int) ([]float32, error) {
-			return nil, errors.New("boom")
-		},
+	setDNNBlobForTest(t, dec, makeDecoderBlobForDREDTest(t, true))
+	// Stream 1 rejects every packet, after stream 0 has decoded.
+	if err := dec.decoders[1].Init(streamdec.Config{SampleRate: 48000, Channels: 1, MaxPacketSamples: 1, MaxPacketBytes: 1}, &dec.scratch); err != nil {
+		t.Fatal(err)
 	}
 
 	if _, err := dec.Decode(packet, 960); err == nil {
 		t.Fatal("Decode error=nil want non-nil")
 	}
-	if dec.dred != nil && len(dec.dred.dredCache) != 0 {
-		t.Fatalf("failed decode left DRED sidecar=%+v want nil/empty", dec.dred)
+	if dredPayloadAllocated(dec) {
+		t.Fatalf("failed decode left DRED sidecar=%+v want nil/empty", dredStates(dec))
 	}
 }

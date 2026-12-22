@@ -18,9 +18,10 @@ func TestQEXTDiscardedBandSynthesisStagesMatchSelectedLibopus(t *testing.T) {
 	packet := append([]byte{base[0] | 3, 0x41, byte(len(pad))}, base[1:]...)
 	packet = append(packet, pad...)
 	frame := parseQEXTStreamFrameForTest(t, "wide", packet)
-	stream := newStreamDecoder(48000, 2)
-	stage := stream.celtDec.EnableSynthesisStageTrace()
-	got, err := stream.decodeFramePayload(frame.rawFrame, 960, frame.toc, frame.qextPayload)
+	stream := newSingleStream(t, 48000, 2)
+	stage := stream.CELT.EnableSynthesisStageTrace()
+	got := make([]float32, 960*2)
+	_, err := stream.DecodeOpusFrameIntoWithQEXT(got, frame.rawFrame, 960, 960, frame.toc.Mode, frame.toc.Bandwidth, frame.toc.Stereo, frame.qextPayload)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,10 +51,11 @@ func TestQEXTMonoMultiFrameSynthesisStagesMatchSelectedLibopus(t *testing.T) {
 		return
 	}
 	_, packets, frames := makeLibopusQEXTMultiFrameStreamPacketForTest(t, opusDemo, 1)
-	stream := newStreamDecoder(48000, 1)
-	stage := stream.celtDec.EnableSynthesisStageTrace()
+	stream := newSingleStream(t, 48000, 1)
+	pcm := make([]float32, 960)
+	stage := stream.CELT.EnableSynthesisStageTrace()
 	for frame, input := range frames {
-		if _, err := stream.decodeFramePayload(input.rawFrame, 960, input.toc, input.qextPayload); err != nil {
+		if _, err := stream.DecodeOpusFrameIntoWithQEXT(pcm, input.rawFrame, 960, 960, input.toc.Mode, input.toc.Bandwidth, input.toc.Stereo, input.qextPayload); err != nil {
 			t.Fatalf("Go decode frame[%d]: %v", frame, err)
 		}
 		goEnergy := append([]float32(nil), stage.QEXTEnergy(0)...)
@@ -340,9 +342,10 @@ func TestQEXTSynthesisStagesMatchSelectedLibopus(t *testing.T) {
 	}
 	packet := encodeLibopusQEXTPacketForMultistreamTest(t, opusDemo, 2, pcm)
 	frame := parseQEXTStreamFrameForTest(t, "synthesis-stage", packet)
-	stream := newStreamDecoder(48000, 2)
-	stage := stream.celtDec.EnableSynthesisStageTrace()
-	got, err := stream.decodeFramePayload(frame.rawFrame, 960, frame.toc, frame.qextPayload)
+	stream := newSingleStream(t, 48000, 2)
+	stage := stream.CELT.EnableSynthesisStageTrace()
+	got := make([]float32, 960*2)
+	_, err = stream.DecodeOpusFrameIntoWithQEXT(got, frame.rawFrame, 960, 960, frame.toc.Mode, frame.toc.Bandwidth, frame.toc.Stereo, frame.qextPayload)
 	if err != nil {
 		t.Fatalf("Go decode: %v", err)
 	}

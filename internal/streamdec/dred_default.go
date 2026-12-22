@@ -68,10 +68,6 @@ func (d *Decoder) DREDPayloadScannerActive() bool {
 	return false
 }
 
-func (d *Decoder) dredSidecarActive() bool {
-	return false
-}
-
 func (d *Decoder) DREDGoodPacketMarkerActive() bool {
 	return false
 }
@@ -83,8 +79,6 @@ func (d *Decoder) invalidateDREDPayloadState() {}
 func (d *Decoder) resetDRED48kNeuralBridge() {}
 
 func (d *Decoder) resetDREDRuntimeState() {}
-
-func (d *Decoder) maybeDropDREDState() {}
 
 func (d *Decoder) decodeSILKNeuralPLCInto(_ []float32, _ int, _ PLCDecodeState) (int, bool, error) {
 	return 0, false, nil

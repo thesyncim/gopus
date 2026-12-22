@@ -6,5 +6,9 @@ package multistream
 // model family. This method is available in builds tagged gopus_dred or
 // gopus_osce.
 func (d *Decoder) DREDModelLoaded() bool {
-	return d != nil && d.dred != nil && d.dred.dredModelLoaded
+	if d == nil {
+		return false
+	}
+	p := d.decoders[0].DREDPayloadState()
+	return p != nil && p.ModelLoaded
 }

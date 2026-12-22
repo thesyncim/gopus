@@ -5,6 +5,8 @@ package multistream
 import (
 	"bytes"
 	"encoding/binary"
+	"github.com/thesyncim/gopus/internal/opuspacket"
+	"github.com/thesyncim/gopus/internal/streamdec"
 	"io"
 	"math"
 	"runtime"
@@ -196,8 +198,8 @@ func msOSCEComplexitySILKPackets(t *testing.T) [][]byte {
 		if len(packet) == 0 {
 			t.Fatalf("encoded SILK-WB packet %d is empty", frame)
 		}
-		toc := parseStreamTOC(packet[0])
-		if toc.mode != streamModeSILK || toc.bandwidth != 2 {
+		toc := opuspacket.ParseTOC(packet[0])
+		if toc.Mode != types.ModeSILK || toc.Bandwidth != 2 {
 			t.Fatalf("packet %d TOC=%+v, want SILK WB", frame, toc)
 		}
 		packets = append(packets, append([]byte(nil), packet...))
@@ -226,32 +228,21 @@ func TestMultistreamOSCEComplexityLifecycleMatchesSelectedLibopus(t *testing.T) 
 			// The C decoder has its static OSCE models from initialization. Bind
 			// the equivalent selected weights to Go only after the complexity-0/5
 			// control frames, which do not select a postfilter.
-			st := dec.decoders[0].(*streamState)
-			if state := st.osceState; state != nil {
-				if state.laceModel != nil && state.laceModel.Loaded() {
-					t.Fatal("Go bound OSCE LACE model before the late model update")
-				}
-				for ch := range state.laceRuntime {
-					if state.laceRuntime[ch].Loaded() || state.noLACERuntime[ch].Loaded() {
-						t.Fatalf("Go bound OSCE runtime for channel %d before the late model update", ch)
-					}
-				}
+			st := &dec.decoders[0]
+			if st.OSCELACEModelLoadedRuntime() {
+				t.Fatal("Go bound OSCE LACE model before the late model update")
 			}
-			dec.SetDNNBlob(model)
-			state := dec.decoders[0].(*streamState).osceState
-			if state == nil || state.laceModel == nil || !state.laceModel.Loaded() {
+			if err := dec.SetDNNBlob(model); err != nil {
+				t.Fatalf("SetDNNBlob: %v", err)
+			}
+			if !st.OSCELACEModelLoadedRuntime() {
 				t.Fatal("late SetDNNBlob did not bind the stream OSCE LACE model")
-			}
-			for ch := range state.laceRuntime {
-				if !state.laceRuntime[ch].Loaded() || !state.noLACERuntime[ch].Loaded() {
-					t.Fatalf("late SetDNNBlob did not bind OSCE runtime for channel %d", ch)
-				}
 			}
 		}
 		if step.reset {
 			dec.Reset()
-			st := dec.decoders[0].(*streamState)
-			if st.osceState == nil || st.osceState.prevLACEActive || st.osceState.laceMethod != streamOSCELACEModeNone {
+			st := &dec.decoders[0]
+			if st.LACE == nil || st.LACE.PrevActive || st.LACE.Method != streamdec.OSCELACEModeNone {
 				t.Fatalf("step %d Reset did not clear active LACE method state", i)
 			}
 		}
@@ -271,9 +262,8 @@ func TestMultistreamOSCEComplexityLifecycleMatchesSelectedLibopus(t *testing.T) 
 				t.Fatalf("step %d complexity=%d PCM[%d]=%08x C=%08x", i, step.complexity, j, bits, step.pcmBits[j])
 			}
 		}
-		st := dec.decoders[0].(*streamState)
-		if st.osceLACEOverrideSet {
-			t.Fatalf("step %d unexpectedly set an explicit LACE override", i)
+		if got, want := dec.OSCELACE(), step.complexity >= 6; got != want {
+			t.Fatalf("step %d OSCELACE()=%v at complexity %d, want %v", i, got, step.complexity, want)
 		}
 	}
 }
@@ -283,29 +273,25 @@ func TestMultistreamOSCEExplicitLACEOverridePrecedence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	st := dec.decoders[0].(*streamState)
 	if err := dec.SetComplexity(6); err != nil {
 		t.Fatal(err)
 	}
-	if !st.osceLACEEnabledForComplexity() {
+	if !dec.OSCELACE() {
 		t.Fatal("complexity 6 did not enable automatic LACE selection")
 	}
 	dec.SetOSCELACE(false)
-	if !dec.osceLACEOverrideSet || !st.osceLACEOverrideSet || st.osceLACEEnabledForComplexity() {
+	if dec.OSCELACE() {
 		t.Fatal("explicit false override did not suppress automatic LACE selection")
 	}
 	if err := dec.SetComplexity(5); err != nil {
 		t.Fatal(err)
 	}
 	dec.SetOSCELACE(true)
-	if !st.osceLACEEnabledForComplexity() || pickStreamOSCELACEMode(dec.Complexity()) != streamOSCELACEModeNone {
+	if !dec.OSCELACE() || streamdec.PickOSCELACEMode(dec.Complexity()) != streamdec.OSCELACEModeNone {
 		t.Fatal("explicit true below complexity 6 selected a method")
 	}
 	dec.Reset()
-	if !st.osceLACEOverrideSet || !st.osceLACEEnabled {
-		t.Fatal("Reset cleared the explicit LACE control setting")
-	}
-	if !st.osceLACEEnabledForComplexity() {
+	if !dec.OSCELACE() {
 		t.Fatalf("Reset changed explicit LACE precedence at complexity %d", dec.Complexity())
 	}
 }

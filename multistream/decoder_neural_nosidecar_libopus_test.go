@@ -6,6 +6,8 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	"github.com/thesyncim/gopus/internal/opuspacket"
+	"github.com/thesyncim/gopus/types"
 	"io"
 	"math"
 	"os/exec"
@@ -68,14 +70,10 @@ func msNeuralModelBlobForTest(t *testing.T) []byte {
 }
 
 func msRawSILKHistoryWasReset(d *Decoder) bool {
-	for i := range d.rawSILKHistory {
-		if d.rawSILKHistoryPos[i] != 0 || d.rawSILKHistoryFill[i] != 0 || d.pcmHistorySynced[i] || d.directRawCapture[i] {
+	for i := range d.decoders {
+		st := &d.decoders[i]
+		if st.RawSILKHistoryPos != 0 || st.RawSILKHistoryFill != 0 || st.PCMHistorySynced {
 			return false
-		}
-		for _, sample := range d.rawSILKHistory[i] {
-			if sample != 0 {
-				return false
-			}
 		}
 	}
 	return true
@@ -142,8 +140,8 @@ func selectedMSNeuralNoSidecarSequence(t *testing.T) msNeuralNoSidecarSequence {
 	if _, err := io.ReadFull(r, result.packet); err != nil {
 		t.Fatal(err)
 	}
-	toc := parseStreamTOC(result.packet[0])
-	if toc.mode != streamModeSILK || toc.bandwidth != 2 {
+	toc := opuspacket.ParseTOC(result.packet[0])
+	if toc.Mode != types.ModeSILK || toc.Bandwidth != 2 {
 		t.Fatalf("C packet TOC=%+v, want SILK WB", toc)
 	}
 	for complexityIdx, complexity := range []int{0, 5} {
@@ -201,11 +199,11 @@ func TestMultistreamMainModelNeuralPLCWithoutDREDMatchesLibopus(t *testing.T) {
 					// The initial good frame updates libopus's raw LPCNet history
 					// before the external model is installed. Loading the model
 					// preserves that history for the following loss.
-					dec.SetDNNBlob(blob)
+					setDNNBlobForTest(t, dec, blob)
 				case 2:
 					// Rebinding the same model keeps the live LPCNet runtime state,
 					// matching libopus's model-load control path.
-					dec.SetDNNBlob(blob)
+					setDNNBlobForTest(t, dec, blob)
 					if complexity == 0 {
 						// First let classical PLC update the raw history, then enable
 						// deep PLC for this loss.
@@ -233,21 +231,28 @@ func TestMultistreamMainModelNeuralPLCWithoutDREDMatchesLibopus(t *testing.T) {
 						t.Fatalf("step %d PCM[%d]=%08x C=%08x complexity=%d C PLC blend/analysis/predict=%d/%d/%d", stepIdx, i, bits, ref.pcmBits[i], complexity, ref.blend, ref.analysisPos, ref.predictPos)
 					}
 				}
-				if dec.dred != nil && len(dec.dred.dredCache) != 0 {
+				if dredPayloadAllocated(dec) {
 					t.Fatalf("step %d activated multistream DRED payload sidecar without a payload", stepIdx)
 				}
-				if dec.dred != nil {
-					for stream, recovery := range dec.dred.dredRecovery {
+				if len(dredStates(dec)) != 0 {
+					for stream := range dec.decoders {
+						recovery := dredRecovery(dec, stream)
 						if recovery != 0 {
 							t.Fatalf("step %d advanced DRED sidecar cursor for main-model-only stream %d: %d want 0", stepIdx, stream, recovery)
 						}
 					}
 				}
 				if stepIdx >= 1 {
-					if dec.dred == nil || len(dec.dred.dredPLC) != 1 {
+					// The PLC runtime is created by the first neural concealment, which
+					// needs complexity 5.
+					r := dec.decoders[0].DREDRecoveryState()
+					if r == nil {
+						if complexity == 0 && stepIdx == 1 {
+							continue
+						}
 						t.Fatalf("step %d missing main-model PLC runtime", stepIdx)
 					}
-					state := dec.dred.dredPLC[0].Snapshot()
+					state := r.PLC.Snapshot()
 					if state.Blend != ref.blend || state.AnalysisPos != ref.analysisPos || state.PredictPos != ref.predictPos {
 						t.Fatalf("step %d PLC blend/analysis/predict=%d/%d/%d C=%d/%d/%d", stepIdx, state.Blend, state.AnalysisPos, state.PredictPos, ref.blend, ref.analysisPos, ref.predictPos)
 					}
@@ -260,8 +265,8 @@ func TestMultistreamMainModelNeuralPLCWithoutDREDMatchesLibopus(t *testing.T) {
 			if !msRawSILKHistoryWasReset(dec) {
 				t.Fatal("Reset retained raw SILK history or a live direct-capture flag")
 			}
-			if complexity == 5 && dec.dred != nil {
-				if state := dec.dred.dredPLC[0].Snapshot(); state.Blend != 0 || state.AnalysisPos != 15*160 || state.PredictPos != 15*160 {
+			if r := dec.decoders[0].DREDRecoveryState(); r != nil {
+				if state := r.PLC.Snapshot(); state.Blend != 0 || state.AnalysisPos != 15*160 || state.PredictPos != 15*160 {
 					t.Fatalf("Reset PLC blend/analysis/predict=%d/%d/%d want 0/%d/%d", state.Blend, state.AnalysisPos, state.PredictPos, 15*160, 15*160)
 				}
 			}
@@ -283,8 +288,9 @@ func TestMultistreamMainModelNeuralPLCWithoutDREDMatchesLibopus(t *testing.T) {
 						t.Fatalf("post-reset step %d PCM[%d]=%08x C=%08x complexity=%d", stepIdx, i, bits, ref.pcmBits[i], complexity)
 					}
 				}
-				if dec.dred != nil {
-					for stream, recovery := range dec.dred.dredRecovery {
+				if len(dredStates(dec)) != 0 {
+					for stream := range dec.decoders {
+						recovery := dredRecovery(dec, stream)
 						if recovery != 0 {
 							t.Fatalf("post-reset step %d advanced DRED sidecar cursor for main-model-only stream %d: %d want 0", stepIdx, stream, recovery)
 						}
@@ -308,7 +314,7 @@ func TestMultistreamMainModelNeuralPLCWarmZeroAllocs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dec.SetDNNBlob(blob)
+	setDNNBlobForTest(t, dec, blob)
 	output := make([]float32, msNeuralNoSidecarFrameSize)
 	sequence := func() bool {
 		for step := 0; step < 6; step++ {

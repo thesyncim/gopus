@@ -68,7 +68,10 @@ func TestFloat32ToInt16SoftClipMatchesLibopus(t *testing.T) {
 			gotMem := append([]float32(nil), tc.mem...)
 			clipped := append([]float32(nil), tc.samples...)
 			opusmath.PCMSoftClip(clipped, tc.n, tc.channels, gotMem)
-			got := float32ToInt16(clipped)
+			got := make([]int16, len(clipped))
+			for i, v := range clipped {
+				got[i] = opusmath.Float32ToInt16(v)
+			}
 			if len(got) != len(want) {
 				t.Fatalf("output len=%d want %d", len(got), len(want))
 			}

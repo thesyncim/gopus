@@ -65,7 +65,9 @@ func (d *MultistreamDecoder) SetDNNBlob(data []byte) error {
 	if err := streamdec.ValidateOSCEModels(blob); err != nil {
 		return ErrInvalidArgument
 	}
+	if err := d.dec.SetDNNBlob(blob); err != nil {
+		return ErrInvalidArgument
+	}
 	d.dnnBlob = blob
-	d.dec.SetDNNBlob(blob)
 	return nil
 }

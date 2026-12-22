@@ -20,6 +20,16 @@ func exportedMethodNames(v any) map[string]struct{} {
 	return names
 }
 
+// dredAllocated reports whether any stream decoder holds DRED state.
+func dredAllocated(dec *Decoder) bool {
+	for i := range dec.decoders {
+		if dec.decoders[i].DREDState() != nil {
+			return true
+		}
+	}
+	return false
+}
+
 func TestDefaultBuildHidesExtraControls(t *testing.T) {
 	enc, err := NewEncoderDefault(48000, 2)
 	if err != nil {
@@ -49,26 +59,26 @@ func TestNewDecoderLeavesDREDSidecarDormant(t *testing.T) {
 			if err != nil {
 				t.Fatalf("NewDecoderDefault error: %v", err)
 			}
-			if dec.dredState() != nil {
-				t.Fatalf("default build allocated multistream DRED sidecar after construction: %+v", dec.dredState())
+			if dredAllocated(dec) {
+				t.Fatal("default build allocated multistream DRED sidecar after construction")
 			}
 
 			dec.SetDNNBlob(nil)
-			if dec.dredState() != nil {
-				t.Fatalf("default SetDNNBlob(nil) allocated multistream DRED sidecar: %+v", dec.dredState())
+			if dredAllocated(dec) {
+				t.Fatal("default SetDNNBlob(nil) allocated multistream DRED sidecar")
 			}
 
 			// Reset must not stir the dormant sidecar awake on default builds.
 			dec.Reset()
-			if dec.dredState() != nil {
-				t.Fatalf("Reset awakened dormant DRED sidecar: %+v", dec.dredState())
+			if dredAllocated(dec) {
+				t.Fatal("Reset awakened dormant DRED sidecar")
 			}
 
 			// A second SetDNNBlob(nil) / Reset cycle must remain dormant.
 			dec.SetDNNBlob(nil)
 			dec.Reset()
-			if dec.dredState() != nil {
-				t.Fatalf("repeated nil-blob/Reset cycle awakened DRED sidecar: %+v", dec.dredState())
+			if dredAllocated(dec) {
+				t.Fatal("repeated nil-blob/Reset cycle awakened DRED sidecar")
 			}
 		})
 	}
@@ -125,15 +135,17 @@ func TestDefaultBuildMultistreamDecoderRealBlobDormant(t *testing.T) {
 		t.Fatalf("NewDecoderDefault error: %v", err)
 	}
 
-	dec.SetDNNBlob(blob)
-	if dec.dnnBlob == nil {
+	if err := dec.SetDNNBlob(blob); err != nil {
+		t.Fatalf("SetDNNBlob: %v", err)
+	}
+	if !dec.DNNBlobLoaded() {
 		t.Fatal("SetDNNBlob did not retain the validated multistream decoder blob")
 	}
-	if !dec.pitchDNNLoaded || !dec.plcModelLoaded || !dec.farganModelLoaded {
+	if !dec.PitchDNNLoaded() || !dec.PLCModelLoaded() || !dec.FARGANModelLoaded() {
 		t.Fatal("SetDNNBlob did not flip model-loaded flags for a validated decoder blob")
 	}
-	if dec.dredState() != nil {
-		t.Fatalf("default build SetDNNBlob(real blob) allocated DRED sidecar: %+v", dec.dredState())
+	if dredAllocated(dec) {
+		t.Fatal("default build SetDNNBlob(real blob) allocated DRED sidecar")
 	}
 
 	// Encode a real multistream packet so we can drive Decode end-to-end.
@@ -154,29 +166,29 @@ func TestDefaultBuildMultistreamDecoderRealBlobDormant(t *testing.T) {
 	if len(out) != frameSize*channels {
 		t.Fatalf("Decode produced %d samples, want %d", len(out), frameSize*channels)
 	}
-	if dec.dredState() != nil {
-		t.Fatalf("default build Decode after real-blob SetDNNBlob allocated DRED sidecar: %+v", dec.dredState())
+	if dredAllocated(dec) {
+		t.Fatal("default build Decode after real-blob SetDNNBlob allocated DRED sidecar")
 	}
 
 	// Drive PLC and confirm the dormant sidecar stays nil.
 	if _, err := dec.Decode(nil, frameSize); err != nil {
 		t.Fatalf("Decode(nil) error: %v", err)
 	}
-	if dec.dredState() != nil {
-		t.Fatalf("default build Decode(nil) after real-blob SetDNNBlob allocated DRED sidecar: %+v", dec.dredState())
+	if dredAllocated(dec) {
+		t.Fatal("default build Decode(nil) after real-blob SetDNNBlob allocated DRED sidecar")
 	}
 
 	// Reset must not stir the dormant sidecar, and the retained blob/flags
 	// must survive Reset just like the top-level decoder contract.
 	dec.Reset()
-	if dec.dnnBlob == nil {
+	if !dec.DNNBlobLoaded() {
 		t.Fatal("Reset cleared retained multistream decoder blob")
 	}
-	if !dec.pitchDNNLoaded || !dec.plcModelLoaded || !dec.farganModelLoaded {
+	if !dec.PitchDNNLoaded() || !dec.PLCModelLoaded() || !dec.FARGANModelLoaded() {
 		t.Fatal("Reset cleared multistream decoder model-loaded flags")
 	}
-	if dec.dredState() != nil {
-		t.Fatalf("default build Reset after real-blob SetDNNBlob allocated DRED sidecar: %+v", dec.dredState())
+	if dredAllocated(dec) {
+		t.Fatal("default build Reset after real-blob SetDNNBlob allocated DRED sidecar")
 	}
 
 	// A second Decode/Decode(nil) cycle after Reset must remain dormant.
@@ -186,8 +198,8 @@ func TestDefaultBuildMultistreamDecoderRealBlobDormant(t *testing.T) {
 	if _, err := dec.Decode(nil, frameSize); err != nil {
 		t.Fatalf("Decode(nil) after Reset error: %v", err)
 	}
-	if dec.dredState() != nil {
-		t.Fatalf("default build Decode cycle after Reset awakened DRED sidecar: %+v", dec.dredState())
+	if dredAllocated(dec) {
+		t.Fatal("default build Decode cycle after Reset awakened DRED sidecar")
 	}
 
 	// Allocation guard: Decode(nil) on the armed decoder must not allocate any
@@ -213,8 +225,8 @@ func TestDefaultBuildMultistreamDecoderRealBlobDormant(t *testing.T) {
 	if armedAllocs > baselineAllocs {
 		t.Fatalf("default build Decode(nil) after SetDNNBlob allocs/op = %.2f, want at most baseline %.2f", armedAllocs, baselineAllocs)
 	}
-	if dec.dredState() != nil {
-		t.Fatalf("default build allocation guard awakened DRED sidecar: %+v", dec.dredState())
+	if dredAllocated(dec) {
+		t.Fatal("default build allocation guard awakened DRED sidecar")
 	}
 }
 
@@ -242,9 +254,11 @@ func TestDefaultBuildMultistreamDecoderDecodeAllocGuard(t *testing.T) {
 	if err != nil {
 		t.Fatalf("armed NewDecoderDefault error: %v", err)
 	}
-	armed.SetDNNBlob(blob)
-	if armed.dredState() != nil {
-		t.Fatalf("default build SetDNNBlob(real blob) allocated multistream DRED sidecar: %+v", armed.dredState())
+	if err := armed.SetDNNBlob(blob); err != nil {
+		t.Fatalf("SetDNNBlob: %v", err)
+	}
+	if dredAllocated(armed) {
+		t.Fatal("default build SetDNNBlob(real blob) allocated multistream DRED sidecar")
 	}
 
 	// Build a real stereo CELT packet via the multistream encoder default
@@ -281,8 +295,8 @@ func TestDefaultBuildMultistreamDecoderDecodeAllocGuard(t *testing.T) {
 	if armedAllocs > baselineAllocs {
 		t.Fatalf("default build Decode after SetDNNBlob allocs/op = %.2f, want at most baseline %.2f", armedAllocs, baselineAllocs)
 	}
-	if armed.dredState() != nil {
-		t.Fatalf("default build Decode alloc guard awakened multistream DRED sidecar: %+v", armed.dredState())
+	if dredAllocated(armed) {
+		t.Fatal("default build Decode alloc guard awakened multistream DRED sidecar")
 	}
 }
 

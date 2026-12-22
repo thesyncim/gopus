@@ -1516,5 +1516,605 @@
       "TestEncodeTestSignalPreservesPlayableDuration/shorter_than_one_frame"
     ],
     "source_review": "The Opus file example supports subframe input durations by padding through encoder lookahead and trimming the final granule. The rejection replacement requires invalid, nonfinite, and sub-sample durations to fail before creating output. The subframe replacement requires 5 ms of input to produce exactly 240 playable samples after pre-skip. Both replacements must pass."
+  },
+  {
+    "baseline_package": "github.com/thesyncim/gopus",
+    "baseline_tests": [
+      "TestConvertFloat32ToInt16Unit",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/above-one/lane_0",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/above-one/lane_1",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/above-one/lane_10",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/above-one/lane_11",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/above-one/lane_12",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/above-one/lane_13",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/above-one/lane_14",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/above-one/lane_15",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/above-one/lane_2",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/above-one/lane_3",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/above-one/lane_4",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/above-one/lane_5",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/above-one/lane_6",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/above-one/lane_7",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/above-one/lane_8",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/above-one/lane_9",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/below-minus-one/lane_0",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/below-minus-one/lane_1",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/below-minus-one/lane_10",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/below-minus-one/lane_11",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/below-minus-one/lane_12",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/below-minus-one/lane_13",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/below-minus-one/lane_14",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/below-minus-one/lane_15",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/below-minus-one/lane_2",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/below-minus-one/lane_3",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/below-minus-one/lane_4",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/below-minus-one/lane_5",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/below-minus-one/lane_6",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/below-minus-one/lane_7",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/below-minus-one/lane_8",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/below-minus-one/lane_9",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/negative-infinity/lane_0",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/negative-infinity/lane_1",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/negative-infinity/lane_10",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/negative-infinity/lane_11",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/negative-infinity/lane_12",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/negative-infinity/lane_13",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/negative-infinity/lane_14",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/negative-infinity/lane_15",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/negative-infinity/lane_2",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/negative-infinity/lane_3",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/negative-infinity/lane_4",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/negative-infinity/lane_5",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/negative-infinity/lane_6",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/negative-infinity/lane_7",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/negative-infinity/lane_8",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/negative-infinity/lane_9",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/positive-infinity/lane_0",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/positive-infinity/lane_1",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/positive-infinity/lane_10",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/positive-infinity/lane_11",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/positive-infinity/lane_12",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/positive-infinity/lane_13",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/positive-infinity/lane_14",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/positive-infinity/lane_15",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/positive-infinity/lane_2",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/positive-infinity/lane_3",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/positive-infinity/lane_4",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/positive-infinity/lane_5",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/positive-infinity/lane_6",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/positive-infinity/lane_7",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/positive-infinity/lane_8",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/positive-infinity/lane_9",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/quiet-nan/lane_0",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/quiet-nan/lane_1",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/quiet-nan/lane_10",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/quiet-nan/lane_11",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/quiet-nan/lane_12",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/quiet-nan/lane_13",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/quiet-nan/lane_14",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/quiet-nan/lane_15",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/quiet-nan/lane_2",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/quiet-nan/lane_3",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/quiet-nan/lane_4",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/quiet-nan/lane_5",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/quiet-nan/lane_6",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/quiet-nan/lane_7",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/quiet-nan/lane_8",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/quiet-nan/lane_9",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/signaling-nan/lane_0",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/signaling-nan/lane_1",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/signaling-nan/lane_10",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/signaling-nan/lane_11",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/signaling-nan/lane_12",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/signaling-nan/lane_13",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/signaling-nan/lane_14",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/signaling-nan/lane_15",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/signaling-nan/lane_2",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/signaling-nan/lane_3",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/signaling-nan/lane_4",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/signaling-nan/lane_5",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/signaling-nan/lane_6",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/signaling-nan/lane_7",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/signaling-nan/lane_8",
+      "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/signaling-nan/lane_9",
+      "TestDefaultBuildDecoderDREDFieldsAreZeroSize",
+      "TestDefaultBuildDecoderFixedFieldsAreZeroSize",
+      "TestDefaultBuildDecoderOSCEFieldsAreZeroSize",
+      "TestDefaultBuildQEXTPayloadsAreZeroSize",
+      "TestPCMInt16SIMDBlockTiesAndTailMatchLibopus",
+      "TestPCMInt16SIMDBlockTiesAndTailMatchLibopus/len_15",
+      "TestPCMInt16SIMDBlockTiesAndTailMatchLibopus/len_16",
+      "TestPCMInt16SIMDBlockTiesAndTailMatchLibopus/len_17",
+      "TestPCMInt16SIMDBlockTiesAndTailMatchLibopus/len_31",
+      "TestPCMInt16SIMDBlockTiesAndTailMatchLibopus/len_32",
+      "TestPCMInt16SIMDBlockTiesAndTailMatchLibopus/len_33",
+      "TestPCMInt16SIMDBlockTiesAndTailMatchLibopus/len_49",
+      "TestPCMInt16SIMDBlockTiesAndTailMatchLibopus/len_50",
+      "TestPCMInt16SIMDConversionsAllocateZero",
+      "TestPCMInt16SIMDExceptionalInputsMatchLibopus",
+      "TestPCMInt16SIMDUnalignedSlicesStayWithinBounds"
+    ],
+    "required_candidate_tests": [
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16Unit"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/above-one/lane_0"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/above-one/lane_1"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/above-one/lane_10"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/above-one/lane_11"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/above-one/lane_12"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/above-one/lane_13"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/above-one/lane_14"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/above-one/lane_15"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/above-one/lane_2"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/above-one/lane_3"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/above-one/lane_4"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/above-one/lane_5"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/above-one/lane_6"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/above-one/lane_7"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/above-one/lane_8"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/above-one/lane_9"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/below-minus-one/lane_0"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/below-minus-one/lane_1"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/below-minus-one/lane_10"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/below-minus-one/lane_11"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/below-minus-one/lane_12"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/below-minus-one/lane_13"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/below-minus-one/lane_14"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/below-minus-one/lane_15"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/below-minus-one/lane_2"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/below-minus-one/lane_3"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/below-minus-one/lane_4"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/below-minus-one/lane_5"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/below-minus-one/lane_6"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/below-minus-one/lane_7"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/below-minus-one/lane_8"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/below-minus-one/lane_9"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/negative-infinity/lane_0"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/negative-infinity/lane_1"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/negative-infinity/lane_10"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/negative-infinity/lane_11"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/negative-infinity/lane_12"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/negative-infinity/lane_13"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/negative-infinity/lane_14"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/negative-infinity/lane_15"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/negative-infinity/lane_2"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/negative-infinity/lane_3"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/negative-infinity/lane_4"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/negative-infinity/lane_5"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/negative-infinity/lane_6"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/negative-infinity/lane_7"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/negative-infinity/lane_8"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/negative-infinity/lane_9"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/positive-infinity/lane_0"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/positive-infinity/lane_1"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/positive-infinity/lane_10"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/positive-infinity/lane_11"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/positive-infinity/lane_12"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/positive-infinity/lane_13"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/positive-infinity/lane_14"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/positive-infinity/lane_15"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/positive-infinity/lane_2"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/positive-infinity/lane_3"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/positive-infinity/lane_4"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/positive-infinity/lane_5"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/positive-infinity/lane_6"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/positive-infinity/lane_7"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/positive-infinity/lane_8"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/positive-infinity/lane_9"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/quiet-nan/lane_0"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/quiet-nan/lane_1"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/quiet-nan/lane_10"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/quiet-nan/lane_11"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/quiet-nan/lane_12"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/quiet-nan/lane_13"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/quiet-nan/lane_14"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/quiet-nan/lane_15"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/quiet-nan/lane_2"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/quiet-nan/lane_3"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/quiet-nan/lane_4"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/quiet-nan/lane_5"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/quiet-nan/lane_6"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/quiet-nan/lane_7"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/quiet-nan/lane_8"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/quiet-nan/lane_9"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/signaling-nan/lane_0"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/signaling-nan/lane_1"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/signaling-nan/lane_10"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/signaling-nan/lane_11"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/signaling-nan/lane_12"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/signaling-nan/lane_13"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/signaling-nan/lane_14"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/signaling-nan/lane_15"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/signaling-nan/lane_2"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/signaling-nan/lane_3"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/signaling-nan/lane_4"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/signaling-nan/lane_5"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/signaling-nan/lane_6"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/signaling-nan/lane_7"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/signaling-nan/lane_8"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane/signaling-nan/lane_9"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestDefaultBuildDecoderDREDFieldsAreZeroSize"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestDefaultBuildDecoderFixedFieldsAreZeroSize"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestDefaultBuildDecoderOSCEFieldsAreZeroSize"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestDefaultBuildQEXTPayloadsAreZeroSize"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestPCMInt16SIMDBlockTiesAndTailMatchLibopus"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestPCMInt16SIMDBlockTiesAndTailMatchLibopus/len_15"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestPCMInt16SIMDBlockTiesAndTailMatchLibopus/len_16"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestPCMInt16SIMDBlockTiesAndTailMatchLibopus/len_17"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestPCMInt16SIMDBlockTiesAndTailMatchLibopus/len_31"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestPCMInt16SIMDBlockTiesAndTailMatchLibopus/len_32"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestPCMInt16SIMDBlockTiesAndTailMatchLibopus/len_33"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestPCMInt16SIMDBlockTiesAndTailMatchLibopus/len_49"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestPCMInt16SIMDBlockTiesAndTailMatchLibopus/len_50"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestPCMInt16SIMDConversionsAllocateZero"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestPCMInt16SIMDExceptionalInputsMatchLibopus"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestPCMInt16SIMDUnalignedSlicesStayWithinBounds"
+      }
+    ],
+    "source_review": "The int16 conversion and the tag-gated decoder fields belong to internal/streamdec, the stream decoder that packages gopus and multistream share. The same tests, with the same names, inputs and assertions, run in that package."
+  },
+  {
+    "baseline_package": "github.com/thesyncim/gopus/multistream",
+    "baseline_tests": [
+      "TestDefaultBuildOptionalFieldsAreZeroSize",
+      "TestDefaultBuildQEXTPayloadsAreZeroSize"
+    ],
+    "required_candidate_tests": [
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestDefaultBuildDecoderDREDFieldsAreZeroSize"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestDefaultBuildDecoderOSCEFieldsAreZeroSize"
+      },
+      {
+        "package": "github.com/thesyncim/gopus/internal/streamdec",
+        "test": "TestDefaultBuildQEXTPayloadsAreZeroSize"
+      }
+    ],
+    "source_review": "Each multistream stream is an internal/streamdec decoder. The replacements require its DRED, OSCE and QEXT fields to be zero-size when their tags are off."
   }
 ]

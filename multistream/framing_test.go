@@ -355,3 +355,7 @@ func TestDecodeSelfDelimitedPacketPreservesOpaqueMalformedPadding(t *testing.T) 
 		t.Fatalf("recovered=%x want=%x", recovered, packet)
 	}
 }
+
+func parsePacketExtensionList(padding []byte, nbFrames int) ([]packetExtensionData, error) {
+	return parsePacketExtensionListInto(nil, padding, nbFrames)
+}

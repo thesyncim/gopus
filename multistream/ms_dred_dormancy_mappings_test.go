@@ -51,9 +51,8 @@ func makeMultistreamPacketWithDREDForMappingTest(
 //   - streams without DRED extension have an empty cache (internaldred.Cache{})
 //   - the target stream (carrying DRED) has a non-empty cache
 //
-// Reference: multistream/decoder_dred_helpers.go maybeCacheDREDPayload() —
-// called per-stream in decodeToFloat32() only for streams where findDREDPayload
-// returns ok=true; streams without a DRED extension in their packet are skipped.
+// internal/streamdec caches a payload only when the stream's packet carries a
+// DRED extension.
 func assertMappingDREDDormancyOnGoodDecode(
 	t *testing.T,
 	label string,
@@ -62,50 +61,36 @@ func assertMappingDREDDormancyOnGoodDecode(
 ) {
 	t.Helper()
 
-	if dec.dred == nil {
+	if len(dredStates(dec)) == 0 {
 		t.Fatalf("%s: DRED sidecar not initialized after good decode with model", label)
 	}
-	for i := range dec.dred.dredCache {
+	for i := range dec.decoders {
 		if i == targetStream {
-			if dec.dred.dredCache[i].Empty() {
+			if dredCache(dec, i).Empty() {
 				t.Fatalf("%s: stream %d (target) has empty DRED cache after good decode, want non-empty", label, i)
 			}
 			continue
 		}
-		if dec.dred.dredCache[i] != (internaldred.Cache{}) {
-			t.Fatalf("%s: stream %d (non-target) has non-zero DRED cache after good decode: %+v, want zero", label, i, dec.dred.dredCache[i])
+		if dredCache(dec, i) != (internaldred.Cache{}) {
+			t.Fatalf("%s: stream %d (non-target) has non-zero DRED cache after good decode: %+v, want zero", label, i, dredCache(dec, i))
 		}
 	}
 }
 
-// assertMappingDREDDormancyOnLoss verifies that after a PLC (loss) decode:
-//   - only the target stream's dredRecovery is non-zero
-//   - all other streams have dredRecovery == 0
-//
-// Reference: src/opus_multistream_decoder.c opus_multistream_decode_native calls
-// each child decoder with dred=NULL and dred_offset=0. A Go child without a
-// cached DRED payload may still use main-model PLC, but only a child with a
-// cached sidecar payload advances dredRecovery.
-func assertMappingDREDDormancyOnLoss(
-	t *testing.T,
-	label string,
-	dec *Decoder,
-	targetStream, frameSize int,
-) {
+// assertMappingDREDDormancyOnLoss verifies that a loss leaves every stream's
+// recovery cursor at zero and the target stream's payload cached:
+// src/opus_multistream_decoder.c opus_multistream_decode_native calls each
+// stream decoder with dred=NULL and dred_offset=0.
+func assertMappingDREDDormancyOnLoss(t *testing.T, label string, dec *Decoder, targetStream int) {
 	t.Helper()
 
-	if dec.dred == nil {
-		t.Fatalf("%s: DRED sidecar nil after PLC decode with model", label)
-	}
-	for i, got := range dec.dred.dredRecovery {
-		if i == targetStream {
-			if got != frameSize {
-				t.Fatalf("%s: stream %d (target) dredRecovery=%d want %d after PLC", label, i, got, frameSize)
-			}
-			continue
+	for i := range dec.decoders {
+		if got := dredRecovery(dec, i); got != 0 {
+			t.Fatalf("%s: stream %d dredRecovery=%d want 0 after PLC", label, i, got)
 		}
-		if got != 0 {
-			t.Fatalf("%s: stream %d (non-target) dredRecovery=%d want 0 after PLC", label, i, got)
+		cache := dredCache(dec, i)
+		if got, want := !cache.Empty(), i == targetStream; got != want {
+			t.Fatalf("%s: stream %d has cached DRED=%v after PLC, want %v", label, i, got, want)
 		}
 	}
 }
@@ -116,7 +101,7 @@ func assertMappingDREDDormancyOnLoss(
 //  2. Decodes it with a fully armed decoder (model loaded).
 //  3. Asserts that only targetStream got its cache populated.
 //  4. Calls Decode(nil) for PLC.
-//  5. Asserts that only targetStream advanced dredRecovery.
+//  5. Asserts that no stream advanced dredRecovery.
 func runDREDDormancyAcrossMappingCase(
 	t *testing.T,
 	label string,
@@ -136,9 +121,9 @@ func runDREDDormancyAcrossMappingCase(
 		t.Fatalf("%s: NewDecoder error: %v", label, err)
 	}
 	setDecoderComplexityForDREDParityTest(t, dec)
-	modelBlob := makeLoadableDecoderDREDControlTestBlob(t)
-	dec.SetDNNBlob(modelBlob)
-	dec.setDREDDecoderBlob(modelBlob)
+	modelBlob := makeDecoderBlobForDREDTest(t, true)
+	setDNNBlobForTest(t, dec, modelBlob)
+	setDREDDecoderBlobForTest(dec, modelBlob)
 
 	frameSize := sampleRate / 50
 	if _, err := dec.Decode(packet, frameSize); err != nil {
@@ -151,12 +136,11 @@ func runDREDDormancyAcrossMappingCase(
 		t.Fatalf("%s: Decode(nil) error: %v", label, err)
 	}
 
-	assertMappingDREDDormancyOnLoss(t, label, dec, targetStream, frameSize)
+	assertMappingDREDDormancyOnLoss(t, label, dec, targetStream)
 }
 
 // TestMSDREDDormancy_Family0_Mono tests that a mono (1-stream, family-0/1)
-// multistream decoder leaves DRED sidecar dormant on a good decode and arms
-// only stream 0 on loss.
+// multistream decoder caches DRED only on a good decode and leaves its recovery cursor at zero on loss.
 //
 // Reference: src/opus_multistream_decoder.c opus_multistream_decode_native()
 // per-stream loop — even a single-stream multistream decoder must obey the
@@ -282,8 +266,7 @@ func TestMSDREDDormancy_Family3_Projection_FOA4ch_SecondStreamArmed(t *testing.T
 // TestMSDREDDormancy_NoDREDModel_AllMappings verifies that with no DRED model
 // loaded, the sidecar stays nil across all mapping family sizes.
 //
-// Reference: multistream/decoder_dred_helpers.go maybeCacheDREDPayload() —
-// early return when !s.dredModelLoaded; the sidecar must not be allocated.
+// A stream decoder scans packets for DRED only when the model is loaded.
 func TestMSDREDDormancy_NoDREDModel_AllMappings(t *testing.T) {
 	cases := []struct {
 		label     string
@@ -331,21 +314,21 @@ func TestMSDREDDormancy_NoDREDModel_AllMappings(t *testing.T) {
 				t.Fatalf("NewDecoder error: %v", err)
 			}
 			// No DRED model — only a main decoder blob without DRED layers
-			dec.SetDNNBlob(makeDecoderBlobForDREDTest(t, false))
+			setDNNBlobForTest(t, dec, makeDecoderBlobForDREDTest(t, false))
 
 			frameSize := 960
 			if _, err := dec.Decode(packet, frameSize); err != nil {
 				t.Fatalf("Decode error: %v", err)
 			}
-			if dec.dred != nil {
-				t.Fatalf("%s: DRED sidecar allocated without model: %+v", tc.label, dec.dred)
+			if len(dredStates(dec)) != 0 {
+				t.Fatalf("%s: DRED sidecar allocated without model: %+v", tc.label, dredStates(dec))
 			}
 
 			if _, err := dec.Decode(nil, frameSize); err != nil {
 				t.Fatalf("Decode(nil) error: %v", err)
 			}
-			if dec.dred != nil {
-				t.Fatalf("%s: DRED sidecar allocated after PLC without model: %+v", tc.label, dec.dred)
+			if len(dredStates(dec)) != 0 {
+				t.Fatalf("%s: DRED sidecar allocated after PLC without model: %+v", tc.label, dredStates(dec))
 			}
 		})
 	}
@@ -360,7 +343,7 @@ func TestMSDREDDormancy_NoDREDModel_AllMappings(t *testing.T) {
 // For each layout and each stream index s:
 //   - Builds a packet with DRED only on stream s.
 //   - Asserts non-target streams stay dormant on good decode.
-//   - Asserts only stream s advances dredRecovery on loss.
+//   - Asserts no stream advances dredRecovery on loss.
 func TestMSDREDDormancy_Family1_FullMatrix(t *testing.T) {
 	for ch := 1; ch <= 8; ch++ {
 		streams, coupledStreams, mapping, err := DefaultMapping(ch)
@@ -406,20 +389,20 @@ func TestMSPerStreamDREDQueueOnlyTargetStreamAdvances(t *testing.T) {
 		t.Fatalf("NewDecoderDefault: %v", err)
 	}
 	setDecoderComplexityForDREDParityTest(t, dec)
-	modelBlob := makeLoadableDecoderDREDControlTestBlob(t)
-	dec.SetDNNBlob(modelBlob)
-	dec.setDREDDecoderBlob(modelBlob)
+	modelBlob := makeDecoderBlobForDREDTest(t, true)
+	setDNNBlobForTest(t, dec, modelBlob)
+	setDREDDecoderBlobForTest(dec, modelBlob)
 
 	frameSize := 960
 	if _, err := dec.Decode(packet, frameSize); err != nil {
 		t.Fatalf("Decode(carrier) error: %v", err)
 	}
-	if dec.dred == nil || dec.dred.dredCache[targetStream].Empty() {
+	if dredCache(dec, targetStream).Empty() {
 		t.Fatal("Decode did not cache target-stream DRED payload")
 	}
 	// All streams must start with blend=0 (no prior loss)
-	for s, plc := range dec.dred.dredPLC {
-		if b := plc.Blend(); b != 0 {
+	for s := range dec.decoders {
+		if b := dredBlend(dec, s); b != 0 {
 			t.Fatalf("stream %d blend after good decode=%d want 0", s, b)
 		}
 	}
@@ -429,41 +412,18 @@ func TestMSPerStreamDREDQueueOnlyTargetStreamAdvances(t *testing.T) {
 		t.Fatalf("Decode(nil) error: %v", err)
 	}
 
-	// Only the target stream must have DRED recovery active
-	for s := range dec.dred.dredPLC {
-		blend := dec.dred.dredPLC[s].Blend()
-		recovery := dec.dred.dredRecovery[s]
-		if s == targetStream {
-			if blend != 1 {
-				t.Fatalf("target stream %d blend after loss=%d want 1", s, blend)
-			}
-			if recovery != frameSize {
-				t.Fatalf("target stream %d dredRecovery=%d want %d", s, recovery, frameSize)
-			}
-		} else {
-			// Non-target streams: plain PLC — no DRED cache, no recovery cursor
-			if !dec.dred.dredCache[s].Empty() {
-				t.Fatalf("non-target stream %d unexpectedly has DRED cache after loss: %+v", s, dec.dred.dredCache[s])
-			}
-			if recovery != 0 {
-				t.Fatalf("non-target stream %d dredRecovery=%d want 0", s, recovery)
-			}
-		}
+	if blend := dredBlend(dec, targetStream); blend != 1 {
+		t.Fatalf("target stream %d blend after loss=%d want 1", targetStream, blend)
 	}
+	assertMappingDREDDormancyOnLoss(t, "one loss", dec, targetStream)
 }
 
 // TestMSPerStreamDREDQueueTwoStreamsIndependent verifies that when two
 // different streams in a 6-channel (5.1) multistream have independent DRED
-// payloads, their queues advance independently after a loss.
+// payloads, each stream caches its own and a loss leaves both cursors at zero.
 //
-// We construct a packet where stream 0 (stereo) and stream 2 (mono) both carry
-// a DRED payload, while stream 1 (stereo) does not.  After a packet loss:
-//   - Streams 0 and 2 must both advance their recovery cursors.
-//   - Stream 1 must keep its sidecar cursor at zero; its ordinary child PLC
-//     still runs independently.
-//
-// The pinned C `opus_multistream_decode_native` passes no `OpusDRED` state to
-// its child decoders; these assertions cover the Go sidecar cursor only.
+// Streams 0 (stereo) and 2 (mono) carry a DRED payload; stream 1 (stereo) does
+// not. opus_multistream_decode_native passes no OpusDRED state to its streams.
 func TestMSPerStreamDREDQueueTwoStreamsIndependent(t *testing.T) {
 	const channels = 6
 	streams, coupledStreams, mapping, err := DefaultMapping(channels)
@@ -476,9 +436,9 @@ func TestMSPerStreamDREDQueueTwoStreamsIndependent(t *testing.T) {
 		t.Fatalf("NewDecoder: %v", err)
 	}
 	setDecoderComplexityForDREDParityTest(t, dec)
-	modelBlob := makeLoadableDecoderDREDControlTestBlob(t)
-	dec.SetDNNBlob(modelBlob)
-	dec.setDREDDecoderBlob(modelBlob)
+	modelBlob := makeDecoderBlobForDREDTest(t, true)
+	setDNNBlobForTest(t, dec, modelBlob)
+	setDREDDecoderBlobForTest(dec, modelBlob)
 
 	// Build a 6-channel CELT packet with DRED on streams 0 and 2.
 	body := makeExperimentalDREDPayloadBodyForTest(t, 0, 4)
@@ -507,15 +467,15 @@ func TestMSPerStreamDREDQueueTwoStreamsIndependent(t *testing.T) {
 	if _, err := dec.Decode(packet, frameSize); err != nil {
 		t.Fatalf("Decode(carrier): %v", err)
 	}
-	if dec.dred == nil {
+	if len(dredStates(dec)) == 0 {
 		t.Fatal("DRED sidecar not allocated after decode with DRED payload")
 	}
 	for _, s := range []int{0, 2} {
-		if dec.dred.dredCache[s].Empty() {
+		if dredCache(dec, s).Empty() {
 			t.Fatalf("stream %d: expected DRED cache after carrier decode", s)
 		}
 	}
-	if !dec.dred.dredCache[1].Empty() {
+	if !dredCache(dec, 1).Empty() {
 		t.Fatalf("stream 1: unexpected DRED cache (stream has no DRED payload)")
 	}
 
@@ -524,31 +484,20 @@ func TestMSPerStreamDREDQueueTwoStreamsIndependent(t *testing.T) {
 		t.Fatalf("Decode(nil): %v", err)
 	}
 
-	// Streams 0 and 2 must have DRED recovery; stream 1 must not.
-	for s := 0; s < streams; s++ {
-		blend := dec.dred.dredPLC[s].Blend()
-		recovery := dec.dred.dredRecovery[s]
-		switch s {
-		case 0, 2:
-			if blend != 1 {
+	for s := range streams {
+		if s == 0 || s == 2 {
+			if blend := dredBlend(dec, s); blend != 1 {
 				t.Fatalf("stream %d blend after loss=%d want 1", s, blend)
 			}
-			if recovery != frameSize {
-				t.Fatalf("stream %d dredRecovery=%d want %d", s, recovery, frameSize)
-			}
-		default:
-			if recovery != 0 {
-				t.Fatalf("stream %d (no DRED) dredRecovery=%d want 0", s, recovery)
-			}
+		}
+		if recovery := dredRecovery(dec, s); recovery != 0 {
+			t.Fatalf("stream %d dredRecovery=%d want 0", s, recovery)
 		}
 	}
 }
 
-// TestMSPerStreamDREDQueueCursorAdvancesPerLoss verifies that a stream's DRED
-// recovery cursor (dredRecovery) advances by exactly frameSize per additional
-// loss while the cached sidecar remains available. This is Go-sidecar
-// bookkeeping; public libopus multistream decode passes no OpusDRED argument to
-// its child decoders.
+// TestMSPerStreamDREDQueueCursorAdvancesPerLoss verifies that consecutive
+// losses leave every recovery cursor at zero while the payload stays cached.
 func TestMSPerStreamDREDQueueCursorAdvancesPerLoss(t *testing.T) {
 	const (
 		channels     = 3
@@ -562,53 +511,38 @@ func TestMSPerStreamDREDQueueCursorAdvancesPerLoss(t *testing.T) {
 		t.Fatalf("NewDecoderDefault: %v", err)
 	}
 	setDecoderComplexityForDREDParityTest(t, dec)
-	modelBlob := makeLoadableDecoderDREDControlTestBlob(t)
-	dec.SetDNNBlob(modelBlob)
-	dec.setDREDDecoderBlob(modelBlob)
+	modelBlob := makeDecoderBlobForDREDTest(t, true)
+	setDNNBlobForTest(t, dec, modelBlob)
+	setDREDDecoderBlobForTest(dec, modelBlob)
 
 	frameSize := 960
 	if _, err := dec.Decode(packet, frameSize); err != nil {
 		t.Fatalf("Decode(carrier): %v", err)
 	}
 
-	// Accumulate losses and check that the cursor advances by frameSize each time
 	for loss := 1; loss <= 3; loss++ {
 		if _, err := dec.Decode(nil, frameSize); err != nil {
 			t.Fatalf("Decode(nil, loss %d): %v", loss, err)
 		}
-		want := loss * frameSize
-		got := dec.dred.dredRecovery[targetStream]
-		if got != want {
-			t.Fatalf("loss %d: target stream dredRecovery=%d want %d", loss, got, want)
-		}
-		// non-target streams must remain at zero throughout
-		for s, r := range dec.dred.dredRecovery {
-			if s == targetStream {
-				continue
-			}
-			if r != 0 {
-				t.Fatalf("loss %d: non-target stream %d dredRecovery=%d want 0", loss, s, r)
-			}
-		}
+		assertMappingDREDDormancyOnLoss(t, fmt.Sprintf("loss %d", loss), dec, targetStream)
 	}
 
-	// After re-decoding a good packet the cursor must reset to zero.
+	// After re-decoding a good packet the cursor stays at zero.
 	if _, err := dec.Decode(packet, frameSize); err != nil {
 		t.Fatalf("Decode(good after losses): %v", err)
 	}
-	if got := dec.dred.dredRecovery[targetStream]; got != 0 {
+	if got := dredRecovery(dec, targetStream); got != 0 {
 		t.Fatalf("target stream dredRecovery after good decode=%d want 0", got)
 	}
 }
 
 // TestMSPerStreamDREDQueueMatchesSingleStreamOracle verifies that the audio
-// produced by the multistream decoder's per-stream DRED recovery (via
-// Decode(nil)) matches the reference single-stream decoder running on the same
+// a multistream Decode(nil) produces for a stream with cached DRED matches the reference single-stream decoder running on the same
 // stream's sub-packet.
 //
 // For ordinary public decode, libopus opus_multistream_decode_native calls each
-// child decoder independently. This test checks that the Go multistream DRED
-// path produces the same target-stream output as its single-stream counterpart.
+// child decoder independently. This test checks that a stream of a larger
+// layout produces the same output as a one-stream decoder.
 //
 // Reference: src/opus_multistream_decoder.c opus_multistream_decode_native.
 func TestMSPerStreamDREDQueueMatchesSingleStreamOracle(t *testing.T) {
@@ -625,7 +559,7 @@ func TestMSPerStreamDREDQueueMatchesSingleStreamOracle(t *testing.T) {
 			body := makeExperimentalDREDPayloadBodyForTest(t, 0, 4)
 			packet := makeCELTMultistreamPacketWithDREDForTest(t, channels, targetStream, body)
 
-			modelBlob := makeLoadableDecoderDREDControlTestBlob(t)
+			modelBlob := makeDecoderBlobForDREDTest(t, true)
 
 			// Multi-stream decoder
 			dec, err := NewDecoder(48000, channels, streams, coupledStreams, mapping)
@@ -633,8 +567,8 @@ func TestMSPerStreamDREDQueueMatchesSingleStreamOracle(t *testing.T) {
 				t.Fatalf("NewDecoder: %v", err)
 			}
 			setDecoderComplexityForDREDParityTest(t, dec)
-			dec.SetDNNBlob(modelBlob)
-			dec.setDREDDecoderBlob(modelBlob)
+			setDNNBlobForTest(t, dec, modelBlob)
+			setDREDDecoderBlobForTest(dec, modelBlob)
 
 			// Single-stream oracle for the target stream
 			targetChannels := streamChannels(targetStream, coupledStreams)
@@ -645,8 +579,8 @@ func TestMSPerStreamDREDQueueMatchesSingleStreamOracle(t *testing.T) {
 				t.Fatalf("oracle NewDecoder: %v", err)
 			}
 			setDecoderComplexityForDREDParityTest(t, oracle)
-			oracle.SetDNNBlob(modelBlob)
-			oracle.setDREDDecoderBlob(modelBlob)
+			setDNNBlobForTest(t, oracle, modelBlob)
+			setDREDDecoderBlobForTest(oracle, modelBlob)
 
 			// Extract the sub-packet for the target stream
 			subPackets, err := parseMultistreamPacket(packet, streams)
@@ -684,7 +618,7 @@ func TestMSPerStreamDREDQueueMatchesSingleStreamOracle(t *testing.T) {
 				t.Fatalf("oracle Decode(nil): %v", err)
 			}
 
-			// Target stream audio from MS must match oracle DRED PLC
+			// Target stream audio from MS must match the oracle PLC
 			msTargetPlc := extractMappedStreamSamplesForTest(t, msPlcSamples, frameSize, channels, mapping, coupledStreams, targetStream)
 			assertFloat32ExactForTest(t, msTargetPlc, oraclePlcSamples, "target PLC vs oracle")
 		})
@@ -692,7 +626,7 @@ func TestMSPerStreamDREDQueueMatchesSingleStreamOracle(t *testing.T) {
 }
 
 // TestMSPerStreamDREDQueueLibopusOracleRecoveryAudio validates multistream
-// per-stream DRED recovery audio against the libopus reference multistream
+// loss recovery audio against the libopus reference multistream
 // decoder oracle via decodeWithLibopusReferencePackets.
 //
 // Sequence: 4 good frames, 1 lost frame, 4 good frames. One stream has DRED;
@@ -787,9 +721,9 @@ func TestMSPerStreamDREDQueueCacheIsStreamScoped(t *testing.T) {
 		t.Fatalf("NewDecoder: %v", err)
 	}
 	setDecoderComplexityForDREDParityTest(t, dec)
-	modelBlob := makeLoadableDecoderDREDControlTestBlob(t)
-	dec.SetDNNBlob(modelBlob)
-	dec.setDREDDecoderBlob(modelBlob)
+	modelBlob := makeDecoderBlobForDREDTest(t, true)
+	setDNNBlobForTest(t, dec, modelBlob)
+	setDREDDecoderBlobForTest(dec, modelBlob)
 
 	// Inject DRED only into stream 2
 	const targetStream = 2
@@ -815,23 +749,23 @@ func TestMSPerStreamDREDQueueCacheIsStreamScoped(t *testing.T) {
 	if _, err := dec.Decode(packet, 960); err != nil {
 		t.Fatalf("Decode: %v", err)
 	}
-	if dec.dred == nil {
+	if len(dredStates(dec)) == 0 {
 		t.Fatal("DRED sidecar not allocated")
 	}
 
 	for s := 0; s < streams; s++ {
-		hasDRED := !dec.dred.dredCache[s].Empty()
+		hasDRED := !dredCache(dec, s).Empty()
 		if s == targetStream {
 			if !hasDRED {
 				t.Fatalf("stream %d: expected DRED cache", s)
 			}
 			wantLen := len(body)
-			if dec.dred.dredCache[s].Len != wantLen {
-				t.Fatalf("stream %d: cache.Len=%d want %d", s, dec.dred.dredCache[s].Len, wantLen)
+			if dredCache(dec, s).Len != wantLen {
+				t.Fatalf("stream %d: cache.Len=%d want %d", s, dredCache(dec, s).Len, wantLen)
 			}
 		} else {
 			if hasDRED {
-				t.Fatalf("stream %d: unexpected DRED cache=%+v (DRED was only in stream %d)", s, dec.dred.dredCache[s], targetStream)
+				t.Fatalf("stream %d: unexpected DRED cache=%+v (DRED was only in stream %d)", s, dredCache(dec, s), targetStream)
 			}
 		}
 	}
@@ -839,10 +773,10 @@ func TestMSPerStreamDREDQueueCacheIsStreamScoped(t *testing.T) {
 	// After Reset, all streams must have empty caches
 	dec.Reset()
 	for s := 0; s < streams; s++ {
-		if dec.dred != nil && !dec.dred.dredCache[s].Empty() {
+		if !dredCache(dec, s).Empty() {
 			t.Fatalf("stream %d: cache not empty after Reset", s)
 		}
-		if got := dec.cachedDREDMaxAvailableSamples(s, 960); got != 0 {
+		if got := dec.decoders[s].CachedDREDMaxAvailableSamples(960); got != 0 {
 			t.Fatalf("stream %d: cachedDREDMaxAvailableSamples after Reset=%d want 0", s, got)
 		}
 	}

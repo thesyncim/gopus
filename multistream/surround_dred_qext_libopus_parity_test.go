@@ -5,6 +5,7 @@ package multistream
 import (
 	"bytes"
 	"fmt"
+	"github.com/thesyncim/gopus/internal/opuspacket"
 	"strings"
 	"testing"
 
@@ -311,10 +312,10 @@ func assertDREDQEXTStreamExtensions(t *testing.T, frame int, packet []byte, stre
 		if len(streamPacket) == 0 {
 			t.Fatalf("frame %d stream %d is empty", frame, stream)
 		}
-		if toc := parseStreamTOC(streamPacket[0]); toc.mode != streamModeCELT {
-			t.Fatalf("frame %d stream %d mode=%v want CELT", frame, stream, toc.mode)
+		if toc := opuspacket.ParseTOC(streamPacket[0]); toc.Mode != types.ModeCELT {
+			t.Fatalf("frame %d stream %d mode=%v want CELT", frame, stream, toc.Mode)
 		}
-		_, _, hasDRED, err := findDREDPayload(streamPacket)
+		_, _, hasDRED, err := opuspacket.FindDREDPayload(streamPacket)
 		if err != nil {
 			t.Fatalf("frame %d stream %d parse DRED extension: %v", frame, stream, err)
 		}
