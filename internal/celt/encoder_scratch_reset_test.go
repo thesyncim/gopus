@@ -99,7 +99,7 @@ func TestEncoderScratchResetMatchesSizing(t *testing.T) {
 							t.Fatal(err)
 						}
 					}
-					if !e.scratchShapeValid {
+					if e.scratchShapeGen != e.gen {
 						t.Fatal("scratch shape is not cached after encoding")
 					}
 					savedScratch, savedBand, savedTF := e.scratch, e.bandEncScratch, e.tfScratch
@@ -107,7 +107,10 @@ func TestEncoderScratchResetMatchesSizing(t *testing.T) {
 					run := func(fast bool) map[string]scratchSliceState {
 						e.scratch, e.bandEncScratch, e.tfScratch = savedScratch, savedBand, savedTF
 						fillScratch(encoderScratchSlices(e))
-						e.scratchShapeValid = fast
+						e.scratchShapeGen = e.gen
+						if !fast {
+							e.scratchShapeGen = 0
+						}
 						e.ensureScratch(frameSize)
 						return captureScratch(encoderScratchSlices(e))
 					}

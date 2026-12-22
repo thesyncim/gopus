@@ -6,6 +6,7 @@ import (
 	"math"
 
 	"github.com/thesyncim/gopus/internal/celt"
+	"github.com/thesyncim/gopus/internal/encoder"
 	"github.com/thesyncim/gopus/internal/opusmath"
 )
 
@@ -21,13 +22,13 @@ type surroundAnalysisState struct {
 	bandEncoder      *celt.Encoder
 }
 
-func newSurroundAnalysisState(channels, streams int) surroundAnalysisState {
+func newSurroundAnalysisState(channels, streams int, workspace *encoder.Workspace) surroundAnalysisState {
 	return surroundAnalysisState{
 		bandSMR:          make([]float32, channels*surroundBands),
 		streamEnergyMask: make([]float32, streams*2*surroundBands),
 		windowMem:        make([]float32, channels*celt.Overlap),
 		preemphMem:       make([]float32, channels),
-		bandEncoder:      celt.NewEncoder(1),
+		bandEncoder:      celt.NewEncoderWithWorkspace(1, workspace.CELT()),
 	}
 }
 

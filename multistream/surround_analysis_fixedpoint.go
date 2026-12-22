@@ -5,6 +5,7 @@ package multistream
 import (
 	"math"
 
+	"github.com/thesyncim/gopus/internal/encoder"
 	"github.com/thesyncim/gopus/internal/fixedpoint"
 )
 
@@ -33,7 +34,7 @@ type surroundAnalysisState struct {
 	bandAnalyzer *fixedpoint.SurroundAnalysis
 }
 
-func newSurroundAnalysisState(channels, streams int) surroundAnalysisState {
+func newSurroundAnalysisState(channels, streams int, _ *encoder.Workspace) surroundAnalysisState {
 	return surroundAnalysisState{
 		bandSMRQ24:   make([]int32, channels*surroundBands),
 		windowMem:    make([]int32, channels*surroundOverlap),

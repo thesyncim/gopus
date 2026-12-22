@@ -1226,7 +1226,7 @@ func TestSILKBurgModifiedFLPMatchesLibopusOracle(t *testing.T) {
 
 	for i, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			enc := &Encoder{}
+			enc := &Encoder{EncodeWorkspace: NewEncodeWorkspace()}
 			gotA, gotRes := enc.burgModifiedFLPZeroAllocF32(tc.x, tc.minInvGain, tc.subfrLen, tc.nbSubfr, tc.order)
 			gotRes32 := float32(gotRes)
 			if math.Float32bits(gotRes32) != math.Float32bits(want[i].resNrg) {

@@ -28,7 +28,7 @@ func TestHPCutoffMatchesLibopus(t *testing.T) {
 		for _, channels := range []int{1, 2} {
 			for _, direct := range []bool{false, true} {
 				for _, seeded := range []bool{false, true} {
-					e := &Encoder{sampleRate: int32(rate), channels: int32(channels), lsbDepth: 24, mode: ModeCELT, floatInputExact: direct}
+					e := &Encoder{Workspace: new(Workspace), sampleRate: int32(rate), channels: int32(channels), lsbDepth: 24, mode: ModeCELT, floatInputExact: direct}
 					if seeded {
 						e.hpMem = [4]float32{.1, -.125, .03, -.015}
 						e.variableHPSmth2Inited = true

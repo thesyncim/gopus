@@ -17,14 +17,12 @@ type encoderScratch struct {
 	f32 arena.Bump[float32]
 	i32 arena.Bump[int32]
 
-	// LSB-depth quantized input buffer
+	// Input stages only a standalone CELT encoder runs, sized where they are
+	// used: LSB-depth quantized input, DC rejection output, and the delay buffer
+	// followed by the PCM. The Opus encoder applies all three before CELT.
 	quantizedInputF32 []float32
-
-	// DC rejection output buffer
-	dcRejectedF32 []float32
-
-	// Combined delay buffer + PCM
-	combinedBufF32 []float32
+	dcRejectedF32     []float32
+	combinedBufF32    []float32
 
 	// Sub-48 kHz API-rate zero-stuffed core input (frameSize*upsample).
 	upsampleStuff []float32
@@ -161,9 +159,7 @@ func (e *Encoder) EnsureScratch(frameSize int) {
 // visible length and clearing within its own slot. Re-carves only when the
 // frame's total exceeds the backing capacity (i.e. a larger frameSize than seen
 // before); otherwise it is a cheap early return. Layout only — bit-exact.
-func (s *encoderScratch) ensureEncodeFloatArena(frameSize, channels, overlap, maxPeriod, maxPitch, modeBands int) {
-	expectedLen := frameSize * channels
-	combinedLen := DelayCompensation*channels + expectedLen
+func (s *encoderScratch) ensureEncodeFloatArena(frameSize, channels, overlap, maxPeriod, maxPitch, modeBands int) (carved bool) {
 	transientLen := (overlap + frameSize) * channels
 	prefilterLen := (maxPeriod + frameSize) * channels
 	pitchBufLen := max((maxPeriod+frameSize)>>1, 1)
@@ -175,18 +171,15 @@ func (s *encoderScratch) ensureEncodeFloatArena(frameSize, channels, overlap, ma
 	sp2 := (frameSize + overlap) / 2
 	spc := frameSize + overlap
 
-	total := expectedLen*2 + combinedLen + transientLen + prefilterLen*2 +
+	total := transientLen + prefilterLen*2 +
 		pitchBufLen + xcorrLen + xlp4Len + ylp4Len + yyLookupLen +
 		frameSize*channels + bandCount*12 + modeBands*2 +
 		frameSize*channels + frameSize + frameSize/2 +
 		sp2*2 + spc
 	if s.f32.Cap() >= total {
-		return
+		return false
 	}
 	s.f32.Ensure(total)
-	s.quantizedInputF32 = s.f32.Alloc(expectedLen)
-	s.dcRejectedF32 = s.f32.Alloc(expectedLen)
-	s.combinedBufF32 = s.f32.Alloc(combinedLen)
 	s.planarIn = s.f32.Alloc(transientLen)
 	s.prefilterPre = s.f32.Alloc(prefilterLen)
 	s.prefilterOut = s.f32.Alloc(prefilterLen)
@@ -218,6 +211,7 @@ func (s *encoderScratch) ensureEncodeFloatArena(frameSize, channels, overlap, ma
 	s.transientEnergy = s.f32.Alloc(sp2)
 	s.transientEnergyR = s.f32.Alloc(sp2)
 	s.transientX = s.f32.Alloc(spc)
+	return true
 }
 
 // ensureScratch ensures all scratch buffers are properly sized for the given frame parameters.
@@ -232,20 +226,16 @@ func (e *Encoder) ensureScratch(frameSize int) {
 		reserve:   e.complexity >= 4,
 		qext:      extsupport.QEXT && e.qextActive(),
 	}
-	if e.scratchShapeValid && shape == e.scratchShape {
+	ws := e.EncodeWorkspace
+	if e.scratchShapeGen == ws.gen && shape == e.scratchShape {
 		e.resetScratchLengths(frameSize)
 		return
 	}
-	// QEXT frames size extra buffers and reassign some of the energy slices, so
-	// they always take the full sizing path.
-	e.scratchShapeValid = !shape.qext
-	e.scratchShape = shape
 	channels := int(e.channels)
 	modeBands := e.predStride()
-	expectedLen := frameSize * channels
 	overlap := min(e.analysisOverlap(), frameSize)
 
-	s := &e.scratch
+	s := &ws.scratch
 	if e.complexity >= 4 {
 		// quant_coarse_energy() in celt/quant_bands.c saves the trial's
 		// packet bytes. Reserve the base-packet bound so varying VBR budgets
@@ -257,16 +247,7 @@ func (e *Encoder) ensureScratch(frameSize int) {
 	// arena first; the per-field sizing below reslices/clears within each slot.
 	maxPeriod := max(e.combMaxPeriod(), e.combMinPeriod())
 	maxPitch := max(maxPeriod-3*e.combMinPeriod(), 1)
-	s.ensureEncodeFloatArena(frameSize, channels, overlap, maxPeriod, maxPitch, modeBands)
-
-	// DC rejection and LSB-depth quantization output
-	s.quantizedInputF32 = ensureFloat32Slice(&s.quantizedInputF32, expectedLen)
-	s.dcRejectedF32 = ensureFloat32Slice(&s.dcRejectedF32, expectedLen)
-
-	// Combined delay buffer
-	delayComp := DelayCompensation * channels
-	combinedLen := delayComp + expectedLen
-	s.combinedBufF32 = ensureFloat32Slice(&s.combinedBufF32, combinedLen)
+	carved := s.ensureEncodeFloatArena(frameSize, channels, overlap, maxPeriod, maxPitch, modeBands)
 
 	// Transient analysis input (overlap + frameSize) * channels
 	transientLen := (overlap + frameSize) * channels
@@ -330,6 +311,7 @@ func (e *Encoder) ensureScratch(frameSize int) {
 	// Allocation and TF int32 scratch carved from one contiguous arena.
 	needI32 := 9 * modeBands
 	if s.i32.Cap() < needI32 {
+		carved = true
 		s.i32.Ensure(needI32)
 		s.caps = s.i32.AllocN(modeBands)
 		s.offsets = s.i32.AllocN(modeBands)
@@ -406,7 +388,7 @@ func (e *Encoder) ensureScratch(frameSize int) {
 	// arena first; the sizing/getters below reslice within their cap-pinned slots.
 	const maxPVQN = maxBandWidth * 2 // Max band width with stereo doubling
 	bandScratch := &e.bandEncScratch
-	bandScratch.ensureFloatScratch(channels)
+	carved = bandScratch.ensureFloatScratch(channels) || carved
 	bandScratch.collapse = ensureByteSlice(&bandScratch.collapse, channels*modeBands)
 	normLen := 8 * e.modeEdges()[modeBands-1] // M=8 for 20ms frames
 	bandScratch.norm = ensureNormSliceNoClear(&bandScratch.norm, channels*normLen)
@@ -434,6 +416,18 @@ func (e *Encoder) ensureScratch(frameSize int) {
 	bandScratch.cwrsU = ensureUint32Slice(&bandScratch.cwrsU, 256)
 	bandScratch.hadamardTmpNorm = ensureNormSliceNoClear(&bandScratch.hadamardTmpNorm, max(maxBand, maxBandWidth))
 	e.tfScratch.EnsureTFAnalysisScratch(modeBands, maxBandWidth, 3)
+
+	// A new carving can leave a slot smaller than another shape's sizing had
+	// made it, and a QEXT frame reassigns some of the energy slices, so both
+	// send every encoder of the workspace through the full path again.
+	if carved || shape.qext || ws.gen == 0 {
+		ws.gen++
+	}
+	e.scratchShape = shape
+	e.scratchShapeGen = ws.gen
+	if shape.qext {
+		e.scratchShapeGen = 0
+	}
 }
 
 // encodeScratchShape is what ensureScratch sizes the per-frame scratch from.
@@ -453,15 +447,11 @@ type encodeScratchShape struct {
 func (e *Encoder) resetScratchLengths(frameSize int) {
 	channels := int(e.channels)
 	modeBands := e.predStride()
-	expectedLen := frameSize * channels
 	overlap := min(e.analysisOverlap(), frameSize)
 	s := &e.scratch
 	maxPeriod := max(e.combMaxPeriod(), e.combMinPeriod())
 	maxPitch := max(maxPeriod-3*e.combMinPeriod(), 1)
 
-	s.quantizedInputF32 = s.quantizedInputF32[:expectedLen]
-	s.dcRejectedF32 = s.dcRejectedF32[:expectedLen]
-	s.combinedBufF32 = s.combinedBufF32[:DelayCompensation*channels+expectedLen]
 	s.planarIn = s.planarIn[:(overlap+frameSize)*channels]
 	prefilterLen := (maxPeriod + frameSize) * channels
 	s.prefilterPre = s.prefilterPre[:prefilterLen]
@@ -506,8 +496,8 @@ func (e *Encoder) resetScratchLengths(frameSize int) {
 
 	n4 := frameSize / 2
 	s.mdctF = s.mdctF[:frameSize]
-	s.mdctFFTIn = s.mdctFFTIn[:n4]
-	s.mdctFFTOut = s.mdctFFTOut[:n4]
+	s.mdctFFTIn = s.mdctCpx[:n4:n4]
+	s.mdctFFTOut = s.mdctCpx[n4 : 2*n4 : 2*n4]
 	s.mdctFFTTmp = s.mdctFFTTmp[:2*n4]
 	s.mdctBlockCoeffs = s.mdctBlockCoeffs[:frameSize/2]
 	samplesPerChannel := frameSize + overlap

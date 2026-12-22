@@ -14,7 +14,6 @@ func TestOpusInputScratchFieldWidthsMatchFloatBuild(t *testing.T) {
 		"inputBuffer",
 		"delayBuffer",
 		"scratchDCPCM",
-		"scratchInputPCM",
 		"scratchDelayedPCM",
 		"scratchTransitionPrefill",
 		"scratchSilkPrefill",

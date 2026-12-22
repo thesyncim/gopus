@@ -19,7 +19,6 @@ package encoder
 
 import (
 	"errors"
-	"github.com/thesyncim/gopus/internal/arena"
 	"github.com/thesyncim/gopus/internal/celt"
 	"github.com/thesyncim/gopus/internal/dnnblob"
 	"github.com/thesyncim/gopus/internal/extsupport"
@@ -95,14 +94,16 @@ type Encoder struct {
 	// ptrdata, leaving scalar state and fixed-size value arrays in the noscan
 	// tail.
 
+	// Workspace holds every buffer whose contents end with the packet.
+	*Workspace
+
 	// Sub-encoders (created lazily)
 	silk        *silk.PacketEncoder
 	celtEncoder *celt.Encoder
 
-	// frameRangeEncoder and framePayload are the range coder of a frame and
-	// its buffer (opus_encode_frame_native's ec_enc over data+1).
+	// frameRangeEncoder is the range coder of a frame (opus_encode_frame_native's
+	// ec_enc over data+1). It writes into Workspace.framePayload.
 	frameRangeEncoder rangecoding.Encoder
-	framePayload      []byte
 
 	fec *fecState
 	dtx *dtxState
@@ -125,21 +126,8 @@ type Encoder struct {
 	inputBuffer []opusRes
 	delayBuffer []opusRes
 
-	// pcmBump backs the two frameSize-sized input-domain PCM scratch buffers.
-	pcmBump arena.Bump[opusRes]
-
-	// Scratch buffers for zero-allocation encoding
-	scratchDCPCM             []opusRes // DC rejected PCM buffer
-	scratchInputPCM          []opusRes // Public PCM rounded into the libopus opus_res domain
-	scratchPacket            []byte    // Output packet buffer
-	scratchFrameSlots        [6][]byte // Per-subframe slice headers for long packets
-	scratchFrameBytes        []byte    // Backing storage for kept subframe payloads
-	scratchQEXTPayloadBytes  []byte    // Backing storage for kept QEXT payloads
-	scratchDelayedPCM        []opusRes // Delay-compensated CELT input
-	scratchTransitionPrefill []opusRes // Delay-history CELT transition prefill window (Fs/400)
-	scratchSilkPrefill       []opusRes
-	scratchCELTPrefill       []opusRes // CELT transition prefill source (Fs/400 * channels)
-	floatInputFrame          []float32 // Current public float32 frame view, if available
+	scratchPacket   []byte    // Output packet buffer
+	floatInputFrame []float32 // Current public float32 frame view, if available
 
 	// Embedded FEC, DTX, and tonality analyzer state values. analyzerVal sits
 	// at the pointer/noscan boundary so its ~26 KB noscan tail and all scalar
@@ -244,7 +232,13 @@ type Encoder struct {
 // sample rates fall back to 48 kHz; 96 kHz is retained when QEXT is enabled.
 // Channel counts below one select mono, and counts above two select stereo.
 func NewEncoder(sampleRate, channels int) *Encoder {
-	e := &Encoder{}
+	return NewEncoderWithWorkspace(sampleRate, channels, new(Workspace))
+}
+
+// NewEncoderWithWorkspace is NewEncoder with ws as the encoder's per-packet
+// scratch. See Workspace for when encoders may share one.
+func NewEncoderWithWorkspace(sampleRate, channels int, ws *Workspace) *Encoder {
+	e := &Encoder{Workspace: ws}
 	e.Init(sampleRate, channels)
 	return e
 }
@@ -252,6 +246,9 @@ func NewEncoder(sampleRate, channels int) *Encoder {
 // Init initializes e in place for sampleRate and channels so callers can embed
 // encoder.Encoder inline without a separate heap allocation.
 func (e *Encoder) Init(sampleRate, channels int) {
+	if e.Workspace == nil {
+		e.Workspace = new(Workspace)
+	}
 	switch sampleRate {
 	case 8000, 12000, 16000, 24000, 48000:
 	case 96000:
@@ -467,30 +464,16 @@ func (e *Encoder) EncodeShortMixedWithAnalysisMaxBytes(pcm []float32, frameSize 
 }
 
 func (e *Encoder) prepareOpusResInput(pcm []float32) []opusRes {
-	// Back all frame-sized DC/delay scratch buffers with one reusable arena.
-	// pcm is already in the opusRes (float32) domain and is never mutated by
+	// Back the packet-sized DC and delay scratch with one reusable arena. pcm is
+	// already in the opusRes (float32) domain and is never mutated by
 	// encodeOpusResWithAnalysisMaxBytes, so return it directly without copying.
 	if len(pcm) > 0 {
 		ch := max(int(e.channels), 1)
 		sr := int(e.sampleRate)
-		encBufLen := (sr / 100) * ch
-		prefillLen := (sr / 400) * ch
-		need := 2*len(pcm) + prefillLen
-		carveDelay := len(e.delayBuffer) == 0 && encBufLen > 0
-		if carveDelay {
-			need += encBufLen
+		if n := (sr / 100) * ch; len(e.delayBuffer) == 0 && n > 0 {
+			e.delayBuffer = make([]opusRes, n)
 		}
-		if e.pcmBump.Cap() < need {
-			e.pcmBump.Ensure(need)
-			e.scratchDCPCM = e.pcmBump.AllocN(len(pcm))
-			e.scratchDelayedPCM = e.pcmBump.AllocN(len(pcm))
-			if prefillLen > 0 {
-				e.scratchTransitionPrefill = e.pcmBump.AllocN(prefillLen)
-			}
-			if carveDelay {
-				e.delayBuffer = e.pcmBump.AllocN(encBufLen)
-			}
-		}
+		e.Workspace.reservePCM(len(pcm), (sr/400)*ch)
 	}
 	return pcm
 }

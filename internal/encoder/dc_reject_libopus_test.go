@@ -139,7 +139,7 @@ func TestDCRejectMatchesLibopus(t *testing.T) {
 				voipApp:           false,
 				floatInputExact:   true,
 				hpMem:             tc.initial,
-				scratchDCPCM:      make([]opusRes, tc.frameSize*tc.channels),
+				Workspace:         &Workspace{scratchDCPCM: make([]opusRes, tc.frameSize*tc.channels)},
 			}
 			for frame, input := range tc.frames {
 				enc.floatInputFrame = input
@@ -171,7 +171,7 @@ func TestDCRejectMatchesLibopus(t *testing.T) {
 				floatInputExact:   true,
 				floatInputFrame:   tc.frames[0],
 				hpMem:             tc.initial,
-				scratchDCPCM:      make([]opusRes, tc.frameSize*tc.channels),
+				Workspace:         &Workspace{scratchDCPCM: make([]opusRes, tc.frameSize*tc.channels)},
 			}
 			_ = allocEnc.preprocessInputHPFrame(tc.frames[0], tc.frameSize, ModeSILK, 0)
 			if allocs := testing.AllocsPerRun(100, func() {

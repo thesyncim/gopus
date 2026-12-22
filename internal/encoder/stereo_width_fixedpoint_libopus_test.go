@@ -71,7 +71,7 @@ func TestFixedStereoWidthAndModeThresholdMatchesLibopus(t *testing.T) {
 		if n := reader.Count(frames); n != frames {
 			t.Fatalf("%s frames=%d want=%d", tc.name, n, frames)
 		}
-		e := &Encoder{channels: 2, sampleRate: int32(tc.rate)}
+		e := &Encoder{Workspace: new(Workspace), channels: 2, sampleRate: int32(tc.rate)}
 		e.fixedInputActive = true
 		for f, pcm := range inputs[c] {
 			e.fixedRawRes = pcm

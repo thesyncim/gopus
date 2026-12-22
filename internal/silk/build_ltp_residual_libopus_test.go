@@ -75,7 +75,7 @@ func TestBuildLTPResidualLinkedKernelDiagnostic(t *testing.T) {
 			t.Fatalf("case %s Go operands: %v", tc.name, err)
 		}
 
-		encoder := &Encoder{lpcOrder: int32(tc.oracle.preLength)}
+		encoder := &Encoder{EncodeWorkspace: NewEncodeWorkspace(), lpcOrder: int32(tc.oracle.preLength)}
 		goResidual := encoder.buildLTPResidual(
 			tc.rawPitchBuffer,
 			tc.oracle.frameStart,

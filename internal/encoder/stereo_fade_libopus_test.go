@@ -78,7 +78,7 @@ func TestStereoFadeMatchesLibopus(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Run(tc.name, func(t *testing.T) {
-			e := &Encoder{channels: 2, sampleRate: int32(tc.sampleRate)}
+			e := &Encoder{Workspace: new(Workspace), channels: 2, sampleRate: int32(tc.sampleRate)}
 			got := append([]opusRes(nil), inputs[i]...)
 			e.applyStereoFade(got, tc.prevWidth, tc.nextWidth)
 			for j := range got {
@@ -181,7 +181,7 @@ func TestStereoWidthComputation(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Run(tc.name, func(t *testing.T) {
-			e := &Encoder{channels: 2, sampleRate: int32(tc.rate), widthMem: initial[i]}
+			e := &Encoder{Workspace: new(Workspace), channels: 2, sampleRate: int32(tc.rate), widthMem: initial[i]}
 			for f, pcm := range inputs[i] {
 				width := e.computeStereoWidthForMode(pcm, tc.n)
 				m := e.widthMem

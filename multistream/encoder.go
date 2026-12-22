@@ -171,6 +171,8 @@ func NewEncoder(sampleRate, channels, streams, coupledStreams int, mapping []byt
 
 	// Create stream encoders
 	// First M encoders are stereo (coupled), remaining N-M are mono
+	// Streams are encoded one after another, so they share one workspace.
+	workspace := new(encoder.Workspace)
 	encoders := make([]*encoder.Encoder, streams)
 	for i := range streams {
 		var chans int
@@ -179,7 +181,7 @@ func NewEncoder(sampleRate, channels, streams, coupledStreams int, mapping []byt
 		} else {
 			chans = 1 // Uncoupled stream = mono
 		}
-		streamEnc := encoder.NewEncoder(sampleRate, chans)
+		streamEnc := encoder.NewEncoderWithWorkspace(sampleRate, chans, workspace)
 		// Match libopus multistream defaults: VBR enabled with constraint on.
 		streamEnc.SetVBRConstraint(true)
 		encoders[i] = streamEnc
@@ -203,7 +205,7 @@ func NewEncoder(sampleRate, channels, streams, coupledStreams int, mapping []byt
 		mappingFamily:    mappingFamily,
 		lfeStream:        lfeStream,
 		streamBitrates:   make([]int, streams),
-		surroundAnalysis: newSurroundAnalysisState(channels, streams),
+		surroundAnalysis: newSurroundAnalysisState(channels, streams, workspace),
 	}
 	enc.applyLFEFlags()
 	return enc, nil

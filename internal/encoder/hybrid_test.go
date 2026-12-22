@@ -195,7 +195,7 @@ func TestGainFadeMatchesLibopus(t *testing.T) {
 	}
 	for i, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			e := &Encoder{channels: int32(tc.channels), sampleRate: int32(tc.sampleRate), prevHBGain: tc.g1}
+			e := &Encoder{Workspace: new(Workspace), channels: int32(tc.channels), sampleRate: int32(tc.sampleRate), prevHBGain: tc.g1}
 			got := append([]opusRes(nil), inputs[i]...)
 			e.applyGainFade(got, tc.g1, tc.g2)
 			for j := range got {
@@ -213,7 +213,7 @@ func TestGainFadeMatchesLibopus(t *testing.T) {
 // through untouched once prev_HB_gain has reset.
 func TestUnityHBGainFadeAfterHybrid(t *testing.T) {
 	const prev = opusVal16(0.8203125)
-	e := &Encoder{channels: 1, sampleRate: 48000, prevHBGain: prev}
+	e := &Encoder{Workspace: new(Workspace), channels: 1, sampleRate: 48000, prevHBGain: prev}
 	in := make([]opusRes, 960)
 	for i := range in {
 		in[i] = opusRes(float32(math.Cos(float64(i)*0.11)) * 0.5)

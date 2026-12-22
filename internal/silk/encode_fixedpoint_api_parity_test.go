@@ -439,7 +439,7 @@ func TestSILKEncodeFrameFIXLibopusParity(t *testing.T) {
 		t.Fatalf("no voiced frame in corpus; pitch/LTP path not exercised")
 	}
 
-	e := &Encoder{}
+	e := &Encoder{EncodeWorkspace: NewEncodeWorkspace()}
 	for i, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			st := &silkEncodeFrameFIXState{
@@ -959,7 +959,7 @@ func TestSILKEncodeFramePayloadFIXLibopusParity(t *testing.T) {
 		t.Fatalf("no voiced frame in corpus")
 	}
 
-	e := &Encoder{}
+	e := &Encoder{EncodeWorkspace: NewEncodeWorkspace()}
 	for i, c := range cases {
 		tc := c.silkFixedEncodeFrameCase
 		t.Run(tc.name, func(t *testing.T) {

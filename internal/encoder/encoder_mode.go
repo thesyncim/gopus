@@ -748,7 +748,7 @@ func (e *Encoder) commitMultiFrameSubframe(last bool) {
 // silk_mode controls of each frame.
 func (e *Encoder) ensureSILKEncoder() {
 	if e.silk == nil {
-		e.silk = silk.NewPacketEncoder(int(e.channels))
+		e.silk = silk.NewPacketEncoderWithWorkspace(int(e.channels), e.silkScratch())
 	}
 }
 
@@ -848,7 +848,7 @@ func (e *Encoder) celtUpsampleFactor() int {
 // (src/opus_encoder.c:2288-2295, 2478-2486, 2519-2526).
 func (e *Encoder) ensureCELTEncoder() {
 	if e.celtEncoder == nil {
-		e.celtEncoder = celt.NewEncoder(int(e.channels))
+		e.celtEncoder = celt.NewEncoderWithWorkspace(int(e.channels), &e.celtWorkspace)
 		configureCELTEncoderForSampleRate(e.celtEncoder, e.sampleRate)
 		e.celtEncoder.SetComplexity(int(e.complexity))
 		// Opus encoder already rounds input to the configured LSB depth.
