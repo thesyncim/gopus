@@ -31,6 +31,13 @@ type packetScratch struct {
 	extensionBuffer []byte
 }
 
+// reserve sizes the frame tables for any packet: one holds at most 48 frames.
+func (p *packetScratch) reserve() {
+	p.sizes(maxPacketExtensionFrames)
+	p.frameSlots(maxPacketExtensionFrames)
+	p.lengthSlots(maxPacketExtensionFrames)
+}
+
 func (p *packetScratch) sizes(n int) []int {
 	if cap(p.frameSizes) < n {
 		p.frameSizes = make([]int, n)

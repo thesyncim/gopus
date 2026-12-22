@@ -123,7 +123,12 @@ func NewDecoder(sampleRate, channels, streams, coupledStreams int, mapping []byt
 		outputChannels: channels,
 		streams:        streams,
 		coupledStreams: coupledStreams,
+		packetsScratch: make([][]byte, streams),
 	}
+	d.packetParser.reserve()
+	// Room for a TOC byte and one frame of the largest size in every reframed
+	// stream; longer multi-frame packets grow it.
+	d.reframeArena.Ensure((streams - 1) * (1 + maxOpusFrameBytes))
 	maxSamples := sampleRate * 3 / 25 // 120 ms
 	if err := d.scratch.Init(sampleRate, streamChannels(0, coupledStreams), maxSamples); err != nil {
 		return nil, err
