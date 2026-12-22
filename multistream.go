@@ -86,7 +86,6 @@ func NewMultistreamEncoder(sampleRate, channels, streams, coupledStreams int, ma
 	if err != nil {
 		return nil, err
 	}
-	maxSamples := sampleRate * 120 / 1000 * channels
 
 	mse := &MultistreamEncoder{
 		enc:                 enc,
@@ -95,13 +94,13 @@ func NewMultistreamEncoder(sampleRate, channels, streams, coupledStreams int, ma
 		frameSize:           int32(sampleRate / 50), // Default 20ms at the native rate
 		expertFrameDuration: ExpertFrameDurationArg,
 		application:         application,
-		scratchPCM32:        make([]float32, maxSamples),
 	}
 
 	// Apply application hint
 	if err := mse.applyApplication(application); err != nil {
 		return nil, err
 	}
+	mse.reserve()
 
 	return mse, nil
 }
@@ -124,7 +123,6 @@ func NewMultistreamEncoderDefault(sampleRate, channels int, application Applicat
 	if err != nil {
 		return nil, err
 	}
-	maxSamples := sampleRate * 120 / 1000 * channels
 
 	mse := &MultistreamEncoder{
 		enc:                 enc,
@@ -133,15 +131,25 @@ func NewMultistreamEncoderDefault(sampleRate, channels int, application Applicat
 		frameSize:           int32(sampleRate / 50), // Default 20ms at the native rate
 		expertFrameDuration: ExpertFrameDurationArg,
 		application:         application,
-		scratchPCM32:        make([]float32, maxSamples),
 	}
 
 	// Apply application hints
 	if err := mse.applyApplication(application); err != nil {
 		return nil, err
 	}
+	mse.reserve()
 
 	return mse, nil
+}
+
+// reserve sizes every buffer for the configured frame size, so that Encode and
+// its variants never allocate. It runs when the encoder is built and whenever a
+// control changes what a packet needs.
+func (e *MultistreamEncoder) reserve() {
+	if n := int(e.frameSize) * int(e.channels); cap(e.scratchPCM32) < n {
+		e.scratchPCM32 = make([]float32, n)
+	}
+	e.enc.Reserve(int(e.frameSize))
 }
 
 // MultistreamDecoder decodes Opus multistream packets into interleaved PCM. It

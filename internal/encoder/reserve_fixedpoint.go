@@ -2,7 +2,7 @@
 
 package encoder
 
-func (e *Encoder) reserveFixedShortScratch(frameSize, maxDataBytes int) {
+func (e *Encoder) reserveFixedCELT(frameSize, maxDataBytes int) {
 	if !e.celtFixedFrameSizeInScope(frameSize) {
 		return
 	}

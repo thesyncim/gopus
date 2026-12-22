@@ -147,20 +147,12 @@ func NewEncoder(cfg EncoderConfig) (*Encoder, error) {
 		internalRate = 48000
 	}
 
-	// Max frame size is 5760 samples (120ms at 48kHz) per channel.
-	// At 96 kHz API, scratchPCM32 must hold 2*5760 samples.
-	maxSamples := 5760 * cfg.Channels
-	if cfg.SampleRate == 96000 {
-		maxSamples = 2 * 5760 * cfg.Channels
-	}
-
 	enc := &Encoder{
 		sampleRate:          int32(cfg.SampleRate),
 		channels:            int32(cfg.Channels),
 		frameSize:           int32(internalRate / 50), // Default 20ms at the internal rate
 		expertFrameDuration: ExpertFrameDurationArg,
 		application:         cfg.Application,
-		scratchPCM32:        make([]float32, maxSamples),
 	}
 	enc.encVal.Init(cfg.SampleRate, cfg.Channels)
 	enc.enc = &enc.encVal
@@ -173,6 +165,17 @@ func NewEncoder(cfg EncoderConfig) (*Encoder, error) {
 	if cfg.SampleRate == 96000 {
 		init96kEncoder(enc)
 	}
+	enc.reserve()
 
 	return enc, nil
+}
+
+// reserve sizes every buffer for the configured frame size, so that Encode and
+// its variants never allocate. It runs when the encoder is built and whenever a
+// control changes what a packet needs.
+func (e *Encoder) reserve() {
+	if n := e.apiFrameSize() * int(e.channels); cap(e.scratchPCM32) < n {
+		e.scratchPCM32 = make([]float32, n)
+	}
+	e.enc.Reserve(e.apiFrameSize(), false)
 }

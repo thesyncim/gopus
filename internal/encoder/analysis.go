@@ -197,6 +197,24 @@ func downmixCap(v float32) float32 {
 	return 0
 }
 
+// reserve sizes the buffers downmixAndResample takes at the rates that do not
+// resample in place, for the longest analysis step, 20 ms.
+func (s *TonalityAnalysisState) reserve() {
+	n := int(s.Fs) / 50
+	switch s.Fs {
+	case 24000:
+	case 16000:
+		if cap(s.scratchResample3x) < 3*n {
+			s.scratchResample3x = make([]float32, 3*n)
+		}
+	default:
+		return
+	}
+	if cap(s.scratchMono) < n {
+		s.scratchMono = make([]float32, n)
+	}
+}
+
 // downmixAndResample is downmix_and_resample (src/analysis.c) driven by
 // downmix_float (src/opus_encoder.c) for interleaved float input and the
 // all-channel c2 == -2 layout. subframe and offset are 24 kHz lengths. It writes
