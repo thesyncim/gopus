@@ -487,16 +487,19 @@ func TestSILKDecoderResamplerBothOutputsMatchLibopusOracle(t *testing.T) {
 				resampler := NewLibopusResampler(record.fsIn, record.fsOut)
 				frameOut := len(record.frames[0]) * record.fsOut / record.fsIn
 				outFloat := make([]float32, frameOut)
-				outInt := make([]int16, frameOut)
+				var outInt []int16
 				inputFloat := make([]float32, len(record.frames[0]))
 				process := func(frame []int16) int {
 					if !floatInput {
-						return resampler.ProcessInt16IntoBoth(frame, outFloat, outInt)
+						outInt = resampler.ResampleInt16(frame)
+						return WriteInt16AsFloat32(outFloat, outInt)
 					}
 					for i, sample := range frame {
 						inputFloat[i] = float32(sample) * (1.0 / 32768.0)
 					}
-					return resampler.ProcessIntoBoth(inputFloat, outFloat, outInt)
+					n := resampler.ProcessInto(inputFloat, outFloat)
+					outInt = resampler.scratchOut[:n]
+					return n
 				}
 				for frameIdx, frame := range record.frames {
 					if n := process(frame); n != frameOut {
@@ -770,8 +773,7 @@ func TestDownsamplingResamplerZeroStateMatchesFreshResampler(t *testing.T) {
 	for i := range warm {
 		warm[i] = float32((i%31)-15) / 31.0
 	}
-	warmOut := make([]float32, 160)
-	dirty.ProcessInto(warm, warmOut)
+	dirty.Process(warm)
 
 	dirty.SetState(DownsamplingResamplerState{})
 
@@ -782,8 +784,8 @@ func TestDownsamplingResamplerZeroStateMatchesFreshResampler(t *testing.T) {
 
 	got := make([]float32, 160)
 	want := make([]float32, 160)
-	nGot := dirty.ProcessInto(in, got)
-	nWant := fresh.ProcessInto(in, want)
+	nGot := copy(got, dirty.Process(in))
+	nWant := copy(want, fresh.Process(in))
 	if nGot != nWant {
 		t.Fatalf("output len=%d want=%d", nGot, nWant)
 	}
@@ -794,13 +796,13 @@ func TestDownsamplingResamplerZeroStateMatchesFreshResampler(t *testing.T) {
 	}
 }
 
-// TestResampleStereoInt16MatchesProcessInt16Into checks that resampling both
-// channels with ResampleStereoInt16 and interleaving them with
+// TestResampleInt16InterleavedMatchesProcessInt16Into checks that resampling both
+// channels with ResampleInt16 and interleaving them with
 // InterleaveInt16AsFloat32 matches ProcessInt16Into per channel followed by an
 // interleave, sample for sample and across calls, and allocates nothing.
-func TestResampleStereoInt16MatchesProcessInt16Into(t *testing.T) {
+func TestResampleInt16InterleavedMatchesProcessInt16Into(t *testing.T) {
 	rng := rand.New(rand.NewSource(0x5e7e))
-	for _, rates := range [][2]int{{8000, 8000}, {16000, 16000}, {8000, 12000}, {12000, 24000}, {16000, 24000}, {16000, 48000}, {8000, 48000}, {12000, 48000}} {
+	for _, rates := range [][2]int{{8000, 8000}, {16000, 16000}, {8000, 12000}, {12000, 24000}, {16000, 24000}, {16000, 48000}, {8000, 48000}, {12000, 48000}, {12000, 8000}, {16000, 8000}, {16000, 12000}} {
 		fsIn, fsOut := rates[0], rates[1]
 		gotL, gotR := NewLibopusResampler(fsIn, fsOut), NewLibopusResampler(fsIn, fsOut)
 		wantL, wantR := NewLibopusResampler(fsIn, fsOut), NewLibopusResampler(fsIn, fsOut)
@@ -815,10 +817,7 @@ func TestResampleStereoInt16MatchesProcessInt16Into(t *testing.T) {
 				left[i] = int16(rng.Uint32())
 				right[i] = int16(rng.Uint32())
 			}
-			outL, outR, ok := ResampleStereoInt16(gotL, gotR, left, right)
-			if !ok {
-				t.Fatalf("%d->%d: ResampleStereoInt16 declined an upsampling configuration", fsIn, fsOut)
-			}
+			outL, outR := gotL.ResampleInt16(left), gotR.ResampleInt16(right)
 			m := min(len(outL), len(outR))
 			got := make([]float32, 2*m)
 			InterleaveInt16AsFloat32(got, outL[:m], outR[:m])
@@ -840,13 +839,32 @@ func TestResampleStereoInt16MatchesProcessInt16Into(t *testing.T) {
 		right := make([]int16, fsIn/100)
 		dst := make([]float32, 2*fsOut/100)
 		if allocs := testing.AllocsPerRun(100, func() {
-			outL, outR, _ := ResampleStereoInt16(gotL, gotR, left, right)
+			outL, outR := gotL.ResampleInt16(left), gotR.ResampleInt16(right)
 			InterleaveInt16AsFloat32(dst, outL, outR)
 		}); allocs != 0 {
 			t.Fatalf("%d->%d: %v allocs per run, want 0", fsIn, fsOut, allocs)
 		}
 	}
-	if _, _, ok := ResampleStereoInt16(NewLibopusResampler(48000, 16000), NewLibopusResampler(48000, 16000), make([]int16, 480), make([]int16, 480)); ok {
-		t.Fatal("ResampleStereoInt16 accepted a down_FIR configuration")
+}
+
+// NewDownsamplingResampler returns the encoder's down_FIR stage on its own.
+func NewDownsamplingResampler(fsIn, fsOut int) *DownsamplingResampler {
+	r := &DownsamplingResampler{}
+	r.init(fsIn, fsOut, true)
+	return r
+}
+
+// Process resamples in, zero-padded to 1 ms when shorter.
+func (r *DownsamplingResampler) Process(in []float32) []float32 {
+	inInt := make([]int16, max(len(in), int(r.fsInKHz)))
+	for i, v := range in {
+		inInt[i] = float32ToInt16(v)
 	}
+	outInt := make([]int16, int64(len(in))*int64(r.fsOutKHz)/int64(r.fsInKHz))
+	r.processWithDelay(outInt, inInt)
+	out := make([]float32, len(outInt))
+	for i, v := range outInt {
+		out[i] = float32(v) / 32768.0
+	}
+	return out
 }

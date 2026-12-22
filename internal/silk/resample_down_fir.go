@@ -74,8 +74,6 @@ type DownsamplingResampler struct {
 	firCoefs   []int16 // Just the FIR coefficients (after AR2)
 	delayBuf   []int16
 	scratchBuf []int32
-	scratchIn  []int16 // ProcessInto: input int16 conversion
-	scratchOut []int16 // ProcessInto: output int16 buffer
 
 	// --- Pointer-free (noscan) tail ---
 	sIIR        [2]int32
@@ -124,22 +122,6 @@ func (r *DownsamplingResampler) SetState(s DownsamplingResamplerState) {
 	if len(s.delayBuf) > 0 && len(r.delayBuf) >= len(s.delayBuf) {
 		copy(r.delayBuf, s.delayBuf)
 	}
-}
-
-// NewDownsamplingResampler creates a new downsampling resampler for encoder mode.
-// Supports: 48kHz -> 8/12/16 kHz, 24kHz -> 8/12/16 kHz, etc.
-func NewDownsamplingResampler(fsIn, fsOut int) *DownsamplingResampler {
-	return newDownsamplingResampler(fsIn, fsOut, true)
-}
-
-func newDecoderDownsamplingResampler(fsIn, fsOut int) *DownsamplingResampler {
-	return newDownsamplingResampler(fsIn, fsOut, false)
-}
-
-func newDownsamplingResampler(fsIn, fsOut int, forEncoder bool) *DownsamplingResampler {
-	r := &DownsamplingResampler{}
-	r.init(fsIn, fsOut, forEncoder)
-	return r
 }
 
 // init is the down_FIR branch of silk_resampler_init (silk/resampler.c): it
@@ -247,11 +229,15 @@ func (r *DownsamplingResampler) CopyFrom(src *DownsamplingResampler) {
 	r.coefs = src.coefs
 	r.firCoefs = src.firCoefs
 	if len(r.sFIR) != len(src.sFIR) {
-		r.sFIR = make([]int32, len(src.sFIR))
+		r.sFIR = r.sFIRBuf[:len(src.sFIR)]
 	}
 	copy(r.sFIR, src.sFIR)
 	if len(r.delayBuf) != len(src.delayBuf) {
-		r.delayBuf = make([]int16, len(src.delayBuf))
+		if len(src.delayBuf) <= len(r.delayBufArr) {
+			r.delayBuf = r.delayBufArr[:len(src.delayBuf)]
+		} else {
+			r.delayBuf = make([]int16, len(src.delayBuf))
+		}
 	}
 	copy(r.delayBuf, src.delayBuf)
 }
@@ -274,97 +260,6 @@ func rateIDEnc(rate int) int {
 	default:
 		return -1
 	}
-}
-
-// Process resamples input samples and returns output samples.
-func (r *DownsamplingResampler) Process(in []float32) []float32 {
-	// Convert float32 to int16
-	inInt := make([]int16, len(in))
-	for i, v := range in {
-		inInt[i] = float32ToInt16(v)
-	}
-	if len(inInt) < int(r.fsInKHz) {
-		padded := make([]int16, r.fsInKHz)
-		copy(padded, inInt)
-		inInt = padded
-	}
-
-	// Calculate output length
-	outLen := int(int64(len(in)) * int64(r.fsOutKHz) / int64(r.fsInKHz))
-	outInt := make([]int16, outLen)
-
-	// Process with libopus-style delay handling
-	r.processWithDelay(outInt, inInt)
-
-	// Convert back to float32
-	out := make([]float32, len(outInt))
-	for i, v := range outInt {
-		out[i] = float32(v) / 32768.0
-	}
-	return out
-}
-
-// ProcessInto resamples into a pre-allocated buffer.
-func (r *DownsamplingResampler) ProcessInto(in []float32, out []float32) int {
-	// Convert float32 to int16 using scratch buffer
-	inNeeded := max(len(in), int(r.fsInKHz))
-	if cap(r.scratchIn) < inNeeded {
-		r.scratchIn = make([]int16, inNeeded)
-	}
-	inInt := r.scratchIn[:inNeeded]
-	for i, v := range in {
-		inInt[i] = float32ToInt16(v)
-	}
-	if len(in) < int(r.fsInKHz) {
-		clear(inInt[len(in):])
-	}
-
-	// Calculate output length
-	outLen := min(int(int64(len(in))*int64(r.fsOutKHz)/int64(r.fsInKHz)), len(out))
-	if cap(r.scratchOut) < outLen {
-		r.scratchOut = make([]int16, outLen)
-	}
-	outInt := r.scratchOut[:outLen]
-
-	// Process with libopus-style delay handling
-	r.processWithDelay(outInt, inInt)
-
-	// Convert back to float32
-	for i := 0; i < outLen && i < len(outInt); i++ {
-		out[i] = float32(outInt[i]) / 32768.0
-	}
-	return outLen
-}
-
-// ProcessInt16Into resamples int16 input into the pre-allocated float32 buffer
-// out and returns the number of samples written. It mirrors ProcessInto but
-// takes the input directly as int16, avoiding a float conversion on the way in.
-func (r *DownsamplingResampler) ProcessInt16Into(in []int16, out []float32) int {
-	if len(in) == 0 {
-		return 0
-	}
-	inLen := len(in)
-	inNeeded := max(inLen, int(r.fsInKHz))
-	var inInt []int16
-	if inNeeded == len(in) {
-		inInt = in
-	} else {
-		if cap(r.scratchIn) < inNeeded {
-			r.scratchIn = make([]int16, inNeeded)
-		}
-		inInt = r.scratchIn[:inNeeded]
-		clear(inInt)
-		copy(inInt, in)
-		inLen = inNeeded
-	}
-
-	outLen := min(int(int64(inLen)*int64(r.fsOutKHz)/int64(r.fsInKHz)), len(out))
-	if cap(r.scratchOut) < outLen {
-		r.scratchOut = make([]int16, outLen)
-	}
-	outInt := r.scratchOut[:outLen]
-	r.processWithDelay(outInt, inInt)
-	return writeInt16AsFloat32(out, outInt)
 }
 
 // processWithDelay matches libopus silk_resampler() for encoder downsampling.

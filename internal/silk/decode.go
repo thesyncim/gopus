@@ -85,7 +85,7 @@ func (d *Decoder) DecodeFrameRaw(
 	}
 
 	// Convert to float32 WITHOUT delay compensation.
-	// The caller handles sMid buffering via BuildMonoResamplerInput.
+	// The caller handles sMid buffering before resampling.
 	var output []float32
 	if d.scratchOutput != nil && len(d.scratchOutput) >= len(outInt16) {
 		output = d.scratchOutput[:len(outInt16)]
@@ -161,19 +161,9 @@ func (d *Decoder) DecodeStereoFrameToMono(
 	bandwidth Bandwidth,
 	duration FrameDuration,
 	vadFlag bool,
-) ([]float32, error) {
-	midNative, _, err := d.decodeStereoMidNative(rd, bandwidth, duration, vadFlag)
-	if err != nil {
-		return nil, err
-	}
-	if cap(d.stereoMidFloat) < len(midNative) {
-		d.stereoMidFloat = make([]float32, len(midNative))
-	}
-	mid := d.stereoMidFloat[:len(midNative)]
-	for i, v := range midNative {
-		mid[i] = float32(v) / 32768.0
-	}
-	return mid, nil
+) ([]int16, error) {
+	mid, _, err := d.decodeStereoMidNative(rd, bandwidth, duration, vadFlag)
+	return mid, err
 }
 
 // DecodeStereoFrame decodes a SILK stereo frame from the bitstream.

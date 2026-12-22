@@ -150,37 +150,24 @@ func (d *Decoder) DecodeFECInto(
 		// retained state when stereo_to_mono is set. This preserves the right
 		// channel's filter history from the preceding coded stereo frames.
 		rightResampler := d.GetResamplerForChannel(bandwidth, 1)
-		leftScratch, rightScratch, ok := d.stereoFloat32Scratch(frameSizeSamples)
-		if !ok {
-			return 0, ErrDecodeFailed
-		}
 		for f := range framesPerPacket {
 			start := f * frameLength
 			end := min(start+frameLength, len(outInt16))
 			frameNative := outInt16[start:end]
 			resamplerInput := d.BuildMonoResamplerInputInt16(frameNative)
-			nLeft := resampler.ProcessInt16Into(resamplerInput, leftScratch)
-			n := nLeft
+			outL := resampler.ResampleInt16(resamplerInput)
+			outR := outL
 			if f == 0 {
 				// opus_decode_frame calls silk_Decode once per 20 ms SILK chunk.
 				// Its first transition call sees nChannelsInternal==2; the call
 				// then stores 1, so later chunks duplicate the left result.
-				nRight := rightResampler.ProcessInt16Into(resamplerInput, rightScratch)
-				if nRight < n {
-					n = nRight
-				}
+				outR = rightResampler.ResampleInt16(resamplerInput)
 			}
-			if n < 0 || (outputOffset+n)*2 > len(output) {
+			n := min(len(outL), len(outR))
+			if (outputOffset+n)*2 > len(output) {
 				return 0, ErrDecodeFailed
 			}
-			for i := range n {
-				output[(outputOffset+i)*2] = leftScratch[i]
-				right := leftScratch[i]
-				if f == 0 {
-					right = rightScratch[i]
-				}
-				output[(outputOffset+i)*2+1] = right
-			}
+			InterleaveInt16AsFloat32(output[outputOffset*2:(outputOffset+n)*2], outL[:n], outR[:n])
 			outputOffset += n
 		}
 		outputOffset *= 2
@@ -198,12 +185,7 @@ func (d *Decoder) DecodeFECInto(
 	}
 	// Expand mono output when C reuses the left-channel resampler state.
 	if outputChannels == 2 && !stereo && !stereoToMono {
-		// Expand backward so the caller buffer is safe to reuse in place.
-		for i := outputOffset - 1; i >= 0; i-- {
-			s := output[i]
-			output[i*2] = s
-			output[i*2+1] = s
-		}
+		duplicateMonoInPlace(output, outputOffset)
 		outputOffset *= 2
 	}
 
@@ -333,10 +315,6 @@ func (d *Decoder) decodeStereoFECFrames(
 	if outputChannels == 2 {
 		leftResampler := d.GetResamplerForChannel(bandwidth, 0)
 		rightResampler := d.GetResamplerForChannel(bandwidth, 1)
-		leftScratch, rightScratch, ok := d.stereoFloat32Scratch(frameSizeSamples)
-		if !ok {
-			return 0, ErrDecodeFailed
-		}
 		outputSamples := 0
 		for f := range framesPerPacket {
 			start := f * frameLength
@@ -344,13 +322,13 @@ func (d *Decoder) decodeStereoFECFrames(
 			if frameLength <= 0 || end > totalLen {
 				return 0, ErrDecodeFailed
 			}
-			nLeft := leftResampler.ProcessInt16Into(leftNative[start:end], leftScratch[outputSamples:])
-			nRight := rightResampler.ProcessInt16Into(rightNative[start:end], rightScratch[outputSamples:])
-			n := min(nRight, nLeft)
-			if n < 0 || (outputSamples+n)*2 > len(output) {
+			outL := leftResampler.ResampleInt16(leftNative[start:end])
+			outR := rightResampler.ResampleInt16(rightNative[start:end])
+			n := min(len(outL), len(outR))
+			if (outputSamples+n)*2 > len(output) {
 				return 0, ErrDecodeFailed
 			}
-			interleaveStereoFloat32(output[outputSamples*2:(outputSamples+n)*2], leftScratch[outputSamples:outputSamples+n], rightScratch[outputSamples:outputSamples+n])
+			InterleaveInt16AsFloat32(output[outputSamples*2:(outputSamples+n)*2], outL[:n], outR[:n])
 			outputSamples += n
 		}
 		outputLen = outputSamples * 2

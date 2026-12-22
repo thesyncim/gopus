@@ -61,8 +61,6 @@ type Decoder struct {
 	fixedHighband    FixedHybridHighband
 	fixedRangeClone  rangecoding.Decoder
 	scratchSilkInt16 []int16
-	scratchSilkL     []int16
-	scratchSilkR     []int16
 
 	// --- Pointer-free (noscan) tail ---
 
@@ -344,146 +342,77 @@ func (d *Decoder) decodeFrameWithHookFloat32(rd *rangecoding.Decoder, frameSize 
 	}
 	silkUpsampled := out
 
-	// Scratch buffer for resampler output (float32)
-	scratchF32L := d.silkDecoder.GetResamplerScratch(frameSizeAPI)
-	scratchF32R := d.silkDecoder.GetResamplerScratchR(frameSizeAPI)
-
 	// When the FIXED_POINT integer hybrid path is active, capture the resampled
 	// int16 SILK lowband (the pre-INT16TORES value libopus' silk_Decode emits)
 	// interleaved by channel, so the integer CELT highband can accumulate onto
-	// the exact opus_res lowband. The per-channel int16 resampler output is
-	// produced for free alongside the float32 conversion.
+	// the exact opus_res lowband.
 	captureFixed := d.fixedHighband != nil
-	var i16L, i16R []int16
+	var lowbandI16 []int16
 	if captureFixed {
-		i16L, i16R = d.fixedSilkInt16Scratch(frameSizeAPI)
+		lowbandI16 = d.fixedSilkInt16Scratch(totalSamples)
 		d.filledSilkInt16 = 0
 	}
 
-	filledSilkSamples := 0
-	if packetStereo {
-		if d.channels == 1 {
-			mid, err := d.silkDecoder.DecodeStereoFrameToMono(
-				rd,
-				silk.BandwidthWideband, // Always WB for hybrid
-				silkDuration,
-				true,
-			)
-			if err != nil {
-				return nil, err
-			}
-			resamplerInput := d.silkDecoder.BuildMonoResamplerInput(mid)
-			var nL int
-			if captureFixed {
-				nL = leftResampler.ProcessIntoBoth(resamplerInput, silkUpsampled, i16L)
-			} else {
-				nL = leftResampler.ProcessInto(resamplerInput, silkUpsampled)
-			}
-			filledSilkSamples = min(nL, totalSamples)
-			if captureFixed {
-				d.filledSilkInt16 = copyInterleaveMono(d.scratchSilkInt16, i16L, filledSilkSamples)
-			}
-		} else {
-			silkOutputL, silkOutputR, ok := d.silkDecoder.GetStereoInt16Scratch(silkSamples)
-			if !ok {
-				return nil, ErrDecodeFailed
-			}
-			nNative, err := d.silkDecoder.DecodeStereoFrameInt16Into(
-				rd,
-				silk.BandwidthWideband, // Always WB for hybrid
-				silkDuration,
-				true,
-				silkOutputL,
-				silkOutputR,
-			)
-			if err != nil {
-				return nil, err
-			}
-			var outL, outR []int16
-			direct := false
-			if !captureFixed {
-				outL, outR, direct = silk.ResampleStereoInt16(leftResampler, rightResampler, silkOutputL[:nNative], silkOutputR[:nNative])
-			}
-			if direct {
-				n := min(len(outL), len(outR), totalSamples/2)
-				silk.InterleaveInt16AsFloat32(silkUpsampled, outL[:n], outR[:n])
-				filledSilkSamples = 2 * n
-			} else {
-				var nL, nR int
-				if captureFixed {
-					nL = leftResampler.ProcessInt16IntoBoth(silkOutputL[:nNative], scratchF32L, i16L)
-					nR = rightResampler.ProcessInt16IntoBoth(silkOutputR[:nNative], scratchF32R, i16R)
-				} else {
-					nL = leftResampler.ProcessInt16Into(silkOutputL[:nNative], scratchF32L)
-					nR = rightResampler.ProcessInt16Into(silkOutputR[:nNative], scratchF32R)
-				}
-				n := min(nR, nL)
-				for i := 0; i < n && i*2+1 < totalSamples; i++ {
-					silkUpsampled[i*2] = scratchF32L[i]
-					silkUpsampled[i*2+1] = scratchF32R[i]
-				}
-				filledSilkSamples = min(n*2, totalSamples)
-				if captureFixed {
-					d.filledSilkInt16 = copyInterleaveStereo(d.scratchSilkInt16, i16L, i16R, filledSilkSamples)
-				}
-			}
+	// outL and outR are the resampled channels; outR is outL when one coded
+	// channel feeds both outputs.
+	var outL, outR []int16
+	if packetStereo && channels == 2 {
+		silkOutputL, silkOutputR, ok := d.silkDecoder.GetStereoInt16Scratch(silkSamples)
+		if !ok {
+			return nil, ErrDecodeFailed
 		}
-	} else {
-		// Use int16-native SILK decode/resampler path for hot hybrid decode.
-		silkOutput, err := d.silkDecoder.DecodeFrameRawInt16(
+		nNative, err := d.silkDecoder.DecodeStereoFrameInt16Into(
 			rd,
-			silk.BandwidthWideband,
+			silk.BandwidthWideband, // Always WB for hybrid
 			silkDuration,
 			true,
+			silkOutputL,
+			silkOutputR,
 		)
 		if err != nil {
 			return nil, err
 		}
+		outL = leftResampler.ResampleInt16(silkOutputL[:nNative])
+		outR = rightResampler.ResampleInt16(silkOutputR[:nNative])
+	} else {
+		var silkOutput []int16
+		var err error
+		if packetStereo {
+			silkOutput, err = d.silkDecoder.DecodeStereoFrameToMono(rd, silk.BandwidthWideband, silkDuration, true)
+		} else {
+			silkOutput, err = d.silkDecoder.DecodeFrameRawInt16(rd, silk.BandwidthWideband, silkDuration, true)
+		}
+		if err != nil {
+			return nil, err
+		}
 		resamplerInput := d.silkDecoder.BuildMonoResamplerInputInt16(silkOutput)
-		dst := scratchF32L
-		if d.channels == 1 {
-			dst = silkUpsampled
+		outL = leftResampler.ResampleInt16(resamplerInput)
+		outR = outL
+		if channels == 2 && stereoToMono {
+			outR = rightResampler.ResampleInt16(resamplerInput)
 		}
-		var nL int
+	}
+
+	filledSilkSamples := 0
+	if channels == 2 {
+		n := min(len(outL), len(outR), frameSizeAPI)
+		outL, outR = outL[:n], outR[:n]
+		filledSilkSamples = 2 * n
+		silk.InterleaveInt16AsFloat32(silkUpsampled[:filledSilkSamples], outL, outR)
 		if captureFixed {
-			nL = leftResampler.ProcessInt16IntoBoth(resamplerInput, dst, i16L)
-		} else {
-			nL = leftResampler.ProcessInt16Into(resamplerInput, dst)
-		}
-		if d.channels == 2 {
-			if stereoToMono {
-				var nR int
-				if captureFixed {
-					nR = rightResampler.ProcessInt16IntoBoth(resamplerInput, scratchF32R, i16R)
-				} else {
-					nR = rightResampler.ProcessInt16Into(resamplerInput, scratchF32R)
-				}
-				n := min(nR, nL)
-				for i := 0; i < n && i*2+1 < totalSamples; i++ {
-					silkUpsampled[i*2] = scratchF32L[i]
-					silkUpsampled[i*2+1] = scratchF32R[i]
-				}
-				filledSilkSamples = min(n*2, totalSamples)
-				if captureFixed {
-					d.filledSilkInt16 = copyInterleaveStereo(d.scratchSilkInt16, i16L, i16R, filledSilkSamples)
-				}
-			} else {
-				for i := 0; i < nL && i*2+1 < totalSamples; i++ {
-					val := scratchF32L[i]
-					silkUpsampled[i*2] = val
-					silkUpsampled[i*2+1] = val
-				}
-				filledSilkSamples = min(nL*2, totalSamples)
-				if captureFixed {
-					d.filledSilkInt16 = copyInterleaveStereoDup(d.scratchSilkInt16, i16L, filledSilkSamples)
-				}
-			}
-		} else {
-			filledSilkSamples = min(nL, totalSamples)
-			if captureFixed {
-				d.filledSilkInt16 = copyInterleaveMono(d.scratchSilkInt16, i16L, filledSilkSamples)
+			for i, l := range outL {
+				lowbandI16[2*i] = l
+				lowbandI16[2*i+1] = outR[i]
 			}
 		}
+	} else {
+		filledSilkSamples = silk.WriteInt16AsFloat32(silkUpsampled, outL)
+		if captureFixed {
+			copy(lowbandI16, outL[:filledSilkSamples])
+		}
+	}
+	if captureFixed {
+		d.filledSilkInt16 = filledSilkSamples
 	}
 	if filledSilkSamples < totalSamples {
 		clear(silkUpsampled[filledSilkSamples:totalSamples])
@@ -530,68 +459,13 @@ func (d *Decoder) decodeFrameWithHookFloat32(rd *rangecoding.Decoder, frameSize 
 	return out, nil
 }
 
-// fixedSilkInt16Scratch returns per-channel int16 resampler-output scratch
-// buffers (left, right) sized for frameSizeAPI API-rate samples, and ensures
-// d.scratchSilkInt16 can hold the interleaved result for all channels.
-func (d *Decoder) fixedSilkInt16Scratch(frameSizeAPI int) (left, right []int16) {
-	channels := int(d.channels)
-	if cap(d.scratchSilkInt16) < frameSizeAPI*channels {
-		d.scratchSilkInt16 = make([]int16, frameSizeAPI*channels)
+// fixedSilkInt16Scratch returns d.scratchSilkInt16 resized to n samples.
+func (d *Decoder) fixedSilkInt16Scratch(n int) []int16 {
+	if cap(d.scratchSilkInt16) < n {
+		d.scratchSilkInt16 = make([]int16, n)
 	}
-	d.scratchSilkInt16 = d.scratchSilkInt16[:frameSizeAPI*channels]
-	if cap(d.scratchSilkL) < frameSizeAPI {
-		d.scratchSilkL = make([]int16, frameSizeAPI)
-	}
-	d.scratchSilkL = d.scratchSilkL[:frameSizeAPI]
-	if channels == 2 {
-		if cap(d.scratchSilkR) < frameSizeAPI {
-			d.scratchSilkR = make([]int16, frameSizeAPI)
-		}
-		d.scratchSilkR = d.scratchSilkR[:frameSizeAPI]
-		return d.scratchSilkL, d.scratchSilkR
-	}
-	return d.scratchSilkL, nil
-}
-
-// copyInterleaveMono writes the first filled mono samples from src into dst and
-// returns filled.
-func copyInterleaveMono(dst, src []int16, filled int) int {
-	if filled > len(src) {
-		filled = len(src)
-	}
-	if filled > len(dst) {
-		filled = len(dst)
-	}
-	copy(dst[:filled], src[:filled])
-	return filled
-}
-
-// copyInterleaveStereo interleaves filled (total, L+R) samples from the
-// per-channel left/right slices into dst and returns filled.
-func copyInterleaveStereo(dst, left, right []int16, filled int) int {
-	n := filled / 2
-	for i := range n {
-		if i >= len(left) || i >= len(right) || 2*i+1 >= len(dst) {
-			return 2 * i
-		}
-		dst[2*i] = left[i]
-		dst[2*i+1] = right[i]
-	}
-	return 2 * n
-}
-
-// copyInterleaveStereoDup interleaves a duplicated-mono lowband (left used for
-// both channels) into dst for filled total samples and returns filled.
-func copyInterleaveStereoDup(dst, left []int16, filled int) int {
-	n := filled / 2
-	for i := range n {
-		if i >= len(left) || 2*i+1 >= len(dst) {
-			return 2 * i
-		}
-		dst[2*i] = left[i]
-		dst[2*i+1] = left[i]
-	}
-	return 2 * n
+	d.scratchSilkInt16 = d.scratchSilkInt16[:n]
+	return d.scratchSilkInt16
 }
 
 // ensureSilkUpsampled returns a pre-allocated buffer for SILK upsampled output.
