@@ -139,7 +139,8 @@ type streamState struct {
 	sampleRate            int32
 	channels              int32
 	lastMode              int32
-	lastBandwidth         int32
+	lastBandwidth         int32 // bandwidth of the last coded frame; drives concealment
+	packetBandwidth       int32 // TOC bandwidth of the last packet (OPUS_GET_BANDWIDTH)
 	lastPacketStereo      bool
 	haveDecoded           bool
 	prevRedundancy        bool
@@ -186,6 +187,7 @@ func (d *streamState) init(sampleRate, channels int) {
 	d.channels = int32(channels)
 	d.lastMode = streamModeHybrid
 	d.lastBandwidth = int32(types.BandwidthFullband)
+	d.packetBandwidth = int32(types.BandwidthFullband)
 	d.lastFrameSize = int32(sampleRate / 50)
 	d.lastTOCFrameSize = int32(sampleRate / 400)
 	d.silkDecVal.Init()
@@ -256,6 +258,7 @@ func (d *streamState) Reset() {
 	d.silkDec.Reset()
 	d.lastMode = streamModeHybrid
 	d.lastBandwidth = int32(types.BandwidthFullband)
+	d.packetBandwidth = int32(types.BandwidthFullband)
 	d.lastPacketStereo = false
 	d.haveDecoded = false
 	d.prevRedundancy = false
@@ -357,9 +360,9 @@ func streamSilkPitchScale(bandwidth int) int {
 	}
 }
 
-// Bandwidth returns the bandwidth of the last successfully decoded packet.
+// Bandwidth returns the TOC bandwidth of the last packet, including DTX packets.
 func (d *streamState) Bandwidth() types.Bandwidth {
-	return types.Bandwidth(d.lastBandwidth)
+	return types.Bandwidth(d.packetBandwidth)
 }
 
 // LastPacketDuration returns the last decoded packet duration at the decoder API rate.
@@ -789,6 +792,9 @@ func (d *streamState) decodePacketToFloat32(data []byte, frameSize int) ([]float
 	// This TOC duration remains the PLC cap across calls and is independent of
 	// the output capacity or the packet's total frame count.
 	d.lastTOCFrameSize = int32(packetFrameSize)
+	// It stores st->bandwidth at the same point, so a DTX packet reports its TOC
+	// bandwidth while concealment keeps that of the last coded frame.
+	d.packetBandwidth = int32(toc.bandwidth)
 
 	var qextPayloads streamQEXTPayloads
 	if extsupport.QEXT && !d.ignoreExtensions && (toc.mode == streamModeCELT || toc.mode == streamModeHybrid) && len(parsed.padding) > 0 {
