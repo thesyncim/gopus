@@ -23,7 +23,8 @@ type Scratch struct {
 	silk         *silk.DecodeWorkspace
 	celt         celt.DecodeWorkspace
 	rangeDecoder rangecoding.Decoder
-	buf          arena.Bump[float32]
+	scratchFixedFields
+	buf arena.Bump[float32]
 }
 
 // Init sizes the buffers for decoders of at most the given channel count at
@@ -48,6 +49,7 @@ func (s *Scratch) Init(sampleRate, channels, pcmSamples int) error {
 	s.hybridSILK = s.buf.AllocN(hybridLen)
 	s.silk = silk.NewDecodeWorkspace(sampleRate)
 	s.celt.Reserve(sampleRate, channels)
+	s.initFixed(sampleRate, channels, pcmSamples)
 	return nil
 }
 

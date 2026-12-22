@@ -101,18 +101,18 @@ func TestCELTDecoderPLCRecoveryOracle(t *testing.T) {
 				}
 
 				dec := NewCELTDecoder(channels)
-				scratch := make([]int16, n)
-				dec.DecodeWithEC(prime, c.frameSize, scratch)
+				scratch := make([]int32, n)
+				dec.DecodeWithECChannels(prime, c.frameSize, channels, scratch)
 				for k := 0; k < m; k++ {
 					dec.DecodeLost(c.frameSize, scratch)
 				}
-				out := make([]int16, n)
-				dec.DecodeWithEC(good, c.frameSize, out)
+				out := make([]int32, n)
+				dec.DecodeWithECChannels(good, c.frameSize, channels, out)
 
 				for i := range out {
-					if out[i] != ref[i] {
+					if Res2Int16(out[i]) != ref[i] {
 						t.Fatalf("lost=%d: pcm[%d] = %d, libopus = %d (channels=%d frameSize=%d)",
-							m, i, out[i], ref[i], channels, c.frameSize)
+							m, i, Res2Int16(out[i]), ref[i], channels, c.frameSize)
 					}
 				}
 			}

@@ -77,18 +77,18 @@ func TestCELTDecoderPLCOracle(t *testing.T) {
 
 			dec := NewCELTDecoder(channels)
 			// Prime with the same prior good packet.
-			prime := make([]int16, channels*c.frameSize)
-			dec.DecodeWithEC(packet, c.frameSize, prime)
+			prime := make([]int32, channels*c.frameSize)
+			dec.DecodeWithECChannels(packet, c.frameSize, channels, prime)
 
 			n := channels * c.frameSize
 			for k := 0; k < c.numLost; k++ {
-				out := make([]int16, n)
+				out := make([]int32, n)
 				dec.DecodeLost(c.frameSize, out)
 				for i := range out {
 					want := ref[k*n+i]
-					if out[i] != want {
+					if Res2Int16(out[i]) != want {
 						t.Fatalf("loss %d: pcm[%d] = %d, libopus = %d (channels=%d frameSize=%d)",
-							k+1, i, out[i], want, channels, c.frameSize)
+							k+1, i, Res2Int16(out[i]), want, channels, c.frameSize)
 					}
 				}
 			}

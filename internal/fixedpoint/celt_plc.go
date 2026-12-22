@@ -759,9 +759,6 @@ func (d *CELTDecoder) concealLost(frameSize int) ([][]int32, int) {
 		decodeMem[c] = d.decodeMem[c*decodeMemSize : (c+1)*decodeMemSize]
 		outSyn[c] = decodeMem[c][celtDecodeBufferSize-N:]
 	}
-	if len(d.lpc) < C*celtLPCOrder {
-		d.lpc = make([]int16, C*celtLPCOrder)
-	}
 
 	lossDuration := d.lossDuration
 	currFrameType := framePLCPeriodic
@@ -786,9 +783,8 @@ func (d *CELTDecoder) concealLost(frameSize int) ([][]int32, int) {
 // non-DEEP_PLC) followed by deemphasis, producing one concealed frame. It is the
 // data==NULL || len<=1 path of the decoder. coreFrameSize is the per-channel
 // count at 48 kHz; out receives channels*(coreFrameSize/downsample) interleaved
-// int16 PCM. Returns the
-// per-channel sample count concealed.
-func (d *CELTDecoder) DecodeLost(coreFrameSize int, out []int16) int {
+// opus_res samples. Returns the per-channel sample count concealed.
+func (d *CELTDecoder) DecodeLost(coreFrameSize int, out []int32) int {
 	outSyn, N := d.concealLost(coreFrameSize)
 	if N <= 0 {
 		return -1
@@ -799,11 +795,7 @@ func (d *CELTDecoder) DecodeLost(coreFrameSize int, out []int16) int {
 	if len(out) < C*outSamples {
 		return -1
 	}
-	resPCM := d.resScratch(C * outSamples)
-	d.deemphasisMode(outSyn, resPCM, N, false)
-	for i := range resPCM {
-		out[i] = Res2Int16(resPCM[i])
-	}
+	d.deemphasisMode(outSyn, out[:C*outSamples], N, false)
 	return outSamples
 }
 
@@ -841,7 +833,7 @@ func (d *CELTDecoder) decodeLostNoise(N, LM, lossDuration int, decodeMem, outSyn
 	// for the static 48000/960 mode.
 	effEnd := imax(start, imin(end, d.effEBands))
 
-	X := ensureInt32(&d.bandScratch.x, C*N)
+	X := d.bandScratch.x[:C*N]
 	clear(X)
 	moveLen := celtDecodeBufferSize - N + overlap
 	for c := 0; c < C; c++ {

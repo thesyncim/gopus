@@ -90,8 +90,11 @@ type FixedHybridHighband interface {
 // SetFixedHighband installs (or clears, with nil) the integer hybrid highband
 // hook for the next decode. It is a no-op in effect on the float path because
 // the root decoder only sets it while an integer-output packet is active.
-func (d *Decoder) SetFixedHighband(h FixedHybridHighband) {
+// scratch has room for the int16 SILK lowband of the frame, interleaved by
+// channel; the decoder uses it until the hook is cleared.
+func (d *Decoder) SetFixedHighband(h FixedHybridHighband, scratch []int16) {
 	d.fixedHighband = h
+	d.scratchSilkInt16 = scratch
 }
 
 // NewDecoder creates a Hybrid decoder for one or two channels. Values below one
@@ -349,7 +352,7 @@ func (d *Decoder) decodeFrameWithHookFloat32(rd *rangecoding.Decoder, frameSize 
 	captureFixed := d.fixedHighband != nil
 	var lowbandI16 []int16
 	if captureFixed {
-		lowbandI16 = d.fixedSilkInt16Scratch(totalSamples)
+		lowbandI16 = d.scratchSilkInt16[:totalSamples]
 		d.filledSilkInt16 = 0
 	}
 
@@ -436,7 +439,7 @@ func (d *Decoder) decodeFrameWithHookFloat32(rd *rangecoding.Decoder, frameSize 
 	// decode consume the bitstream independently of the float CELT decode below.
 	if captureFixed {
 		d.fixedRangeClone = *rd
-		d.fixedHighband.DecodeHybridHighband(d.scratchSilkInt16, d.filledSilkInt16, &d.fixedRangeClone, dataLen, frameSizeAPI, frameSize48, packetStereo)
+		d.fixedHighband.DecodeHybridHighband(d.scratchSilkInt16[:totalSamples], d.filledSilkInt16, &d.fixedRangeClone, dataLen, frameSizeAPI, frameSize48, packetStereo)
 		d.fixedRangeClone = rangecoding.Decoder{}
 	}
 
@@ -457,15 +460,6 @@ func (d *Decoder) decodeFrameWithHookFloat32(rd *rangecoding.Decoder, frameSize 
 	}
 
 	return out, nil
-}
-
-// fixedSilkInt16Scratch returns d.scratchSilkInt16 resized to n samples.
-func (d *Decoder) fixedSilkInt16Scratch(n int) []int16 {
-	if cap(d.scratchSilkInt16) < n {
-		d.scratchSilkInt16 = make([]int16, n)
-	}
-	d.scratchSilkInt16 = d.scratchSilkInt16[:n]
-	return d.scratchSilkInt16
 }
 
 // ensureSilkUpsampled returns a pre-allocated buffer for SILK upsampled output.

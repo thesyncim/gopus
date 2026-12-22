@@ -54,8 +54,16 @@ func NewQEXTCELTDecoderCustom(channels int, mode CELTCustomMode) (*QEXTCELTDecod
 		// 96 kHz custom modes (the non-QEXT customPreemph table is 48 kHz-based).
 		deemph0, deemph1, deemph3 = 30245, 7209, 5415
 	}
+	workspace := new(CELTDecodeWorkspace)
+	workspace.reserve(celtDecodeGeometry{
+		frameSize: mode.ShortMdctSize << mode.MaxLM,
+		overlap:   mode.Overlap,
+		maxLM:     mode.MaxLM,
+		eBands:    mode.EBands,
+		qextEdges: qextEdges,
+	})
 	return newQEXTCELTDecoderState(channels, mode.Fs, 1, mode.ShortMdctSize,
 		mode.Overlap, decodeBufSize, mode.MaxLM, nbEBands, mode.EffEBands,
 		mode.EBands, mode.LogN, qextEdges, qextLogN, qextMaxBands,
-		mdct, mdct.Window(), customTables, deemph0, deemph1, deemph3)
+		mdct, mdct.Window(), customTables, deemph0, deemph1, deemph3, workspace)
 }

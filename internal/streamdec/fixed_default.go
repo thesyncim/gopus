@@ -91,4 +91,10 @@ func (d *Decoder) finishInt24Output(pcm []int32, scratch []float32, n, channels 
 func (d *Decoder) fixedInt16PLCOutput(_ []int16, _, _ int) bool { return false }
 func (d *Decoder) fixedInt24PLCOutput(_ []int32, _, _ int) bool { return false }
 
+func (d *Decoder) initFixed(int) error { return nil }
+
+func (s *Scratch) initFixed(_, _, _ int) {}
+
+type scratchFixedFields struct{}
+
 type decoderFixedFields struct{}

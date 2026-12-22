@@ -137,7 +137,7 @@ func (d *Decoder) Init(cfg Config, scratch *Scratch) error {
 	}
 	d.initOSCELossHook()
 	d.initDREDCaptureHooks()
-	return nil
+	return d.initFixed(cfg.SampleRate)
 }
 
 func (d *Decoder) resetState() {
