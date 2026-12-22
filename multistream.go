@@ -206,13 +206,7 @@ func NewMultistreamDecoder(sampleRate, channels, streams, coupledStreams int, ma
 		return nil, err
 	}
 
-	return &MultistreamDecoder{
-		dec:           dec,
-		sampleRate:    int32(sampleRate),
-		channels:      int32(channels),
-		lastFrameSize: int32(sampleRate / 50),
-		softClipMem:   make([]float32, channels),
-	}, nil
+	return newMultistreamDecoder(dec, sampleRate, channels), nil
 }
 
 // NewMultistreamDecoderDefault returns a decoder with the Vorbis mapping for
@@ -231,11 +225,17 @@ func NewMultistreamDecoderDefault(sampleRate, channels int) (*MultistreamDecoder
 		return nil, err
 	}
 
-	return &MultistreamDecoder{
+	return newMultistreamDecoder(dec, sampleRate, channels), nil
+}
+
+func newMultistreamDecoder(dec *multistream.Decoder, sampleRate, channels int) *MultistreamDecoder {
+	d := &MultistreamDecoder{
 		dec:           dec,
 		sampleRate:    int32(sampleRate),
 		channels:      int32(channels),
 		lastFrameSize: int32(sampleRate / 50),
 		softClipMem:   make([]float32, channels),
-	}, nil
+	}
+	d.reserveIntegerOutput()
+	return d
 }

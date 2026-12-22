@@ -52,3 +52,10 @@ func (d *MultistreamDecoder) fixedDecodeInt24(data []byte, pcm []int32, frameSiz
 	copy(pcm[:needed], res[:needed])
 	return true, nil
 }
+
+// reserveIntegerOutput sizes the opus_res mix that DecodeInt16 and DecodeInt24
+// convert for the longest packet. The float32 mix is left empty: the integer
+// path produces every request.
+func (d *MultistreamDecoder) reserveIntegerOutput() {
+	d.dec.ReserveResFixed()
+}
