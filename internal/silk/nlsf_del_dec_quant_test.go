@@ -644,7 +644,7 @@ func TestSILKNLSFEncodeMatchesLibopusOracle(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			order := int(tc.cb.order)
 			gotNLSF := append([]int16(nil), tc.nlsf...)
-			enc := &Encoder{}
+			enc := &Encoder{EncodeWorkspace: NewEncodeWorkspace()}
 			gotStage1, gotResiduals, gotRD := enc.nlsfEncode(gotNLSF, tc.cb, tc.weight, tc.muQ20, tc.nSurvivors, tc.signalType)
 			if gotRD != want[i].rdQ25 {
 				t.Fatalf("RD_Q25=%d want %d", gotRD, want[i].rdQ25)

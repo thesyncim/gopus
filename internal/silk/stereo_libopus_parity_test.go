@@ -842,7 +842,7 @@ func prepareSILKPacket0MidFrameCoreOracle(t testing.TB, signal []float32, bitRat
 	}
 
 	ix, midOnly, rates := silkStereoLRToMS(&s.stereo, mid.inputBuf[:], side.inputBuf[:], totalRate,
-		mid.speechActivityQ8, false, int(mid.fsKHz), int(mid.frameLength), &s.stereoScratch)
+		mid.speechActivityQ8, false, int(mid.fsKHz), int(mid.frameLength), &s.ws.stereoScratch)
 	s.stereo.predIx[0] = ix
 	s.stereo.midOnlyFlags[0] = midOnly
 	if midOnly == 0 {

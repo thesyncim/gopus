@@ -456,7 +456,7 @@ func TestSILKProcessNLSFsFixedLibopusParity(t *testing.T) {
 			cb = &silk_NLSF_CB_NB_MB
 		}
 
-		var enc Encoder
+		enc := Encoder{EncodeWorkspace: NewEncodeWorkspace()}
 		p := silkProcessNLSFsParams{
 			predictLPCOrder:      tc.order,
 			nbSubfr:              tc.nbSubfr,

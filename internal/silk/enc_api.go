@@ -60,9 +60,8 @@ type EncControl struct {
 type PacketEncoder struct {
 	// Pointer-bearing fields sit first so stereoEncState and scalars live in
 	// Go's GC noscan tail.
-	state         [2]*Encoder // state_Fxx
-	buf           []int16     // API-rate int16 input block (buf in silk_Encode)
-	stereoScratch stereoLRToMSScratch
+	state [2]*Encoder // state_Fxx
+	ws    *EncodeWorkspace
 
 	// --- Pointer-free (noscan) tail ---
 	stereo                   stereoEncState // sStereo
@@ -81,9 +80,15 @@ type PacketEncoder struct {
 // in the state silk_InitEncoder leaves it: no internal sampling rate is set
 // until the first Encode call picks one from its controls.
 func NewPacketEncoder(channels int) *PacketEncoder {
-	s := &PacketEncoder{channels: channels}
+	return NewPacketEncoderWithWorkspace(channels, NewEncodeWorkspace())
+}
+
+// NewPacketEncoderWithWorkspace is NewPacketEncoder with ws as the per-frame
+// scratch of every channel. See EncodeWorkspace for when encoders may share one.
+func NewPacketEncoderWithWorkspace(channels int, ws *EncodeWorkspace) *PacketEncoder {
+	s := &PacketEncoder{channels: channels, ws: ws}
 	for n := range channels {
-		s.state[n] = newEncoder()
+		s.state[n] = newEncoderWithWorkspace(ws)
 	}
 	s.initPacketState()
 	return s
@@ -229,7 +234,7 @@ func (s *PacketEncoder) encode(ctl *EncControl, samplesIn []float32, samplesResQ
 	fsKHz := st0.fsKHz
 	nSamplesToBufferMax := 10 * int32(nBlocksOf10ms) * fsKHz
 	nSamplesFromInputMax := nSamplesToBufferMax * st0.apiFsHz / (fsKHz * 1000)
-	buf := ensureInt16Slice(&s.buf, int(nSamplesFromInputMax))
+	buf := ensureInt16Slice(&s.ws.buf, int(nSamplesFromInputMax))
 	var nBytesOut int32
 	for {
 		currNBitsUsedLBRR := 0
@@ -364,7 +369,7 @@ func (s *PacketEncoder) encode(ctl *EncControl, samplesIn []float32, samplesResQ
 		if nChannelsInternal == 2 {
 			st1 := s.state[1]
 			ix, midOnly, rates := silkStereoLRToMS(&s.stereo, st0.inputBuf[:], st1.inputBuf[:],
-				targetRateBps, st0.speechActivityQ8, ctl.ToMono, int(fsKHz), int(st0.frameLength), &s.stereoScratch)
+				targetRateBps, st0.speechActivityQ8, ctl.ToMono, int(fsKHz), int(st0.frameLength), &s.ws.stereoScratch)
 			s.stereo.predIx[frameIdx] = ix
 			s.stereo.midOnlyFlags[frameIdx] = midOnly
 			msTargetRatesBps = rates

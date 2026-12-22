@@ -22,8 +22,8 @@ import (
 // Reference: RFC 6716 Section 4.3
 type Encoder struct {
 	// Pointer-bearing fields are grouped first so Go's GC stops scanning at
-	// ptrdata, leaving scalar state and fixed-size value arrays (including
-	// tfScratch) in the noscan tail.
+	// ptrdata, leaving scalar state and fixed-size value arrays in the noscan
+	// tail.
 
 	// Range encoder reference (set per frame)
 	rangeEncoder *rangecoding.Encoder
@@ -52,21 +52,17 @@ type Encoder struct {
 
 	encoderQEXTFields
 	encodeStageTrace encodeStageTraceState
-	scratchShape     encodeScratchShape
 
-	// Pointer-bearing scratch structs and dynamic allocation result.
-	// dynallocScratch sits last so its inline pointer-free band buffers (~800 B)
-	// merge directly into Encoder's GC noscan tail.
-	lastDynalloc    DynallocResult
-	tonalityScratch tonalityScratch
-	bandEncScratch  bandEncodeScratch
-	scratch         encoderScratch
-	dynallocScratch DynallocScratch
+	// EncodeWorkspace holds every buffer whose contents end with the frame.
+	*EncodeWorkspace
+	// scratchShape and scratchShapeGen are the workspace sizing this encoder's
+	// last frame established; see ensureScratch.
+	scratchShape    encodeScratchShape
+	scratchShapeGen uint64
+
+	lastDynalloc DynallocResult
 
 	// --- Pointer-free (noscan) tail ---
-
-	// Scratch buffers for TF analysis (pointer-free fixed arrays)
-	tfScratch TFAnalysisScratch
 
 	// Configuration (mirrors decoder)
 	channels       int32         // libopus CELTEncoder.channels
@@ -207,10 +203,9 @@ type Encoder struct {
 
 	// Prefilter (comb filter) state for postfilter signaling.
 	// These mirror libopus CELT encoder fields used by run_prefilter().
-	prefilterPeriod   int
-	prefilterGain     float32
-	prefilterTapset   int
-	scratchShapeValid bool
+	prefilterPeriod int
+	prefilterGain   float32
+	prefilterTapset int
 	// Packet loss expectation (0-100) for prefilter gain scaling.
 	packetLoss int32
 }
@@ -223,6 +218,12 @@ type Encoder struct {
 // - prevEnergy starts at 0.0 (oldBandE cleared)
 // - RNG seed 0 (matches libopus initialization)
 func NewEncoder(channels int) *Encoder {
+	return NewEncoderWithWorkspace(channels, new(EncodeWorkspace))
+}
+
+// NewEncoderWithWorkspace is NewEncoder with ws as the encoder's per-frame
+// scratch. See EncodeWorkspace for when encoders may share one.
+func NewEncoderWithWorkspace(channels int, ws *EncodeWorkspace) *Encoder {
 	if channels < 1 {
 		channels = 1
 	}
@@ -245,6 +246,8 @@ func NewEncoder(channels int) *Encoder {
 	}
 
 	e := &Encoder{
+		EncodeWorkspace: ws,
+
 		channels:       int32(channels),
 		streamChannels: int32(channels),
 		sampleRate:     48000, // Standard-mode default; EnableHD96kMode selects 96 kHz.

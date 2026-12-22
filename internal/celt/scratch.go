@@ -176,14 +176,14 @@ func (s *bandEncodeScratch) ensureLowbandScratch(n int) []celtNorm {
 // callers' ensure* getters (or the per-frame ensureScratch sizing) set the
 // visible length and clearing. Sizes depend only on channels (not frameSize), so
 // this allocates once per encoder. Idempotent.
-func (s *bandEncodeScratch) ensureFloatScratch(channels int) {
+func (s *bandEncodeScratch) ensureFloatScratch(channels int) (carved bool) {
 	const maxPVQN = maxBandWidth * 2
 	normLen := 8 * EBands[MaxBands-1]
 	maxBand := 8 * (EBands[MaxBands] - EBands[MaxBands-1])
 	hadamardCap := max(maxBand, maxBandWidth)
 	total := channels*normLen + maxBand + 2*hadamardCap + 3*maxPVQN + 5*maxBandWidth
 	if s.floatScratch.Cap() >= total {
-		return
+		return false
 	}
 	s.floatScratch.Ensure(total)
 	s.norm = s.floatScratch.Alloc(channels * normLen)
@@ -207,6 +207,7 @@ func (s *bandEncodeScratch) ensureFloatScratch(channels int) {
 	s.byteScratch.Ensure(MaxBands*2 + maxPVQN)
 	s.collapse = s.byteScratch.Alloc(MaxBands * 2)
 	s.pvqSignx = s.byteScratch.Alloc(maxPVQN)
+	return true
 }
 
 // ensureXSave returns a pre-allocated buffer for saving X during theta RDO.
