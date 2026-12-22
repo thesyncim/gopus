@@ -23,7 +23,7 @@ const (
 // Inputs and outputs are silk_float-width; the called core keeps only the
 // libopus silk/float/burg_modified_FLP.c C double work arrays widened.
 func burgModifiedFLP(x []float32, minInvGainVal float32, subfrLength, nbSubfr, order int) ([]float32, float32) {
-	var e Encoder
+	e := Encoder{EncodeWorkspace: NewEncodeWorkspace()}
 	return e.burgModifiedFLPZeroAllocF32(x, minInvGainVal, subfrLength, nbSubfr, order)
 }
 

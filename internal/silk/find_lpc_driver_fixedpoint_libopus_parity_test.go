@@ -735,7 +735,7 @@ func TestSILKFindPredCoefsFixedLibopusParity(t *testing.T) {
 
 	for i := range cases {
 		in := cases[i]
-		var enc Encoder
+		enc := Encoder{EncodeWorkspace: NewEncodeWorkspace()}
 		var cb *nlsfCB
 		if in.predictLPCOrder == 16 {
 			cb = &silk_NLSF_CB_WB
