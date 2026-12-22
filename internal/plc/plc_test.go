@@ -1147,3 +1147,14 @@ func TestLPCInversePredGainQ30UnstableDC(t *testing.T) {
 		t.Fatalf("expected zero inverse gain for unstable DC response, got %d", got)
 	}
 }
+
+// ConcealSILKWithLTP conceals frameSize samples into a new buffer.
+func ConcealSILKWithLTP(dec SILKDecoderStateExtended, plcState *SILKPLCState, lossCnt int, frameSize int) []int16 {
+	if frameSize <= 0 {
+		// Nothing to generate; a negative size would also panic make().
+		return []int16{}
+	}
+	output := make([]int16, frameSize)
+	ConcealSILKWithLTPInto(dec, plcState, lossCnt, output, new(SILKPLCScratch))
+	return output
+}

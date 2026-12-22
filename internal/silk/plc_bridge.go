@@ -9,22 +9,23 @@ package silk
 
 import "github.com/thesyncim/gopus/internal/plc"
 
-// ensureSILKPLCState lazily creates and returns the per-channel SILK PLC state,
-// or nil for an out-of-range channel. Mirrors the per-channel sPLC member of
-// libopus silk_decoder_state (silk/structs.h, used by silk/PLC.c).
+// ensureSILKPLCState returns the per-channel SILK PLC state, initialized on
+// first use, or nil for an out-of-range channel. Mirrors the per-channel sPLC
+// member of libopus silk_decoder_state (silk/structs.h, used by silk/PLC.c).
 func (d *Decoder) ensureSILKPLCState(channel int) *plc.SILKPLCState {
 	if channel < 0 || channel >= len(d.silkPLCState) {
 		return nil
 	}
 	if d.silkPLCState[channel] == nil {
-		d.silkPLCState[channel] = plc.NewSILKPLCState()
+		d.silkPLCState[channel] = &d.silkPLCStateVal[channel]
+		d.silkPLCState[channel].Init()
 	}
 	return d.silkPLCState[channel]
 }
 
 // concealSILKFrame is the silk_PLC_conceal() step of silk_PLC(lost=1) for one
-// channel: it returns n concealed Q0 samples, held in the channel's reusable
-// concealment buffer, from the channel's PLC state and decoder history. A
+// channel: it returns n concealed Q0 samples, which the next concealment
+// overwrites, from the channel's PLC state and decoder history. A
 // channel concealed before any frame decoded since its last reset
 // (first_frame_after_reset) conceals with cleared LPC coefficients, as
 // silk_PLC_conceal clears psPLC->prevLPC_Q12 in that case.
@@ -33,8 +34,8 @@ func (d *Decoder) concealSILKFrame(channel int, st *decoderState, n int) []int16
 	if st.firstFrameAfterReset {
 		clear(state.PrevLPCQ12[:])
 	}
-	out := d.plcConcealQ0For(channel, n)
-	plc.ConcealSILKWithLTPInto(d.plcDecoderView(channel), state, int(st.lossCnt), out, &d.plcKernelScratch)
+	out := d.ws.concealedQ0[:n]
+	plc.ConcealSILKWithLTPInto(d.plcDecoderView(channel), state, int(st.lossCnt), out, &d.ws.plc)
 	return out
 }
 

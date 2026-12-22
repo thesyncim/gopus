@@ -713,11 +713,12 @@ func TestMultistreamMalformedOversizedPacketDoesNotGrowReframeArena(t *testing.T
 	bad := make([]byte, 4*1024*1024)
 	bad[0] = 0xfc
 	out := make([]float32, 960*4)
+	want := dec.reframeArena.Cap()
 	if _, err := dec.DecodeIntoFloat32(bad, out, 960); err == nil {
 		t.Fatal("DecodeIntoFloat32(4MB malformed) succeeded; want error")
 	}
-	if got := dec.reframeArena.Cap(); got != 0 {
-		t.Fatalf("reframeArena cap = %d after malformed packet, want 0", got)
+	if got := dec.reframeArena.Cap(); got != want {
+		t.Fatalf("reframeArena cap = %d after malformed packet, want %d", got, want)
 	}
 }
 

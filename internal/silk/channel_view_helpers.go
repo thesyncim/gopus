@@ -126,15 +126,7 @@ func (d *Decoder) plcDecoderView(channel int) *silkPLCChannelView {
 	if channel < 0 || channel >= len(d.state) {
 		return nil
 	}
-	// The view only wraps the decoder and an immutable channel index, so it is
-	// cached per channel to keep the PLC concealment path allocation-free.
-	if channel >= len(d.plcViews) {
-		return &silkPLCChannelView{d: d, ch: channel}
-	}
-	if d.plcViews[channel] == nil {
-		d.plcViews[channel] = &silkPLCChannelView{d: d, ch: channel}
-	}
-	return d.plcViews[channel]
+	return &d.plcViews[channel]
 }
 
 func (v *silkPLCChannelView) state() *decoderState {
@@ -145,7 +137,7 @@ func (v *silkPLCChannelView) state() *decoderState {
 }
 
 func (v *silkPLCChannelView) PrevLPCValues() []float32 {
-	return v.d.prevLPCValues
+	return v.d.prevLPCValues[:]
 }
 
 func (v *silkPLCChannelView) LPCOrder() int {

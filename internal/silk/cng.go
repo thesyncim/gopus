@@ -150,18 +150,7 @@ func (d *Decoder) applyCNGLostFrame(channel int, st *decoderState, frame []int16
 
 	order := cngLPCOrder(st)
 
-	// libopus silk_CNG works on a single SILK frame (frame_length <= 320), so
-	// the common case fits the stack array. Public PLC entry points can request
-	// a multi-frame concealment span in one call (frameSizeSamples > one SILK
-	// frame); fall back to a heap slice so the synthesis buffer never overflows.
-	// The computed CNG values are identical either way for frames that fit.
-	var cngSigQ14 [maxFrameLength + maxLPCOrder]int32
-	var sig []int32
-	if maxLPCOrder+len(frame) <= len(cngSigQ14) {
-		sig = cngSigQ14[:maxLPCOrder+len(frame)]
-	} else {
-		sig = make([]int32, maxLPCOrder+len(frame))
-	}
+	sig := d.ws.cngSigQ14[:maxLPCOrder+len(frame)]
 	silkCNGExc(sig[maxLPCOrder:], st.cng.excBufQ14[:], len(frame), &st.cng.randSeed)
 
 	var aQ12 [maxLPCOrder]int16

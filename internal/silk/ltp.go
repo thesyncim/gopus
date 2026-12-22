@@ -81,7 +81,7 @@ func (d *Decoder) updateHistory(samples []float32) {
 // samples go to the int16 ring historyQ0; their float values (sample/32768)
 // are written to outputHistory by syncOutputHistory when a reader needs them.
 func (d *Decoder) updateHistoryInt16(samples []int16) {
-	hist := d.historyQ0
+	hist := d.historyQ0[:]
 	historyLen := len(hist)
 	if historyLen == 0 {
 		return
@@ -107,7 +107,7 @@ func (d *Decoder) syncOutputHistory() {
 		return
 	}
 	d.historyPending = 0
-	hist := d.outputHistory
+	hist := d.outputHistory[:]
 	start := d.historyIndex - n
 	if start < 0 {
 		start += len(hist)

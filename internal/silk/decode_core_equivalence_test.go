@@ -172,15 +172,17 @@ func TestCLZ32MatchesReference(t *testing.T) {
 	}
 }
 
-func TestInterleaveStereoFloat32(t *testing.T) {
-	left := []float32{1, 2, 3}
-	right := []float32{-1, -2, -3, -4}
+func TestInterleaveInt16AsFloat32(t *testing.T) {
+	left := []int16{1, 2, -32768}
+	right := []int16{-1, -2, 32767, -4}
 	dst := make([]float32, 6)
-	interleaveStereoFloat32(dst, left, right)
-	want := []float32{1, -1, 2, -2, 3, -3}
-	for i := range want {
-		if dst[i] != want[i] {
-			t.Fatalf("dst[%d] = %v, want %v", i, dst[i], want[i])
+	InterleaveInt16AsFloat32(dst, left, right)
+	for i := range left {
+		if want := float32(left[i]) / 32768; dst[2*i] != want {
+			t.Fatalf("dst[%d] = %v, want %v", 2*i, dst[2*i], want)
+		}
+		if want := float32(right[i]) / 32768; dst[2*i+1] != want {
+			t.Fatalf("dst[%d] = %v, want %v", 2*i+1, dst[2*i+1], want)
 		}
 	}
 }

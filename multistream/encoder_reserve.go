@@ -18,10 +18,7 @@ func (e *Encoder) Reserve(frameSize int) {
 	if n := frameSize * e.inputChannels; cap(e.int16Scratch) < n {
 		e.int16Scratch = make([]float32, n)
 	}
-	// An Opus packet holds at most 48 frames.
-	e.packetParser.sizes(maxPacketExtensionFrames)
-	e.packetParser.frameSlots(maxPacketExtensionFrames)
-	e.packetParser.lengthSlots(maxPacketExtensionFrames)
+	e.packetParser.reserve()
 	if e.isSurroundMapping() && !e.restrictedSilk {
 		e.surroundAnalysis.reserve(frameSize * resamplingFactor(int(e.sampleRate)))
 	}

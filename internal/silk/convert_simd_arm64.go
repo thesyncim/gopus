@@ -88,23 +88,3 @@ func interleaveInt16AsFloat32Core(dst []float32, left, right []int16) {
 		dst[2*i+1] = float32(right[i]) * inv32768
 	}
 }
-
-func duplicateMonoFloat32ToStereoCore(dst, src []float32, n int) {
-	if n <= 0 {
-		return
-	}
-	dst = dst[: n*2 : n*2]
-	src = src[:n:n]
-	i := 0
-	for ; i+4 <= n; i += 4 {
-		b := archsimd.LoadFloat32x4Array((*[4]float32)(src[i : i+4])).ToBits()
-		k := 2 * i
-		b.InterleaveLo(b).BitsToFloat32().StoreArray((*[4]float32)(dst[k : k+4]))
-		b.InterleaveHi(b).BitsToFloat32().StoreArray((*[4]float32)(dst[k+4 : k+8]))
-	}
-	for ; i < n; i++ {
-		v := src[i]
-		dst[2*i] = v
-		dst[2*i+1] = v
-	}
-}

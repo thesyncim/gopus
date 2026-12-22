@@ -3,6 +3,7 @@ package streamdec
 import (
 	"github.com/thesyncim/gopus/internal/arena"
 	"github.com/thesyncim/gopus/internal/rangecoding"
+	"github.com/thesyncim/gopus/internal/silk"
 )
 
 // Scratch holds the working buffers a Decoder needs only while one call runs.
@@ -18,6 +19,8 @@ type Scratch struct {
 	silkPLC    []float32 // 10 ms SILK concealment for shorter requests
 	hybridSILK []float32 // 20 ms Hybrid lowband at the API rate
 
+	silk *silk.DecodeWorkspace
+
 	rangeDecoder rangecoding.Decoder
 	buf          arena.Bump[float32]
 }
@@ -27,8 +30,8 @@ type Scratch struct {
 // ErrInvalidMaxPacketSamples when the total length does not fit.
 func (s *Scratch) Init(sampleRate, channels, pcmSamples int) error {
 	transLen := max(48000, sampleRate) / 200 * channels // 5 ms in the largest configured CELT geometry.
-	silkPLCLen := min(48000, sampleRate) / 100 * channels
-	hybridLen := 960 * channels
+	silkPLCLen := sampleRate / 100 * channels
+	hybridLen := max(48000, sampleRate) / 50 * channels
 
 	// Bound the element count by the largest length whose byte size fits in int.
 	maxElements := int(^uint(0)>>1) / 4
@@ -42,6 +45,7 @@ func (s *Scratch) Init(sampleRate, channels, pcmSamples int) error {
 	s.redundant = s.buf.AllocN(transLen)
 	s.silkPLC = s.buf.AllocN(silkPLCLen)
 	s.hybridSILK = s.buf.AllocN(hybridLen)
+	s.silk = silk.NewDecodeWorkspace(sampleRate)
 	return nil
 }
 

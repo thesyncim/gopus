@@ -5,14 +5,13 @@ package silk
 type LibopusResampler struct {
 	// Pointer-bearing fields sit first so scalar state and inline backing
 	// arrays live in the GC noscan tail.
-	delayBuf      []int16
-	i16Slab       []int16 // Backing slab for scratchIn, scratchOut, scratchBuf
-	scratchBuf    []int16 // Size: 2*batchSize + resamplerOrderFIR12
-	scratchIn     []int16 // Size: max input samples
-	scratchOut    []int16 // Size: max output samples
-	scratchResult []float32
-	down          *DownsamplingResampler // down_FIR stage, set when fsOut < fsIn
-	downVal       DownsamplingResampler  // Embedded backing storage for down
+	delayBuf   []int16
+	i16Slab    []int16                // Backing slab for scratchIn, scratchOut, scratchBuf
+	scratchBuf []int16                // Size: 2*batchSize + resamplerOrderFIR12
+	scratchIn  []int16                // Size: max input samples
+	scratchOut []int16                // Size: max output samples
+	down       *DownsamplingResampler // down_FIR stage, set when fsOut < fsIn
+	downVal    DownsamplingResampler  // Embedded backing storage for down
 
 	// --- Pointer-free (noscan) tail ---
 	sIIR        [6]int32
@@ -274,6 +273,9 @@ func (r *LibopusResampler) init(fsIn, fsOut int, forEnc bool) {
 		r.down = &r.downVal
 		r.down.init(fsIn, fsOut, forEnc)
 		r.delayBuf = r.delayBuf[:0]
+		if !forEnc {
+			r.reserveScratch(0)
+		}
 		return
 	}
 	r.down = nil
@@ -283,26 +285,13 @@ func (r *LibopusResampler) init(fsIn, fsOut int, forEnc bool) {
 	} else {
 		clear(ensureInt16Slice(&r.delayBuf, int(r.fsInKHz)))
 	}
-	maxInputSamples := int(r.fsInKHz * resamplerMaxFrameMs)
-	maxOutputSamples := int(r.fsOutKHz * resamplerMaxFrameMs)
-	ensureFloat32Slice(&r.scratchResult, maxOutputSamples)
 	if fsOut == fsIn {
-		need := maxInputSamples + maxOutputSamples
-		if cap(r.i16Slab) < need {
-			r.i16Slab = make([]int16, need)
-		}
-		r.scratchIn = r.i16Slab[:maxInputSamples:maxInputSamples]
-		r.scratchOut = r.i16Slab[maxInputSamples:need:need]
+		r.reserveScratch(0)
 		r.copyMode = true
 		return
 	}
 	if fsOut == fsIn*2 {
-		need := maxInputSamples + maxOutputSamples
-		if cap(r.i16Slab) < need {
-			r.i16Slab = make([]int16, need)
-		}
-		r.scratchIn = r.i16Slab[:maxInputSamples:maxInputSamples]
-		r.scratchOut = r.i16Slab[maxInputSamples:need:need]
+		r.reserveScratch(0)
 		r.up2HQMode = true
 		return
 	}
@@ -322,14 +311,29 @@ func (r *LibopusResampler) init(fsIn, fsOut int, forEnc bool) {
 		r.invRatioQ16++
 	}
 
-	bufLen := int(2*r.batchSize + resamplerOrderFIR12)
-	need := maxInputSamples + maxOutputSamples + bufLen
+	r.reserveScratch(int(2*r.batchSize + resamplerOrderFIR12))
+}
+
+// useScratch makes r work in the given buffers instead of allocating its own.
+// They must fit every rate r is initialized for.
+func (r *LibopusResampler) useScratch(slab []int16, fir []int32) {
+	r.i16Slab = slab
+	r.downVal.scratchBuf = fir
+}
+
+// reserveScratch carves the input, output and bufLen-sample FIR work buffers of
+// a 60 ms call from i16Slab, which it replaces when it is too small.
+func (r *LibopusResampler) reserveScratch(bufLen int) {
+	inLen := int(r.fsInKHz * resamplerMaxFrameMs)
+	outLen := int(r.fsOutKHz * resamplerMaxFrameMs)
+	need := inLen + outLen + bufLen
 	if cap(r.i16Slab) < need {
 		r.i16Slab = make([]int16, need)
 	}
-	r.scratchIn = r.i16Slab[:maxInputSamples:maxInputSamples]
-	r.scratchOut = r.i16Slab[maxInputSamples : maxInputSamples+maxOutputSamples : maxInputSamples+maxOutputSamples]
-	r.scratchBuf = r.i16Slab[maxInputSamples+maxOutputSamples : need : need]
+	slab := r.i16Slab[:need]
+	r.scratchIn = slab[:inLen:inLen]
+	r.scratchOut = slab[inLen : inLen+outLen : inLen+outLen]
+	r.scratchBuf = slab[inLen+outLen : need : need]
 }
 
 // ResamplerState holds the internal state of the resampler. For downsampling
@@ -425,7 +429,7 @@ func (r *LibopusResampler) CopyFrom(src *LibopusResampler) {
 	}
 	if src.down != nil {
 		if r.down == nil {
-			r.down = newDecoderDownsamplingResampler(int(src.fsInKHz*1000), int(src.fsOutKHz*1000))
+			r.down = &r.downVal
 		}
 		r.down.CopyFrom(src.down)
 	} else {
@@ -485,6 +489,11 @@ func (r *LibopusResampler) processInt16Core(in []int16, inLen int32) []int16 {
 		outInt16 = r.scratchOut[:outLen]
 	} else {
 		outInt16 = make([]int16, outLen)
+	}
+
+	if r.down != nil {
+		r.down.processWithDelay(outInt16, in[:inLen])
+		return outInt16
 	}
 
 	if r.copyMode {
@@ -547,7 +556,9 @@ func (r *LibopusResampler) Resample(out, in []int16) {
 	copy(out, r.processInt16Core(in, int32(len(in))))
 }
 
-func writeInt16AsFloat32(dst []float32, src []int16) int {
+// WriteInt16AsFloat32 writes the INT16TORES conversion of src to dst, up to the
+// shorter length, and returns the number of samples written.
+func WriteInt16AsFloat32(dst []float32, src []int16) int {
 	written := min(len(src), len(dst))
 	if written > 0 {
 		writeInt16AsFloat32Core(dst[:written:written], src[:written:written], written)
@@ -555,27 +566,19 @@ func writeInt16AsFloat32(dst []float32, src []int16) int {
 	return written
 }
 
-// Process resamples float32 samples from input rate to output rate.
-// This implements the exact libopus silk_resampler() flow with delay buffer.
+// Process resamples float32 samples from input rate to output rate into a new
+// slice. This implements the exact libopus silk_resampler() flow with delay buffer.
 func (r *LibopusResampler) Process(samples []float32) []float32 {
 	if len(samples) == 0 {
 		return nil
-	}
-	if r.down != nil {
-		return r.down.Process(samples)
 	}
 
 	in, inLen := r.prepareInputFromFloat32(samples)
 	outInt16 := r.processInt16Core(in, inLen)
 
-	var result []float32
-	if r.scratchResult != nil && len(r.scratchResult) >= len(outInt16) {
-		result = r.scratchResult[:len(outInt16)]
-	} else {
-		result = make([]float32, len(outInt16))
-	}
-	written := writeInt16AsFloat32(result, outInt16)
-	return result[:written]
+	result := make([]float32, len(outInt16))
+	WriteInt16AsFloat32(result, outInt16)
+	return result
 }
 
 // ProcessInto resamples float32 samples from input rate to output rate into a caller-provided buffer.
@@ -585,31 +588,22 @@ func (r *LibopusResampler) ProcessInto(samples []float32, out []float32) int {
 	if len(samples) == 0 {
 		return 0
 	}
-	if r.down != nil {
-		return r.down.ProcessInto(samples, out)
-	}
 
 	in, inLen := r.prepareInputFromFloat32(samples)
 	outInt16 := r.processInt16Core(in, inLen)
-	written := writeInt16AsFloat32(out, outInt16)
+	written := WriteInt16AsFloat32(out, outInt16)
 	return written
 }
 
-// ResampleStereoInt16 runs silk_resampler on the left channel with l and on
-// the right channel with r (each padded to 1 ms like ProcessInt16Into) and
-// returns their int16 outputs, which stay valid until the resamplers' next
-// calls. ok is false, and neither resampler runs, for empty input or down_FIR
-// configurations, whose output lives in the delegated resampler; callers use
-// ProcessInt16Into for those.
-func ResampleStereoInt16(l, r *LibopusResampler, left, right []int16) (outL, outR []int16, ok bool) {
-	if l.down != nil || r.down != nil || len(left) == 0 || len(right) == 0 {
-		return nil, nil, false
+// ResampleInt16 is silk_resampler (silk/resampler.c) on samples, zero-padded to
+// 1 ms when shorter. The returned samples live in r's scratch and stay valid
+// until the next call that uses it.
+func (r *LibopusResampler) ResampleInt16(samples []int16) []int16 {
+	if len(samples) == 0 {
+		return nil
 	}
-	in, inLen := l.prepareInputFromInt16(left)
-	outL = l.processInt16Core(in, inLen)
-	in, inLen = r.prepareInputFromInt16(right)
-	outR = r.processInt16Core(in, inLen)
-	return outL, outR, true
+	in, inLen := r.prepareInputFromInt16(samples)
+	return r.processInt16Core(in, inLen)
 }
 
 // InterleaveInt16AsFloat32 writes the INT16TORES conversion of left[i] and
@@ -619,68 +613,10 @@ func InterleaveInt16AsFloat32(dst []float32, left, right []int16) {
 	interleaveInt16AsFloat32Core(dst, left, right)
 }
 
-// ProcessIntoBoth resamples float32 input, writing the resampler output to outF32
-// (identical to ProcessInto) and copying the native int16 resampler output to
-// outI16. See ProcessInt16IntoBoth for why the int16 output is needed by the
-// FIXED_POINT integer hybrid path.
-func (r *LibopusResampler) ProcessIntoBoth(samples []float32, outF32 []float32, outI16 []int16) int {
-	if len(samples) == 0 {
-		return 0
-	}
-	if r.down != nil {
-		written := r.down.ProcessInto(samples, outF32)
-		copy(outI16, r.down.scratchOut[:written])
-		return written
-	}
-
-	in, inLen := r.prepareInputFromFloat32(samples)
-	outInt16 := r.processInt16Core(in, inLen)
-	written := writeInt16AsFloat32(outF32, outInt16)
-	n := min(written, len(outI16))
-	copy(outI16[:n], outInt16[:n])
-	return written
-}
-
 // ProcessInt16Into resamples int16 input samples into float32 output.
 // This avoids float32->int16 conversion when the caller already has native int16 samples.
 func (r *LibopusResampler) ProcessInt16Into(samples []int16, out []float32) int {
-	if len(samples) == 0 {
-		return 0
-	}
-	if r.down != nil {
-		return r.down.ProcessInt16Into(samples, out)
-	}
-
-	in, inLen := r.prepareInputFromInt16(samples)
-	outInt16 := r.processInt16Core(in, inLen)
-	written := writeInt16AsFloat32(out, outInt16)
-	return written
-}
-
-// ProcessInt16IntoBoth resamples int16 input samples, writing the resampler's
-// int16 output to outF32 (as float32, identical to ProcessInt16Into) and also
-// copying the native int16 resampler output to outI16. The int16 output is the
-// pre-INT16TORES value libopus' FIXED_POINT silk_Decode emits before the
-// `INT16TORES(x) = x << RES_SHIFT` opus_res conversion, so callers driving the
-// integer hybrid path can recover the exact opus_res SILK lowband without a
-// second resampler pass (which would corrupt the stateful delay buffers).
-// Returns the number of samples written.
-func (r *LibopusResampler) ProcessInt16IntoBoth(samples []int16, outF32 []float32, outI16 []int16) int {
-	if len(samples) == 0 {
-		return 0
-	}
-	if r.down != nil {
-		written := r.down.ProcessInt16Into(samples, outF32)
-		copy(outI16, r.down.scratchOut[:written])
-		return written
-	}
-
-	in, inLen := r.prepareInputFromInt16(samples)
-	outInt16 := r.processInt16Core(in, inLen)
-	written := writeInt16AsFloat32(outF32, outInt16)
-	n := min(written, len(outI16))
-	copy(outI16[:n], outInt16[:n])
-	return written
+	return WriteInt16AsFloat32(out, r.ResampleInt16(samples))
 }
 
 // up2HQ implements silk_resampler_private_up2_HQ.

@@ -1,7 +1,6 @@
 package silk
 
 import (
-	"github.com/thesyncim/gopus/internal/arena"
 	"github.com/thesyncim/gopus/internal/plc"
 	"github.com/thesyncim/gopus/internal/rangecoding"
 )
@@ -26,81 +25,40 @@ type Decoder struct {
 	rangeDecoder    *rangecoding.Decoder
 	fecRangeDecoder rangecoding.Decoder
 
-	// Resamplers for each bandwidth (NB=0, MB=1, WB=2), created on demand.
-	// Separate resampler state per channel to match libopus.
-	resamplers [3]resamplerPair
+	// One resampler per channel, as channel_state[n].resampler_state in
+	// silk/structs.h. A change of internal rate re-initializes both.
+	resamplers [2]LibopusResampler
 
 	// Per-decoder PLC state (do not share across decoder instances).
 	plcState *plc.State
 
 	// Per-channel SILK PLC state (libopus-style LTP/LPC concealment inputs).
+	// An entry is nil until the channel first needs it and then points at
+	// silkPLCStateVal.
 	silkPLCState [2]*plc.SILKPLCState
-	plcViews     [2]*silkPLCChannelView
+	plcViews     [2]silkPLCChannelView
 
 	dredHookState
 	nativePostfilter nativePostfilterExtras
 
-	// LPC / LSF / excitation history slices
-	prevLPCValues []float32 // d_LPC output history for filter continuity
-	prevLSFQ15    []int16   // Previous frame LSF coefficients (Q15)
-	outputHistory []float32 // Ring buffer for pitch prediction
-	historyQ0     []int16   // Decoded int16 samples of the same ring
-	plcConcealQ0  [2][]int16
-	monoDelayBuf  []int16 // Delay buffer (size = fsKHz)
+	// ws is the working memory of a call; it may be shared with other decoders.
+	ws     *DecodeWorkspace
+	native *nativeLowband
 
-	// Per-type scratch arenas carved in NewDecoder
-	scratchI16 arena.Bump[int16]
-	scratchF32 arena.Bump[float32]
-
-	scratchOutInt16 []int16   // Size: maxFramesPerPacket * maxFrameLength = 960
-	scratchPulses   []int16   // Size: roundUpShellFrame(maxFrameLength) = 320
-	scratchOutput   []float32 // Size: maxFramesPerPacket * maxFrameLength = 960
-	scratchFECOut   []int16   // Size: maxFramesPerPacket * maxFrameLength = 960
-
-	// Scratch buffers for resampler - eliminate allocations in Process()
-	resamplerScratchIn     []int16   // Size: max input samples (fsInKHz * 10 = 160)
-	resamplerScratchOut    []int16   // Size: max output samples (480 for 48kHz)
-	resamplerScratchResult []float32 // Size: max output samples (480)
-	resamplerScratchBuf    []int16   // Size: 2*batchSize + resamplerOrderFIR12
-
-	// Scratch buffer for upsampleTo48k
-	upsampleScratch []float32 // Size: maxFramesPerPacket * maxFrameLength * 6 = 5760
-
-	// Scratch buffers for applyMonoDelay and BuildMonoResamplerInput
-	monoResamplerIn       []int16   // Size: maxFramesPerPacket * maxFrameLength = 960
-	monoOutput            []int16   // Size: maxFramesPerPacket * maxFrameLength = 960
-	buildMonoInputScratch []float32 // Size: maxFramesPerPacket * maxFrameLength = 960
-
-	// Scratch buffers for stereo SILK decode paths.
-	stereoLeftNative  []int16   // Size: maxFramesPerPacket * maxFrameLength = 960
-	stereoRightNative []int16   // Size: maxFramesPerPacket * maxFrameLength = 960
-	stereoMidNative   []int16   // Size: maxFramesPerPacket * maxFrameLength = 960
-	stereoMidFloat    []float32 // Reusable float view of stereo mid for mono Hybrid output.
-	stereoMidFrame    []int16   // Size: maxFrameLength + 2
-	stereoSideFrame   []int16   // Size: maxFrameLength + 2
-
-	// Scratch buffers for stereo SILK packet-loss concealment (decodePLCStereo).
-	plcMidNative  []float32 // concealed mid at native rate
-	plcSideNative []float32 // concealed side at native rate
-	plcMonoDup    []float32 // mono PLC before duplication into stereo output
-	plcLeftUp     []float32 // resampled left at API rate
-	plcRightUp    []float32 // resampled right at API rate
-
-	// plcLowbandCapture and int16 capture scratch (FIXED_POINT hybrid PLC path).
+	// plcLowbandCapture receives the int16 lowband of the FIXED_POINT hybrid
+	// PLC path.
 	plcLowbandCapture []int16
-	plcConcealI16     []int16
-	plcStereoLI16     []int16
-	plcStereoRI16     []int16
-
-	// plcKernelScratch sits at the pointer/noscan boundary: its three slice
-	// headers sit at offset 0 so its trailing arrays and everything below
-	// (including both pointer-free decoderState channels) are excluded from GC
-	// scanning.
-	plcKernelScratch plc.SILKPLCScratch
 
 	// --- Pointer-free (noscan) tail ---
 
 	state [2]decoderState
+
+	// LPC / LSF / output history
+	prevLPCValues [maxLPCOrder]float32      // d_LPC output history for filter continuity
+	prevLSFQ15    [maxLPCOrder]int16        // Previous frame LSF coefficients (Q15)
+	outputHistory [outputHistoryLen]float32 // Ring buffer for pitch prediction
+	historyQ0     [outputHistoryLen]int16   // Decoded int16 samples of the same ring
+	monoDelayBuf  [maxFsKHz]int16           // applyMonoDelay's 1 ms delay line
 
 	apiSampleRate         int
 	haveDecoded           bool  // True after first frame decoded
@@ -129,9 +87,10 @@ type Decoder struct {
 	lastFrameCtrlValid    [2]bool
 
 	// Large pointer-free decoder state structs
-	plcStateVal   plc.State
-	stereo        stereoDecState
-	lastFrameCtrl [2]decoderControl
+	plcStateVal     plc.State
+	silkPLCStateVal [2]plc.SILKPLCState
+	stereo          stereoDecState
+	lastFrameCtrl   [2]decoderControl
 }
 
 // ArmPLCLowbandCapture arms (or, with buf==nil, disarms) capture of the next
@@ -149,74 +108,38 @@ func (d *Decoder) ArmPLCLowbandCapture(buf []int16) {
 // the capture buffer armed via ArmPLCLowbandCapture by the most recent PLC decode.
 func (d *Decoder) PLCLowbandCaptured() int { return d.plcLowbandCaptured }
 
-// NewDecoder creates a new SILK decoder with proper initial state.
-// The decoder is ready to process SILK frames after creation.
+// outputHistoryLen covers the longest pitch lag (288) and the LTP taps around it.
+const outputHistoryLen = 322
+
+// NewDecoder creates a new SILK decoder with proper initial state and an API
+// sample rate of 48 kHz. The decoder is ready to process SILK frames after
+// creation.
 func NewDecoder() *Decoder {
 	d := &Decoder{}
-	d.Init()
+	d.Init(48000, nil)
 	return d
 }
 
-// Init initializes d in place so callers can embed silk.Decoder inline without
-// a separate heap allocation.
-func (d *Decoder) Init() {
-	// Pre-calculate max buffer sizes based on SILK constants:
-	// - maxSubFrameLength = 80 (5ms * 16kHz)
-	// - maxLPCOrder = 16
-	// - maxLtpMemLength = 320 (20ms * 16kHz)
-	// - maxFrameLength = 320 (4 subframes * 80)
-	// - maxFramesPerPacket = 3
-	const (
-		maxOutInt16Size = 3 * 320 // maxFramesPerPacket * maxFrameLength
-		maxPulsesSize   = 320     // roundUpShellFrame(maxFrameLength)
-		maxOutputSize   = 3 * 320 // maxFramesPerPacket * maxFrameLength
-
-		// Additional scratch buffer sizes
-		maxResamplerIn  = 160  // 16kHz * 10ms = 160 samples
-		maxResamplerOut = 480  // 48kHz * 10ms = 480 samples
-		maxResamplerBuf = 328  // 2 * 160 + 8 = 328 (2*batchSize + resamplerOrderFIR12)
-		maxUpsampleSize = 5760 // 3 * 320 * 6 = 5760 (maxFramesPerPacket * maxFrameLength * 6x upsample)
-	)
-
-	d.apiSampleRate = 48000
+// Init initializes d in place, so callers can embed silk.Decoder inline, for
+// output at sampleRate. d works in ws, which decoders that never run
+// concurrently can share; a nil ws gives d a workspace of its own.
+func (d *Decoder) Init(sampleRate int, ws *DecodeWorkspace) {
+	if ws == nil {
+		ws = NewDecodeWorkspace(sampleRate)
+	}
+	d.ws = ws
+	d.native = ws.native
+	if nativeLowbandCaptureEnabled {
+		d.native = &nativeLowband{}
+	}
 	d.plcStateVal.Init()
 	d.plcState = &d.plcStateVal
-
-	// Carve fixed-size state and scratch slices into one arena per element type
-	// (two allocations total instead of ~25 separate buffers).
-	const historyLen = 322 // Max pitch lag (288) + LTP taps (5) + margin
-	d.scratchI16.Ensure(maxLPCOrder + historyLen + maxPulsesSize + maxResamplerIn +
-		maxResamplerOut + maxResamplerBuf + 7*maxOutInt16Size + 2*(maxFrameLength+2))
-	d.prevLSFQ15 = d.scratchI16.AllocN(maxLPCOrder)
-	d.historyQ0 = d.scratchI16.AllocN(historyLen)
-	d.scratchOutInt16 = d.scratchI16.AllocN(maxOutInt16Size)
-	d.scratchFECOut = d.scratchI16.AllocN(maxOutInt16Size)
-	d.scratchPulses = d.scratchI16.AllocN(maxPulsesSize)
-	d.resamplerScratchIn = d.scratchI16.AllocN(maxResamplerIn)
-	d.resamplerScratchOut = d.scratchI16.AllocN(maxResamplerOut)
-	d.resamplerScratchBuf = d.scratchI16.AllocN(maxResamplerBuf)
-	d.monoResamplerIn = d.scratchI16.AllocN(maxOutInt16Size)
-	d.monoOutput = d.scratchI16.AllocN(maxOutInt16Size)
-	d.stereoLeftNative = d.scratchI16.AllocN(maxOutInt16Size)
-	d.stereoRightNative = d.scratchI16.AllocN(maxOutInt16Size)
-	d.stereoMidNative = d.scratchI16.AllocN(maxOutInt16Size)
-	d.stereoMidFrame = d.scratchI16.AllocN(maxFrameLength + 2)
-	d.stereoSideFrame = d.scratchI16.AllocN(maxFrameLength + 2)
-
-	d.scratchF32.Ensure(maxLPCOrder + historyLen + maxOutputSize + maxResamplerOut + maxUpsampleSize + 6*maxOutInt16Size)
-	d.prevLPCValues = d.scratchF32.AllocN(maxLPCOrder)
-	d.outputHistory = d.scratchF32.AllocN(historyLen)
-	d.scratchOutput = d.scratchF32.AllocN(maxOutputSize)
-	d.resamplerScratchResult = d.scratchF32.AllocN(maxResamplerOut)
-	d.upsampleScratch = d.scratchF32.AllocN(maxUpsampleSize)
-	d.buildMonoInputScratch = d.scratchF32.AllocN(maxOutInt16Size)
-	d.plcMidNative = d.scratchF32.AllocN(maxOutInt16Size)
-	d.plcSideNative = d.scratchF32.AllocN(maxOutInt16Size)
-	d.plcLeftUp = d.scratchF32.AllocN(maxOutInt16Size)
-	d.plcRightUp = d.scratchF32.AllocN(maxOutInt16Size)
-	d.stereoMidFloat = d.scratchF32.AllocN(maxOutInt16Size)
+	for ch := range d.plcViews {
+		d.plcViews[ch] = silkPLCChannelView{d: d, ch: ch}
+	}
 	resetDecoderState(&d.state[0])
 	resetDecoderState(&d.state[1])
+	d.SetAPISampleRate(sampleRate)
 }
 
 // SetAPISampleRate sets the decoder output rate used by the libopus SILK
@@ -228,24 +151,11 @@ func (d *Decoder) SetAPISampleRate(sampleRate int) {
 	default:
 		d.apiSampleRate = 48000
 	}
-	d.ensureStereoResamplerScratch(d.outputSampleRate())
-	d.resamplers = [3]resamplerPair{}
-}
-
-// ensureStereoResamplerScratch keeps room for both resampled channels of the
-// longest SILK packet at the selected API rate. The default 48 kHz allocation
-// already covers the ordinary API rates; native 96 kHz QEXT output needs twice
-// the stereo scratch and grows it once when that rate is selected.
-func (d *Decoder) ensureStereoResamplerScratch(sampleRate int) {
-	if sampleRate <= 0 {
-		return
+	d.ws.reserve(d.apiSampleRate)
+	for ch := range d.resamplers {
+		d.resamplers[ch].useScratch(d.ws.resampler[ch], d.ws.resamplerFIR[:])
 	}
-	needed := maxFramesPerPacket * maxFrameLength * sampleRate / (maxFsKHz * 1000) * 2
-	if cap(d.upsampleScratch) < needed {
-		d.upsampleScratch = make([]float32, needed)
-	} else if len(d.upsampleScratch) < needed {
-		d.upsampleScratch = d.upsampleScratch[:needed]
-	}
+	d.initResamplers(BandwidthWideband)
 }
 
 func (d *Decoder) outputSampleRate() int {
@@ -268,18 +178,14 @@ func (d *Decoder) Reset() {
 	d.lpcOrder = 0
 
 	// Clear LPC history
-	for i := range d.prevLPCValues {
-		d.prevLPCValues[i] = 0
-	}
+	clear(d.prevLPCValues[:])
 
 	// Clear LSF history
-	for i := range d.prevLSFQ15 {
-		d.prevLSFQ15[i] = 0
-	}
+	clear(d.prevLSFQ15[:])
 
 	// Clear output history
-	clear(d.outputHistory)
-	clear(d.historyQ0)
+	clear(d.outputHistory[:])
+	clear(d.historyQ0[:])
 	d.historyIndex = 0
 	d.historyPending = 0
 
@@ -300,29 +206,14 @@ func (d *Decoder) Reset() {
 	d.plcLowbandCaptureArm = false
 
 	// Reset resampler state for a clean stream start
-	for i := range d.resamplers {
-		if d.resamplers[i].left != nil {
-			d.resamplers[i].left.Reset()
-		}
-		if d.resamplers[i].right != nil {
-			d.resamplers[i].right.Reset()
-		}
+	for ch := range d.resamplers {
+		d.resamplers[ch].Reset()
 	}
 
 	// Reset mono delay buffer state
-	d.monoDelayBuf = nil
 	d.monoInputDelay = 0
 	d.monoDelayBufInit = false
 
-	// Clear scratch buffers (zero them for clean state).
-	// Note: We don't reallocate - the buffers remain allocated
-	// and are reused across stream resets for performance.
-	for i := range d.scratchOutInt16 {
-		d.scratchOutInt16[i] = 0
-	}
-	for i := range d.scratchFECOut {
-		d.scratchFECOut[i] = 0
-	}
 	if nativeLowbandCaptureEnabled {
 		d.lastNativeMonoLen = 0
 		d.lastNativeMonoFsKHz = 0
@@ -335,52 +226,6 @@ func (d *Decoder) Reset() {
 		d.lastFrameCtrl[c] = decoderControl{}
 		d.lastFrameCtrlSignal[c] = 0
 		d.lastFrameCtrlValid[c] = false
-	}
-	for i := range d.scratchPulses {
-		d.scratchPulses[i] = 0
-	}
-	for i := range d.scratchOutput {
-		d.scratchOutput[i] = 0
-	}
-	for i := range d.resamplerScratchIn {
-		d.resamplerScratchIn[i] = 0
-	}
-	for i := range d.resamplerScratchOut {
-		d.resamplerScratchOut[i] = 0
-	}
-	for i := range d.resamplerScratchResult {
-		d.resamplerScratchResult[i] = 0
-	}
-	for i := range d.resamplerScratchBuf {
-		d.resamplerScratchBuf[i] = 0
-	}
-	for i := range d.upsampleScratch {
-		d.upsampleScratch[i] = 0
-	}
-	for i := range d.monoResamplerIn {
-		d.monoResamplerIn[i] = 0
-	}
-	for i := range d.monoOutput {
-		d.monoOutput[i] = 0
-	}
-	for i := range d.buildMonoInputScratch {
-		d.buildMonoInputScratch[i] = 0
-	}
-	for i := range d.stereoLeftNative {
-		d.stereoLeftNative[i] = 0
-	}
-	for i := range d.stereoRightNative {
-		d.stereoRightNative[i] = 0
-	}
-	for i := range d.stereoMidFrame {
-		d.stereoMidFrame[i] = 0
-	}
-	for i := range d.stereoSideFrame {
-		d.stereoSideFrame[i] = 0
-	}
-
-	if d.plcState == nil {
-		d.plcState = plc.NewState()
 	}
 	d.plcState.Reset()
 
@@ -423,7 +268,7 @@ func (d *Decoder) applyMonoDelay(decoded []int16, fsKHz int) []int16 {
 
 	// Initialize delay buffer if needed
 	if !d.monoDelayBufInit || d.monoInputDelay != inputDelay {
-		d.monoDelayBuf = make([]int16, fsKHz) // Delay buffer size = fsKHz samples (1ms)
+		clear(d.monoDelayBuf[:])
 		d.monoInputDelay = inputDelay
 		d.monoDelayBufInit = true
 	}
@@ -434,25 +279,13 @@ func (d *Decoder) applyMonoDelay(decoded []int16, fsKHz int) []int16 {
 	// The last decoded sample is NOT in the resampler input.
 	nSamplesOutDec := len(decoded)
 
-	// Use scratch buffer for resamplerIn if available
-	var resamplerIn []int16
-	if d.monoResamplerIn != nil && len(d.monoResamplerIn) >= nSamplesOutDec {
-		resamplerIn = d.monoResamplerIn[:nSamplesOutDec]
-	} else {
-		resamplerIn = make([]int16, nSamplesOutDec)
-	}
+	resamplerIn := d.ws.resamplerIn[:nSamplesOutDec]
 	resamplerIn[0] = d.stereo.sMid[1] // sMid[1] from previous frame
 	copy(resamplerIn[1:], decoded[:nSamplesOutDec-1])
 
 	inLen := len(resamplerIn)
 
-	// Output buffer same size as decoded - use scratch buffer if available
-	var output []int16
-	if d.monoOutput != nil && len(d.monoOutput) >= len(decoded) {
-		output = d.monoOutput[:len(decoded)]
-	} else {
-		output = make([]int16, len(decoded))
-	}
+	output := d.ws.packet[:len(decoded)]
 
 	// Apply the libopus copy-resampler logic exactly:
 	// silk_resampler() for USE_silk_resampler_copy case:
@@ -544,23 +377,23 @@ func (d *Decoder) SetLPCOrder(order int) {
 
 // PrevLPCValues returns the LPC filter state for continuity.
 func (d *Decoder) PrevLPCValues() []float32 {
-	return d.prevLPCValues
+	return d.prevLPCValues[:]
 }
 
 // PrevLSFQ15 returns the previous frame's LSF coefficients.
 func (d *Decoder) PrevLSFQ15() []int16 {
-	return d.prevLSFQ15
+	return d.prevLSFQ15[:]
 }
 
 // SetPrevLSFQ15 copies LSF coefficients for interpolation with next frame.
 func (d *Decoder) SetPrevLSFQ15(lsf []int16) {
-	copy(d.prevLSFQ15, lsf)
+	copy(d.prevLSFQ15[:], lsf)
 }
 
 // OutputHistory returns the output buffer for LTP lookback.
 func (d *Decoder) OutputHistory() []float32 {
 	d.syncOutputHistory()
-	return d.outputHistory
+	return d.outputHistory[:]
 }
 
 // HistoryIndex returns the current write position in the history buffer.
@@ -611,7 +444,7 @@ func (d *Decoder) GetLagPrev() int {
 // mono SILK output produced by decodeFrameRawInt16 (also used by
 // DecodeWithDecoderInto), along with the native sample rate in kHz.
 //
-// The returned slice aliases internal scratch storage and must be consumed
+// The returned slice aliases decoder storage and must be consumed
 // synchronously, before the next decode call. Returns (nil, 0) when no mono
 // decode has run since the last Reset.
 //
@@ -621,11 +454,10 @@ func (d *Decoder) GetLagPrev() int {
 // directly so the BWE input matches libopus without performing a second
 // decode pass.
 func (d *Decoder) LatestNativeMono() ([]int16, int) {
-	if d == nil || d.lastNativeMonoLen <= 0 || d.scratchOutInt16 == nil {
+	if d == nil || d.lastNativeMonoLen <= 0 {
 		return nil, 0
 	}
-	n := min(int(d.lastNativeMonoLen), len(d.scratchOutInt16))
-	return d.scratchOutInt16[:n], int(d.lastNativeMonoFsKHz)
+	return d.native.mono[:d.lastNativeMonoLen], int(d.lastNativeMonoFsKHz)
 }
 
 // LatestNativeStereo returns the most recent native-rate (pre-resample) int16
@@ -633,7 +465,7 @@ func (d *Decoder) LatestNativeMono() ([]int16, int) {
 // public `DecodeStereoWithDecoderInto`), along with the per-channel sample
 // count and native sample rate in kHz.
 //
-// The returned slices alias internal scratch storage and must be consumed
+// The returned slices alias decoder storage and must be consumed
 // synchronously, before the next decode call. Returns (nil, nil, 0, 0, false)
 // when no stereo decode has run since the last Reset.
 //
@@ -648,10 +480,7 @@ func (d *Decoder) LatestNativeStereo() (left, right []int16, samplesPerChannel, 
 		return nil, nil, 0, 0, false
 	}
 	n := int(d.lastNativeStereoLen)
-	if n > len(d.stereoLeftNative) || n > len(d.stereoRightNative) {
-		return nil, nil, 0, 0, false
-	}
-	return d.stereoLeftNative[:n], d.stereoRightNative[:n], n, int(d.lastNativeStereoFsKHz), true
+	return d.native.left[:n], d.native.right[:n], n, int(d.lastNativeStereoFsKHz), true
 }
 
 // LatestNativeMid returns the most recent native-rate internal SILK channel 0
@@ -662,11 +491,10 @@ func (d *Decoder) LatestNativeStereo() (left, right []int16, samplesPerChannel, 
 // channel 0 only, so callers matching that path should prefer this accessor
 // when a true stereo packet was decoded.
 func (d *Decoder) LatestNativeMid() ([]int16, int) {
-	if d == nil || d.lastNativeMidLen <= 0 || d.stereoMidNative == nil {
+	if d == nil || d.lastNativeMidLen <= 0 {
 		return nil, 0
 	}
-	n := min(int(d.lastNativeMidLen), len(d.stereoMidNative))
-	return d.stereoMidNative[:n], int(d.lastNativeMidFsKHz)
+	return d.native.mid[:d.lastNativeMidLen], int(d.lastNativeMidFsKHz)
 }
 
 // LatestDecoderControl is the public view of the most recent
@@ -733,11 +561,6 @@ type RawMonoFrameHook func(samples []int16)
 // to retain for the next good packet.
 type DeepPLCLossMonoHook func(concealed []float32) (ok bool, lagPrev int)
 
-type resamplerPair struct {
-	left  *LibopusResampler
-	right *LibopusResampler
-}
-
 // DeepPLCLowbandSnapshot is an opaque capture of the mono low-band decoder
 // state (channel 0, including the wideband resampler and SILK PLC state) taken
 // before deep-PLC concealment so the decoder can be rolled back and advanced
@@ -748,9 +571,9 @@ type DeepPLCLowbandSnapshot struct {
 	silkPLCState  plc.SILKPLCState
 	hasPLCState   bool
 	resampler     libopusResamplerSnapshot
-	outputHistory []float32
+	outputHistory [outputHistoryLen]float32
 	historyIndex  int
-	prevLPCValues []float32
+	prevLPCValues [maxLPCOrder]float32
 }
 
 // GetResampler returns the libopus-compatible resampler for the given bandwidth.
@@ -764,37 +587,31 @@ func (d *Decoder) GetResamplerRightChannel(bandwidth Bandwidth) *LibopusResample
 	return d.GetResamplerForChannel(bandwidth, 1)
 }
 
-func resamplerIndex(bandwidth Bandwidth) int {
-	switch bandwidth {
-	case BandwidthNarrowband:
-		return 0
-	case BandwidthMediumband:
-		return 1
-	default:
-		return 2
+// GetResamplerForChannel returns the channel's resampler, configured for the
+// internal rate of bandwidth. silk_decoder_set_fs re-initializes it when that
+// rate changes.
+func (d *Decoder) GetResamplerForChannel(bandwidth Bandwidth, channel int) *LibopusResampler {
+	r := &d.resamplers[0]
+	if channel == 1 {
+		r = &d.resamplers[1]
 	}
+	if fsIn := GetBandwidthConfig(bandwidth).SampleRate; int(r.fsInKHz) != fsIn/1000 {
+		r.init(fsIn, d.outputSampleRate(), false)
+	}
+	return r
 }
 
-// GetResamplerForChannel returns the resampler for the specified channel and bandwidth.
-func (d *Decoder) GetResamplerForChannel(bandwidth Bandwidth, channel int) *LibopusResampler {
-	pair := &d.resamplers[resamplerIndex(bandwidth)]
-
-	config := GetBandwidthConfig(bandwidth)
-	if channel == 1 {
-		if pair.right == nil {
-			pair.right = NewLibopusResampler(config.SampleRate, d.outputSampleRate())
-		}
-		return pair.right
+// initResamplers clears both resamplers and configures them for the internal
+// rate of bandwidth.
+func (d *Decoder) initResamplers(bandwidth Bandwidth) {
+	fsIn := GetBandwidthConfig(bandwidth).SampleRate
+	for ch := range d.resamplers {
+		d.resamplers[ch].init(fsIn, d.outputSampleRate(), false)
 	}
-
-	if pair.left == nil {
-		pair.left = NewLibopusResampler(config.SampleRate, d.outputSampleRate())
-	}
-	return pair.left
 }
 
 // HandleBandwidthChange checks if bandwidth has changed.
-// This must be called before BuildMonoResamplerInput when bandwidth may have changed.
+// This must be called before BuildMonoResamplerInputInt16 when bandwidth may have changed.
 // Returns true if bandwidth changed.
 //
 // Note: libopus does NOT reset sMid on bandwidth change. Only the resampler internal
@@ -812,16 +629,6 @@ func (d *Decoder) HandleBandwidthChange(bandwidth Bandwidth) bool {
 		return true
 	}
 	return false
-}
-
-func (d *Decoder) updateMonoHistoryFromFloat32(samples []float32) {
-	if len(samples) > 1 {
-		d.stereo.sMid[0] = float32ToInt16(samples[len(samples)-2])
-		d.stereo.sMid[1] = float32ToInt16(samples[len(samples)-1])
-		return
-	}
-	d.stereo.sMid[0] = d.stereo.sMid[1]
-	d.stereo.sMid[1] = float32ToInt16(samples[0])
 }
 
 func (d *Decoder) updateMonoHistoryFromInt16(samples []int16) {
@@ -845,13 +652,14 @@ func (d *Decoder) SnapshotDeepPLCLowbandMono() *DeepPLCLowbandSnapshot {
 	if resampler == nil {
 		return nil
 	}
+	d.syncOutputHistory()
 	snap := &DeepPLCLowbandSnapshot{
 		stereo:        d.stereo,
 		state:         d.state[0],
 		resampler:     resampler.snapshot(),
-		outputHistory: append([]float32(nil), d.OutputHistory()...),
+		outputHistory: d.outputHistory,
 		historyIndex:  d.historyIndex,
-		prevLPCValues: append([]float32(nil), d.prevLPCValues...),
+		prevLPCValues: d.prevLPCValues,
 	}
 	if d.silkPLCState[0] != nil {
 		snap.silkPLCState = *d.silkPLCState[0]
@@ -875,29 +683,15 @@ func (d *Decoder) RestoreDeepPLCLowbandMono(s *DeepPLCLowbandSnapshot) {
 	d.state[0] = s.state
 	if s.hasPLCState {
 		if d.silkPLCState[0] == nil {
-			d.silkPLCState[0] = &plc.SILKPLCState{}
+			d.silkPLCState[0] = &d.silkPLCStateVal[0]
 		}
 		*d.silkPLCState[0] = s.silkPLCState
 	} else {
 		d.silkPLCState[0] = nil
 	}
-	if s.outputHistory != nil {
-		if cap(d.outputHistory) < len(s.outputHistory) {
-			d.outputHistory = make([]float32, len(s.outputHistory))
-		} else {
-			d.outputHistory = d.outputHistory[:len(s.outputHistory)]
-		}
-		copy(d.outputHistory, s.outputHistory)
-	}
+	d.outputHistory = s.outputHistory
 	d.historyIndex = s.historyIndex
-	if s.prevLPCValues != nil {
-		if cap(d.prevLPCValues) < len(s.prevLPCValues) {
-			d.prevLPCValues = make([]float32, len(s.prevLPCValues))
-		} else {
-			d.prevLPCValues = d.prevLPCValues[:len(s.prevLPCValues)]
-		}
-		copy(d.prevLPCValues, s.prevLPCValues)
-	}
+	d.prevLPCValues = s.prevLPCValues
 }
 
 // AdvanceDeepPLCLowbandMono feeds concealed low-band samples through the mono
@@ -911,49 +705,12 @@ func (d *Decoder) AdvanceDeepPLCLowbandMono(concealed []float32) bool {
 	if resampler == nil {
 		return false
 	}
-	var native []int16
-	if d.scratchOutInt16 != nil && len(d.scratchOutInt16) >= len(concealed) {
-		native = d.scratchOutInt16[:len(concealed)]
-	} else {
-		native = make([]int16, len(concealed))
-	}
+	native := d.native.mono[:len(concealed)]
 	for i, sample := range concealed {
 		native[i] = float32ToInt16(sample)
 	}
-	in := d.BuildMonoResamplerInputInt16(native)
-	needed := len(concealed) * 3
-	if needed <= 0 {
-		return false
-	}
-	if cap(d.upsampleScratch) < needed {
-		d.upsampleScratch = make([]float32, needed)
-	}
-	resampler.ProcessInt16Into(in, d.upsampleScratch[:needed])
+	resampler.ResampleInt16(d.BuildMonoResamplerInputInt16(native))
 	return true
-}
-
-// BuildMonoResamplerInput prepares the mono resampler input using libopus-style sMid buffering.
-// It updates the internal sMid state based on the current samples.
-func (d *Decoder) BuildMonoResamplerInput(samples []float32) []float32 {
-	if len(samples) == 0 {
-		return nil
-	}
-
-	// Use pre-allocated scratch buffer if available
-	var resamplerInput []float32
-	if d.buildMonoInputScratch != nil && len(d.buildMonoInputScratch) >= len(samples) {
-		resamplerInput = d.buildMonoInputScratch[:len(samples)]
-	} else {
-		resamplerInput = make([]float32, len(samples))
-	}
-	resamplerInput[0] = float32(d.stereo.sMid[1]) / 32768.0
-
-	if len(samples) > 1 {
-		copy(resamplerInput[1:], samples[:len(samples)-1])
-	}
-	d.updateMonoHistoryFromFloat32(samples)
-
-	return resamplerInput
 }
 
 // BuildMonoResamplerInputInt16 prepares mono resampler input with libopus-style sMid buffering.
@@ -963,12 +720,7 @@ func (d *Decoder) BuildMonoResamplerInputInt16(samples []int16) []int16 {
 		return nil
 	}
 
-	var resamplerInput []int16
-	if d.monoResamplerIn != nil && len(d.monoResamplerIn) >= len(samples) {
-		resamplerInput = d.monoResamplerIn[:len(samples)]
-	} else {
-		resamplerInput = make([]int16, len(samples))
-	}
+	resamplerInput := d.ws.resamplerIn[:len(samples)]
 	resamplerInput[0] = d.stereo.sMid[1]
 
 	if len(samples) > 1 {
@@ -979,24 +731,19 @@ func (d *Decoder) BuildMonoResamplerInputInt16(samples []int16) []int16 {
 	return resamplerInput
 }
 
-// GetStereoInt16Scratch returns decoder-owned native-rate stereo scratch
-// buffers. The returned slices are invalidated by the next decode call.
+// GetStereoInt16Scratch returns the native-rate left and right buffers for a
+// packet of the given length. The next decode call invalidates them.
 func (d *Decoder) GetStereoInt16Scratch(samples int) (left, right []int16, ok bool) {
-	if samples <= 0 {
+	if samples <= 0 || samples > maxPacketNativeSamples {
 		return nil, nil, false
 	}
-	if cap(d.stereoLeftNative) < samples || cap(d.stereoRightNative) < samples {
-		return nil, nil, false
-	}
-	return d.stereoLeftNative[:samples], d.stereoRightNative[:samples], true
+	return d.native.left[:samples], d.native.right[:samples], true
 }
 
-func (d *Decoder) stereoFrameScratch(frameLength int) (mid, side []int16, ok bool) {
-	needed := frameLength + 2
-	if frameLength <= 0 || cap(d.stereoMidFrame) < needed || cap(d.stereoSideFrame) < needed {
-		return nil, nil, false
-	}
-	return d.stereoMidFrame[:needed], d.stereoSideFrame[:needed], true
+// stereoFrameScratch returns the mid and side buffers of an n-sample frame,
+// each led by two samples of history.
+func (d *Decoder) stereoFrameScratch(n int) (mid, side []int16) {
+	return d.ws.midFrame[:n+2], d.ws.sideFrame[:n+2]
 }
 
 // ResetSideChannel resets the mono->stereo bitstream transition state.
@@ -1019,11 +766,7 @@ func (d *Decoder) ResetSideChannel() {
 	}
 	d.stereo.predPrevQ13 = [2]int16{}
 	d.stereo.sSide = [2]int16{}
-	for i := range d.resamplers {
-		if d.resamplers[i].right != nil {
-			d.resamplers[i].right.Reset()
-		}
-	}
+	d.resamplers[1].Reset()
 }
 
 // InternalStereo reports SILK's active coded channel layout. It is independent
@@ -1052,9 +795,9 @@ func (d *Decoder) ShouldUseStereoToMonoHistory(bandwidth Bandwidth, prevPacketSt
 	return d.state[0].fsKHz != 0 && config.SampleRate == int(d.state[0].fsKHz)*1000
 }
 
-// handleBandwidthChange detects sample rate changes and resets the appropriate resampler.
-// In libopus, when the internal sample rate changes (NB 8kHz <-> MB 12kHz <-> WB 16kHz),
-// the resampler for the NEW bandwidth needs to be reset to avoid using stale state.
+// handleBandwidthChange detects sample rate changes and re-initializes the resamplers.
+// libopus does so in silk_decoder_set_fs when the internal sample rate changes
+// (NB 8kHz <-> MB 12kHz <-> WB 16kHz).
 //
 // IMPORTANT: libopus does NOT reset sMid on bandwidth change - it keeps the previous
 // sample values. Only the resampler internal state (sIIR, sFIR, delayBuf) is zeroed via
@@ -1066,15 +809,9 @@ func (d *Decoder) ShouldUseStereoToMonoHistory(bandwidth Bandwidth, prevPacketSt
 // proper resampler state management when mixing SILK-only and Hybrid packets.
 func (d *Decoder) handleBandwidthChange(bandwidth Bandwidth) {
 	if d.hasPrevBandwidth && d.prevBandwidth != bandwidth {
-		// Sample rate changed - reset the resampler for the NEW bandwidth
-		// but keep sMid values to match libopus behavior.
-		pair := &d.resamplers[resamplerIndex(bandwidth)]
-		if pair.left != nil {
-			pair.left.Reset()
-		}
-		if pair.right != nil {
-			pair.right.Reset()
-		}
+		// Sample rate changed - re-initialize the resamplers but keep sMid
+		// values to match libopus behavior.
+		d.initResamplers(bandwidth)
 	}
 	d.prevBandwidth = bandwidth
 	d.hasPrevBandwidth = true
@@ -1086,34 +823,10 @@ func (d *Decoder) handleBandwidthChange(bandwidth Bandwidth) {
 //
 // When Hybrid mode uses SILK at BandwidthWideband, calling this method ensures that:
 // 1. The prevBandwidth is updated to WB
-// 2. If transitioning TO WB, the WB resampler is reset
-// 3. When later transitioning back to SILK NB/MB, the correct resampler will be reset
+// 2. If transitioning TO WB, the resamplers are re-initialized for WB
+// 3. When later transitioning back to SILK NB/MB, they are re-initialized again
 func (d *Decoder) NotifyBandwidthChange(bandwidth Bandwidth) {
 	d.handleBandwidthChange(bandwidth)
-}
-
-// GetResamplerScratch returns a pre-allocated buffer for resampler output (left channel).
-// This is used by the Hybrid decoder for zero-allocation SILK upsampling.
-func (d *Decoder) GetResamplerScratch(frameSize int) []float32 {
-	// Max output is frameSize samples (already at 48kHz after resampling)
-	if cap(d.resamplerScratchResult) < frameSize {
-		d.resamplerScratchResult = make([]float32, frameSize)
-	} else {
-		d.resamplerScratchResult = d.resamplerScratchResult[:frameSize]
-	}
-	return d.resamplerScratchResult
-}
-
-// GetResamplerScratchR returns a pre-allocated buffer for right channel resampler output.
-// This is used by the Hybrid decoder for zero-allocation stereo SILK upsampling.
-func (d *Decoder) GetResamplerScratchR(frameSize int) []float32 {
-	// Max output is frameSize samples (already at 48kHz after resampling)
-	if cap(d.upsampleScratch) < frameSize {
-		d.upsampleScratch = make([]float32, frameSize)
-	} else {
-		d.upsampleScratch = d.upsampleScratch[:frameSize]
-	}
-	return d.upsampleScratch
 }
 
 // FinalRange returns the final range coder state after decoding.

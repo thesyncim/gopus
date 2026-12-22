@@ -29,13 +29,15 @@ func (d *Decoder) DecodePLCInto(bandwidth Bandwidth, frameSizeSamples int, outpu
 	if frameSizeSamples <= 0 || len(output) < frameSizeSamples {
 		return 0, ErrDecodeFailed
 	}
-	d.preparePLCFrameDecodeState(bandwidth, frameSizeSamples, 1)
-	// Get fade factor for this loss
-	fadeFactor := d.plcState.RecordLoss()
-
 	// Get native sample count from the API-rate frame size.
 	config := GetBandwidthConfig(bandwidth)
 	nativeSamples := frameSizeSamples * config.SampleRate / d.outputSampleRate()
+	if nativeSamples > maxPacketNativeSamples {
+		return 0, ErrDecodeFailed
+	}
+	d.preparePLCFrameDecodeState(bandwidth, frameSizeSamples, 1)
+	// Get fade factor for this loss
+	fadeFactor := d.plcState.RecordLoss()
 
 	// Generate concealment at native rate.
 	// Use LTP-aware concealment whenever per-channel SILK PLC state is valid.
@@ -51,11 +53,7 @@ func (d *Decoder) DecodePLCInto(bandwidth Bandwidth, frameSizeSamples int, outpu
 		// Decoder-level accessor reports a stale order and would force the
 		// float-derived LPC fallback, corrupting unvoiced concealment.
 		concealedQ0 = d.concealSILKFrame(0, &d.state[0], nativeSamples)
-		if d.scratchOutput != nil && len(d.scratchOutput) >= nativeSamples {
-			concealed = d.scratchOutput[:nativeSamples]
-		} else {
-			concealed = make([]float32, nativeSamples)
-		}
+		concealed = d.ws.mid[:nativeSamples]
 		// ConcealSILKWithLTP already applies libopus PLC attenuation cadence.
 		// Keep only Q0 -> float scaling here (no extra external fade).
 		scale := float32(1.0 / 32768.0)
@@ -111,13 +109,8 @@ func (d *Decoder) DecodePLCInto(bandwidth Bandwidth, frameSizeSamples int, outpu
 	// libopus enables OSCE_MODE_SILK_BBWE on `data == NULL` whenever the
 	// internal sample rate is 16 kHz; the gopus equivalent needs access to the
 	// native-rate samples for the 16k -> 48k BWE input.
+	// recordPLCLossForState leaves them in native.mono.
 	if nativeLowbandCaptureEnabled {
-		if cap(d.scratchOutInt16) >= len(concealed) {
-			buf := d.scratchOutInt16[:len(concealed)]
-			for i, v := range concealed {
-				buf[i] = float32ToInt16(v)
-			}
-		}
 		d.lastNativeMonoLen = int32(len(concealed))
 		d.lastNativeMonoFsKHz = int32(config.SampleRate / 1000)
 		d.lastNativeStereoLen = 0
@@ -126,104 +119,49 @@ func (d *Decoder) DecodePLCInto(bandwidth Bandwidth, frameSizeSamples int, outpu
 		d.lastNativeMidFsKHz = 0
 	}
 
-	// Resample to the decoder API rate using the same mono sMid buffering cadence as good frames.
+	// native.mono holds the concealed frame after comfort noise and glue.
+	// Resample it to the decoder API rate using the same mono sMid buffering
+	// cadence as good frames.
+	concealedI16 := d.native.mono[:len(concealed)]
 	duration := d.frameDurationFromAPISamples(frameSizeSamples)
 	framesPerPacket, nbSubfr, err := frameParams(duration)
+	frameLength := len(concealed)
 	if err != nil || framesPerPacket <= 0 {
-		resampler := d.GetResampler(bandwidth)
-		n := resampler.ProcessInto(d.BuildMonoResamplerInput(concealed), output)
-		d.captureMonoPLCLowband(output[:n])
-		return n, nil
-	}
-	frameLength := nbSubfr * subFrameLengthMs * config.SampleRate / 1000
-	if frameLength <= 0 || frameLength*framesPerPacket != len(concealed) {
-		frameLength = len(concealed) / framesPerPacket
+		framesPerPacket = 1
+	} else {
+		frameLength = nbSubfr * subFrameLengthMs * config.SampleRate / 1000
+		if frameLength <= 0 || frameLength*framesPerPacket != len(concealed) {
+			frameLength = len(concealed) / framesPerPacket
+		}
 	}
 
 	resampler := d.GetResampler(bandwidth)
 	outputOffset := 0
-	captureI16 := d.plcLowbandCaptureArm && len(d.plcLowbandCapture) > 0
 	for f := range framesPerPacket {
 		start := f * frameLength
 		end := start + frameLength
-		if start < 0 || end > len(concealed) || frameLength == 0 {
+		if end > len(concealedI16) || frameLength == 0 {
 			break
 		}
-		if dredHooksEnabled && usedDeepPLCHook && len(d.scratchOutInt16) >= end {
-			frameQ0 := d.scratchOutInt16[start:end]
-			resamplerInput := d.BuildMonoResamplerInputInt16(frameQ0)
-			if captureI16 {
-				outputOffset += d.resamplePLCFrameCaptureInt16(resampler, resamplerInput, output[outputOffset:], outputOffset)
-			} else {
-				outputOffset += resampler.ProcessInt16Into(resamplerInput, output[outputOffset:])
-			}
-			continue
+		resampled := resampler.ResampleInt16(d.BuildMonoResamplerInputInt16(concealedI16[start:end]))
+		n := WriteInt16AsFloat32(output[outputOffset:], resampled)
+		if d.capturingPLCLowband() && outputOffset < len(d.plcLowbandCapture) {
+			copy(d.plcLowbandCapture[outputOffset:], resampled[:n])
 		}
-		if captureI16 {
-			// Resample the int16-recovered concealment (float concealed = q/32768,
-			// so float32ToInt16 recovers q exactly) so the captured lowband is the
-			// integer-exact resampler output the FIXED_POINT path needs, while the
-			// float output is bit-identical to the float-input resampler path.
-			frameI16 := d.plcConcealInt16Scratch(end - start)
-			for i := start; i < end; i++ {
-				frameI16[i-start] = float32ToInt16(concealed[i])
-			}
-			resamplerInput := d.BuildMonoResamplerInputInt16(frameI16)
-			outputOffset += d.resamplePLCFrameCaptureInt16(resampler, resamplerInput, output[outputOffset:], outputOffset)
-			continue
-		}
-		frame := concealed[start:end]
-		resamplerInput := d.BuildMonoResamplerInput(frame)
-		outputOffset += resampler.ProcessInto(resamplerInput, output[outputOffset:])
+		outputOffset += n
 	}
 
-	if captureI16 {
+	if d.capturingPLCLowband() {
 		d.plcLowbandCaptured = min(outputOffset, len(d.plcLowbandCapture))
 	}
 	return outputOffset, nil
 }
 
-// plcConcealInt16Scratch returns a reusable int16 scratch buffer of length n for
-// converting the mono PLC concealment to int16 before resampling.
-func (d *Decoder) plcConcealInt16Scratch(n int) []int16 {
-	if cap(d.plcConcealI16) < n {
-		d.plcConcealI16 = make([]int16, n)
-	}
-	d.plcConcealI16 = d.plcConcealI16[:n]
-	return d.plcConcealI16
-}
-
-func (d *Decoder) plcConcealQ0For(channel, n int) []int16 {
-	buf := &d.plcConcealQ0[channel]
-	if cap(*buf) < n {
-		*buf = make([]int16, n)
-	}
-	return (*buf)[:n]
-}
-
-// resamplePLCFrameCaptureInt16 resamples one int16 PLC frame, writing the float
-// output to out and the native int16 resampler output into the armed
-// plcLowbandCapture buffer at outputOffset. It returns the sample count written.
-func (d *Decoder) resamplePLCFrameCaptureInt16(resampler *LibopusResampler, resamplerInput []int16, out []float32, outputOffset int) int {
-	if outputOffset < 0 || outputOffset >= len(d.plcLowbandCapture) {
-		return resampler.ProcessInt16Into(resamplerInput, out)
-	}
-	dst := d.plcLowbandCapture[outputOffset:]
-	return resampler.ProcessInt16IntoBoth(resamplerInput, out, dst)
-}
-
-// captureMonoPLCLowband captures a fallback mono PLC lowband (the degenerate
-// frameParams<=0 path) by re-deriving the int16 from the float output (out =
-// int16/32768, so float32ToInt16 recovers it). Only runs when capture is armed.
-func (d *Decoder) captureMonoPLCLowband(out []float32) {
-	if !d.plcLowbandCaptureArm || len(d.plcLowbandCapture) == 0 {
-		return
-	}
-	n := min(len(out), len(d.plcLowbandCapture))
-	for i := range n {
-		d.plcLowbandCapture[i] = float32ToInt16(out[i])
-	}
-	d.plcLowbandCaptured = n
+// capturingPLCLowband reports whether ArmPLCLowbandCapture armed a buffer for
+// the int16 resampler output, which libopus' FIXED_POINT silk_Decode converts
+// to opus_res with INT16TORES(x) = x << RES_SHIFT.
+func (d *Decoder) capturingPLCLowband() bool {
+	return d.plcLowbandCaptureArm && len(d.plcLowbandCapture) > 0
 }
 
 // RecordPLCLossMono records a mono SILK PLC loss event for glue-frame tracking.
@@ -261,10 +199,7 @@ func (d *Decoder) recordPLCLossForState(st *decoderState, concealed []float32) {
 		return
 	}
 
-	if cap(d.scratchOutInt16) < len(concealed) {
-		d.scratchOutInt16 = make([]int16, len(concealed))
-	}
-	tmp := d.scratchOutInt16[:len(concealed)]
+	tmp := d.native.mono[:len(concealed)]
 	for i, v := range concealed {
 		tmp[i] = float32ToInt16(v)
 	}
@@ -337,7 +272,7 @@ func (d *Decoder) ApplyDeepPLCLossMono(concealed, rendered []float32, lagPrev in
 	var plcLagPrev int
 	if plcState := d.ensureSILKPLCState(0); plcState != nil && st.nbSubfr > 0 {
 		if view := d.plcDecoderView(0); view != nil {
-			_ = plc.ConcealSILKWithLTP(view, plcState, int(max(0, st.lossCnt)), len(concealed))
+			plc.ConcealSILKWithLTPInto(view, plcState, int(max(0, st.lossCnt)), d.ws.concealedQ0[:len(concealed)], &d.ws.plc)
 			plcLagPrev = int((plcState.PitchLQ8 + 128) >> 8)
 		}
 	}
@@ -440,12 +375,11 @@ func (d *Decoder) DecodeMonoToStereoPLCInto(bandwidth Bandwidth, frameSizeSample
 	if useStereoHistory {
 		return d.DecodePLCStereoInto(bandwidth, frameSizeSamples, output)
 	}
-	mono := d.plcStereoFloatScratch(&d.plcMonoDup, frameSizeSamples)
-	n, err := d.DecodePLCInto(bandwidth, frameSizeSamples, mono)
+	n, err := d.DecodePLCInto(bandwidth, frameSizeSamples, output[:frameSizeSamples])
 	if err != nil {
 		return 0, err
 	}
-	duplicateMonoFloat32ToStereo(output, mono, n)
+	duplicateMonoInPlace(output, n)
 	return n * 2, nil
 }
 
@@ -489,6 +423,9 @@ func (d *Decoder) decodePLCStereoInto(bandwidth Bandwidth, frameSizeSamples int,
 	if nativeSamples < minStereoSamples {
 		return 0, nil
 	}
+	if nativeSamples > maxPacketNativeSamples {
+		return 0, ErrDecodeFailed
+	}
 	d.preparePLCFrameDecodeState(bandwidth, frameSizeSamples, 2)
 
 	// Get fade factor for this loss
@@ -498,8 +435,10 @@ func (d *Decoder) decodePLCStereoInto(bandwidth Bandwidth, frameSizeSamples int,
 	// back to left/right through silk_stereo_MS_to_LR before resampling.
 	// Our decoder states 0/1 track mid/side, not left/right.
 	hasSide := d.prevDecodeOnlyMiddle == 0
-	mid := d.plcStereoFloatScratch(&d.plcMidNative, nativeSamples)
-	side := d.plcStereoFloatScratch(&d.plcSideNative, nativeSamples)
+	mid := d.ws.mid[:nativeSamples]
+	side := d.ws.side[:nativeSamples]
+	clear(mid)
+	clear(side)
 
 	midState := d.ensureSILKPLCState(0)
 	sideState := d.ensureSILKPLCState(1)
@@ -570,13 +509,9 @@ func (d *Decoder) decodePLCStereoInto(bandwidth Bandwidth, frameSizeSamples int,
 
 	// Prepare the concealed mid/side history. A mono API output receives the
 	// mid channel directly; stereo output converts mid/side to left/right.
-	midFrame, sideFrame, ok := d.stereoFrameScratch(nativeSamples)
-	if !ok {
-		midFrame = make([]int16, nativeSamples+2)
-		sideFrame = make([]int16, nativeSamples+2)
-	}
-	clear(midFrame[:nativeSamples+2])
-	clear(sideFrame[:nativeSamples+2])
+	midFrame, sideFrame := d.stereoFrameScratch(nativeSamples)
+	clear(midFrame)
+	clear(sideFrame)
 	for i := range nativeSamples {
 		midFrame[i+2] = float32ToInt16(mid[i])
 		if hasSide {
@@ -590,16 +525,12 @@ func (d *Decoder) decodePLCStereoInto(bandwidth Bandwidth, frameSizeSamples int,
 		copy(midFrame[:2], d.stereo.sMid[:])
 		copy(d.stereo.sMid[:], midFrame[nativeSamples:nativeSamples+2])
 		resampler := d.GetResamplerForChannel(bandwidth, 0)
-		captureI16 := d.plcLowbandCaptureArm && len(d.plcLowbandCapture) > 0
-		if captureI16 {
-			midI16 := d.plcStereoLeftI16Scratch(frameSizeSamples)
-			n := resampler.ProcessInt16IntoBoth(midFrame[1:nativeSamples+1], output, midI16)
-			n = min(n, len(midI16), len(d.plcLowbandCapture))
-			copy(d.plcLowbandCapture, midI16[:n])
+		resampled := resampler.ResampleInt16(midFrame[1 : nativeSamples+1])
+		n := WriteInt16AsFloat32(output, resampled)
+		if d.capturingPLCLowband() {
+			n = copy(d.plcLowbandCapture, resampled[:n])
 			d.plcLowbandCaptured = n
-			return n, nil
 		}
-		n := resampler.ProcessInt16Into(midFrame[1:nativeSamples+1], output)
 		return n, nil
 	}
 	// Convert concealed mid/side to left/right using the saved stereo predictor.
@@ -610,86 +541,32 @@ func (d *Decoder) decodePLCStereoInto(bandwidth Bandwidth, frameSizeSamples int,
 	// Resample left/right channels to API rate.
 	leftResampler := d.GetResamplerForChannel(bandwidth, 0)
 	rightResampler := d.GetResamplerForChannel(bandwidth, 1)
-	leftUp := d.plcStereoFloatScratch(&d.plcLeftUp, frameSizeSamples)
-	rightUp := d.plcStereoFloatScratch(&d.plcRightUp, frameSizeSamples)
-	captureI16 := d.plcLowbandCaptureArm && len(d.plcLowbandCapture) > 0
-	var leftI16, rightI16 []int16
-	var nLeft, nRight int
-	if captureI16 {
-		leftI16 = d.plcStereoLeftI16Scratch(frameSizeSamples)
-		rightI16 = d.plcStereoRightI16Scratch(frameSizeSamples)
-		nLeft = leftResampler.ProcessInt16IntoBoth(midFrame[1:nativeSamples+1], leftUp, leftI16)
-		nRight = rightResampler.ProcessInt16IntoBoth(sideFrame[1:nativeSamples+1], rightUp, rightI16)
-	} else {
-		nLeft = leftResampler.ProcessInt16Into(midFrame[1:nativeSamples+1], leftUp)
-		nRight = rightResampler.ProcessInt16Into(sideFrame[1:nativeSamples+1], rightUp)
-	}
-	if nRight < nLeft {
-		nLeft = nRight
-	}
-	if nLeft < 0 {
-		nLeft = 0
-	}
-
-	for i := 0; i < nLeft; i++ {
-		output[i*2] = leftUp[i]
-		output[i*2+1] = rightUp[i]
-	}
-	if captureI16 {
-		filled := 0
-		for i := 0; i < nLeft && 2*i+1 < len(d.plcLowbandCapture); i++ {
-			d.plcLowbandCapture[2*i] = leftI16[i]
-			d.plcLowbandCapture[2*i+1] = rightI16[i]
-			filled = 2 * (i + 1)
+	outL := leftResampler.ResampleInt16(midFrame[1 : nativeSamples+1])
+	outR := rightResampler.ResampleInt16(sideFrame[1 : nativeSamples+1])
+	n := min(len(outL), len(outR), frameSizeSamples)
+	outL, outR = outL[:n], outR[:n]
+	InterleaveInt16AsFloat32(output[:2*n], outL, outR)
+	if d.capturingPLCLowband() {
+		filled := min(n, len(d.plcLowbandCapture)/2)
+		for i := range filled {
+			d.plcLowbandCapture[2*i] = outL[i]
+			d.plcLowbandCapture[2*i+1] = outR[i]
 		}
-		d.plcLowbandCaptured = filled
+		d.plcLowbandCaptured = 2 * filled
 	}
 
-	return nLeft * 2, nil
+	return 2 * n, nil
 }
 
-// plcStereoFloatScratch returns a zeroed slice of length n backed by *buf,
-// growing the backing buffer if necessary. Clearing the active slice preserves
-// the libopus zero tail when concealment writes only part of the output.
-func (d *Decoder) plcStereoFloatScratch(buf *[]float32, n int) []float32 {
-	if n < 0 {
-		n = 0
+// duplicateMonoInPlace expands the n mono samples at the start of buf into n
+// interleaved stereo pairs. It runs backwards so no sample is overwritten
+// before it is read.
+func duplicateMonoInPlace(buf []float32, n int) {
+	for i := n - 1; i >= 0; i-- {
+		buf[2*i], buf[2*i+1] = buf[i], buf[i]
 	}
-	if cap(*buf) < n {
-		*buf = make([]float32, n)
-	}
-	s := (*buf)[:n]
-	clear(s)
-	return s
-}
-
-func (d *Decoder) plcStereoLeftI16Scratch(n int) []int16 {
-	if cap(d.plcStereoLI16) < n {
-		d.plcStereoLI16 = make([]int16, n)
-	}
-	d.plcStereoLI16 = d.plcStereoLI16[:n]
-	return d.plcStereoLI16
-}
-
-func (d *Decoder) plcStereoRightI16Scratch(n int) []int16 {
-	if cap(d.plcStereoRI16) < n {
-		d.plcStereoRI16 = make([]int16, n)
-	}
-	d.plcStereoRI16 = d.plcStereoRI16[:n]
-	return d.plcStereoRI16
 }
 
 func float32ToInt16(v float32) int16 {
 	return opusmath.Float32ToInt16(v)
-}
-
-// interleaveStereoFloat32 writes left[i] and right[i] to dst[2i] and dst[2i+1];
-// dst holds 2*len(left) samples and right at least len(left).
-func interleaveStereoFloat32(dst, left, right []float32) {
-	right = right[:len(left)]
-	for i, l := range left {
-		pair := (*[2]float32)(dst[2*i : 2*i+2])
-		pair[0] = l
-		pair[1] = right[i]
-	}
 }

@@ -64,8 +64,8 @@ func (d *Decoder) Decode(
 	rd.Init(data)
 
 	// Decode frame at native rate (without delay compensation, since we'll handle
-	// sMid buffering in BuildMonoResamplerInput before resampling to the API rate)
-	nativeSamples, err := d.DecodeFrameRaw(&rd, bandwidth, duration, vadFlag)
+	// sMid buffering in BuildMonoResamplerInputInt16 before resampling to the API rate)
+	nativeSamples, err := d.decodeFrameRawInt16(&rd, bandwidth, duration, vadFlag)
 	if err != nil {
 		return nil, err
 	}
@@ -97,8 +97,8 @@ func (d *Decoder) Decode(
 		}
 		frame := nativeSamples[start:end]
 
-		resamplerInput := d.BuildMonoResamplerInput(frame)
-		output = append(output, resampler.Process(resamplerInput)...)
+		resamplerInput := d.BuildMonoResamplerInputInt16(frame)
+		output = appendInt16AsFloat32(output, resampler.ResampleInt16(resamplerInput))
 	}
 
 	d.finalizeSuccessfulDecode(frameSizeSamples, 1)
@@ -197,7 +197,7 @@ func (d *Decoder) DecodeStereo(
 }
 
 // recordNativeStereoFromFloat32 copies the float32 native SILK left/right
-// channels into the int16 scratch slots that back LatestNativeStereo. Used by
+// channels into the int16 buffers that back LatestNativeStereo. Used by
 // DecodeStereo so multistream stream decoders (which take this path) can
 // expose the pre-resample SILK lowband to optional post-processing such as
 // OSCE BWE / LACE.
@@ -205,10 +205,7 @@ func (d *Decoder) recordNativeStereoFromFloat32(leftNative, rightNative []float3
 	if !nativeLowbandCaptureEnabled {
 		return
 	}
-	n := min(min(len(leftNative), len(d.stereoLeftNative)), len(rightNative))
-	if n > len(d.stereoRightNative) {
-		n = len(d.stereoRightNative)
-	}
+	n := min(len(leftNative), len(rightNative), maxPacketNativeSamples)
 	for i := 0; i < n; i++ {
 		l := leftNative[i] * 32768.0
 		if l > 32767.0 {
@@ -222,8 +219,8 @@ func (d *Decoder) recordNativeStereoFromFloat32(leftNative, rightNative []float3
 		} else if r < -32768.0 {
 			r = -32768.0
 		}
-		d.stereoLeftNative[i] = int16(l)
-		d.stereoRightNative[i] = int16(r)
+		d.native.left[i] = int16(l)
+		d.native.right[i] = int16(r)
 	}
 	d.lastNativeStereoLen = int32(n)
 	d.lastNativeStereoFsKHz = int32(GetBandwidthConfig(bandwidth).SampleRate / 1000)
@@ -282,16 +279,8 @@ func (d *Decoder) DecodeStereoToMono(
 		}
 		frame := midNative[start:end]
 
-		resamplerInput := make([]float32, frameLength)
-		resamplerInput[0] = float32(d.stereo.sMid[1]) / 32768.0
-		if frameLength > 1 {
-			for i := 0; i < frameLength-1; i++ {
-				resamplerInput[i+1] = float32(frame[i]) / 32768.0
-			}
-		}
-		d.updateMonoHistoryFromInt16(frame)
-
-		output = append(output, resampler.Process(resamplerInput)...)
+		resamplerInput := d.BuildMonoResamplerInputInt16(frame)
+		output = appendInt16AsFloat32(output, resampler.ResampleInt16(resamplerInput))
 	}
 
 	d.finalizeSuccessfulDecode(frameSizeSamples, 1)
@@ -314,19 +303,15 @@ func (d *Decoder) DecodeMonoToStereo(
 		return nil, ErrInvalidBandwidth
 	}
 	if data == nil {
-		useStereoHistory := d.ShouldUseStereoToMonoHistory(bandwidth, stereoToMono)
-		// Handle bandwidth changes - reset sMid state when sample rate changes.
-		d.handleBandwidthChange(bandwidth)
-		if !useStereoHistory {
-			mono, err := d.decodePLC(bandwidth, frameSizeSamples)
-			if err != nil {
-				return nil, err
-			}
-			out := make([]float32, len(mono)*2)
-			duplicateMonoFloat32ToStereo(out, mono, len(mono))
-			return out, nil
+		if frameSizeSamples <= 0 {
+			return nil, ErrDecodeFailed
 		}
-		return d.decodePLCStereo(bandwidth, frameSizeSamples)
+		out := make([]float32, frameSizeSamples*2)
+		n, err := d.DecodeMonoToStereoPLCInto(bandwidth, frameSizeSamples, stereoToMono, out)
+		if err != nil {
+			return nil, err
+		}
+		return out[:n], nil
 	}
 	var rd rangecoding.Decoder
 	rd.Init(data)
@@ -361,7 +346,7 @@ func (d *Decoder) DecodeWithDecoder(
 	duration := d.frameDurationFromAPISamples(frameSizeSamples)
 
 	// Decode at native rate without delay compensation (sMid buffering happens before resampler)
-	nativeSamples, err := d.DecodeFrameRaw(rd, bandwidth, duration, vadFlag)
+	nativeSamples, err := d.decodeFrameRawInt16(rd, bandwidth, duration, vadFlag)
 	if err != nil {
 		return nil, err
 	}
@@ -389,9 +374,8 @@ func (d *Decoder) DecodeWithDecoder(
 			break
 		}
 		frame := nativeSamples[start:end]
-		resamplerInput := d.BuildMonoResamplerInput(frame)
-		processOutput := resampler.Process(resamplerInput)
-		output = append(output, processOutput...)
+		resamplerInput := d.BuildMonoResamplerInputInt16(frame)
+		output = appendInt16AsFloat32(output, resampler.ResampleInt16(resamplerInput))
 	}
 
 	d.finalizeSuccessfulDecode(frameSizeSamples, 1)
@@ -500,7 +484,7 @@ func (d *Decoder) DecodeStereoWithDecoderInto(
 	}
 	// Record native-rate length / fs for optional decoder-side post-
 	// processing (OSCE BWE). LatestNativeStereo reads back from
-	// stereoLeftNative / stereoRightNative which are aliased by the
+	// native.left / native.right, which are aliased by the
 	// `leftNative` / `rightNative` slices returned by GetStereoInt16Scratch
 	// above, so the pre-resample SILK lowband is available to the caller
 	// without performing a second decode pass. Mirrors LatestNativeMono.
@@ -510,10 +494,6 @@ func (d *Decoder) DecodeStereoWithDecoderInto(
 	}
 	leftResampler := d.GetResamplerForChannel(bandwidth, 0)
 	rightResampler := d.GetResamplerForChannel(bandwidth, 1)
-	leftScratch, rightScratch, ok := d.stereoFloat32Scratch(frameSizeSamples)
-	if !ok {
-		return 0, ErrDecodeFailed
-	}
 
 	frameLength := nbSubfr * subFrameLengthMs * config.SampleRate / 1000
 	outputOffset := 0
@@ -523,22 +503,13 @@ func (d *Decoder) DecodeStereoWithDecoderInto(
 		if frameLength <= 0 || end > nativeSamples {
 			return 0, ErrDecodeFailed
 		}
-		if outL, outR, ok := ResampleStereoInt16(leftResampler, rightResampler, leftNative[start:end], rightNative[start:end]); ok {
-			n := min(len(outL), len(outR), len(leftScratch)-outputOffset)
-			if (outputOffset+n)*2 > len(output) {
-				return 0, ErrDecodeFailed
-			}
-			InterleaveInt16AsFloat32(output[outputOffset*2:(outputOffset+n)*2], outL[:n], outR[:n])
-			outputOffset += n
-			continue
-		}
-		nLeft := leftResampler.ProcessInt16Into(leftNative[start:end], leftScratch[outputOffset:])
-		nRight := rightResampler.ProcessInt16Into(rightNative[start:end], rightScratch[outputOffset:])
-		n := min(nRight, nLeft)
-		if n < 0 || (outputOffset+n)*2 > len(output) {
+		outL := leftResampler.ResampleInt16(leftNative[start:end])
+		outR := rightResampler.ResampleInt16(rightNative[start:end])
+		n := min(len(outL), len(outR), frameSizeSamples-outputOffset)
+		if (outputOffset+n)*2 > len(output) {
 			return 0, ErrDecodeFailed
 		}
-		interleaveStereoFloat32(output[outputOffset*2:(outputOffset+n)*2], leftScratch[outputOffset:outputOffset+n], rightScratch[outputOffset:outputOffset+n])
+		InterleaveInt16AsFloat32(output[outputOffset*2:(outputOffset+n)*2], outL[:n], outR[:n])
 		outputOffset += n
 	}
 
@@ -636,7 +607,6 @@ func (d *Decoder) DecodeStereoToMonoWithDecoderInto(
 	}
 	resampler := d.GetResamplerForChannel(bandwidth, 0)
 	outputOffset := 0
-	config := GetBandwidthConfig(bandwidth)
 	for f := 0; f < framesPerPacket; f++ {
 		start := f * frameLength
 		end := start + frameLength
@@ -644,20 +614,7 @@ func (d *Decoder) DecodeStereoToMonoWithDecoderInto(
 			break
 		}
 		resamplerInput := d.BuildMonoResamplerInputInt16(midNative[start:end])
-		frameOutputLen := len(resamplerInput) * d.outputSampleRate() / config.SampleRate
-		frameOutput := output[outputOffset:]
-		copyToOutput := len(frameOutput) >= frameOutputLen
-		if !copyToOutput {
-			if frameOutputLen > cap(d.upsampleScratch) {
-				return outputOffset, ErrDecodeFailed
-			}
-			frameOutput = d.upsampleScratch[:frameOutputLen]
-		}
-		written := resampler.ProcessInt16Into(resamplerInput, frameOutput)
-		if !copyToOutput {
-			written = copy(output[outputOffset:], frameOutput[:written])
-		}
-		outputOffset += written
+		outputOffset += resampler.ProcessInt16Into(resamplerInput, output[outputOffset:])
 	}
 
 	d.finalizeSuccessfulDecode(frameSizeSamples, 1)
@@ -712,10 +669,6 @@ func (d *Decoder) DecodeMonoToStereoWithDecoderInto(
 
 	leftResampler := d.GetResamplerForChannel(bandwidth, 0)
 	rightResampler := d.GetResamplerForChannel(bandwidth, 1)
-	leftScratch, rightScratch, ok := d.stereoFloat32Scratch(frameSizeSamples)
-	if !ok {
-		return 0, ErrDecodeFailed
-	}
 
 	outputOffset := 0
 	for f := range framesPerPacket {
@@ -729,26 +682,16 @@ func (d *Decoder) DecodeMonoToStereoWithDecoderInto(
 		// first frame, before nChannelsInternal becomes mono.
 		useStereoHistoryThisFrame := useStereoHistory && f == 0
 		resamplerInput := d.BuildMonoResamplerInputInt16(nativeSamples[start:end])
-		nLeft := leftResampler.ProcessInt16Into(resamplerInput, leftScratch)
-		n := nLeft
+		outL := leftResampler.ResampleInt16(resamplerInput)
+		outR := outL
 		if useStereoHistoryThisFrame {
-			nRight := rightResampler.ProcessInt16Into(resamplerInput, rightScratch)
-			if nRight < n {
-				n = nRight
-			}
+			outR = rightResampler.ResampleInt16(resamplerInput)
 		}
-		if n < 0 || (outputOffset+n)*2 > len(output) {
+		n := min(len(outL), len(outR))
+		if (outputOffset+n)*2 > len(output) {
 			return 0, ErrDecodeFailed
 		}
-		if useStereoHistoryThisFrame {
-			for i := 0; i < n; i++ {
-				left := leftScratch[i]
-				output[(outputOffset+i)*2] = left
-				output[(outputOffset+i)*2+1] = rightScratch[i]
-			}
-		} else {
-			duplicateMonoFloat32ToStereo(output[outputOffset*2:], leftScratch, n)
-		}
+		InterleaveInt16AsFloat32(output[outputOffset*2:(outputOffset+n)*2], outL[:n], outR[:n])
 		outputOffset += n
 	}
 
@@ -756,20 +699,12 @@ func (d *Decoder) DecodeMonoToStereoWithDecoderInto(
 	return outputOffset, nil
 }
 
-func duplicateMonoFloat32ToStereo(dst, src []float32, n int) {
-	duplicateMonoFloat32ToStereoCore(dst, src, n)
-}
-
-func (d *Decoder) stereoFloat32Scratch(frameSizeSamples int) (left, right []float32, ok bool) {
-	if frameSizeSamples <= 0 {
-		return nil, nil, false
+// appendInt16AsFloat32 appends the INT16TORES conversion of src to dst.
+func appendInt16AsFloat32(dst []float32, src []int16) []float32 {
+	for _, v := range src {
+		dst = append(dst, float32(v)*(1.0/32768.0))
 	}
-	needed := frameSizeSamples * 2
-	if cap(d.upsampleScratch) < needed {
-		return nil, nil, false
-	}
-	scratch := d.upsampleScratch[:needed]
-	return scratch[:frameSizeSamples], scratch[frameSizeSamples:needed], true
+	return dst
 }
 
 // DecodeToInt16 decodes and converts to int16 PCM.
