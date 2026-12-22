@@ -12,6 +12,8 @@ import (
 	"github.com/thesyncim/gopus/internal/libopustest"
 	"github.com/thesyncim/gopus/internal/lpcnetplc"
 	"github.com/thesyncim/gopus/internal/opusmath"
+	"github.com/thesyncim/gopus/internal/opuspacket"
+	"github.com/thesyncim/gopus/internal/streamdec"
 	"github.com/thesyncim/gopus/internal/testsignal"
 	"hash"
 	"hash/fnv"
@@ -19,7 +21,6 @@ import (
 	"math/rand"
 	"runtime"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -1276,7 +1277,7 @@ func applyDecoderOp(t *testing.T, dec *Decoder, op libopustest.CTLOp, feedPkt []
 	t.Helper()
 	switch op.Op {
 	case libopustest.CTLOpProcess:
-		pcm := make([]float32, dec.maxPacketSamples*dec.Channels())
+		pcm := make([]float32, dec.dec.MaxPacketSamples()*dec.Channels())
 		n, err := dec.Decode(feedPkt, pcm)
 		if err != nil {
 			t.Fatalf("PROCESS decode of valid feed: %v", err)
@@ -1319,7 +1320,7 @@ func applyDecoderSet(dec *Decoder, req, arg int32) int32 {
 func applyDecoderGet(dec *Decoder, req int32) (int32, bool) {
 	switch int(req) {
 	case reqGetBandwidth:
-		return bandwidthGetToLibopus(dec.Bandwidth(), dec.bandwidthKnown), true
+		return bandwidthGetToLibopus(dec.Bandwidth(), dec.dec.BandwidthKnown), true
 	case reqGetComplexity:
 		return int32(dec.Complexity()), true
 	case reqGetFinalRange:
@@ -4137,7 +4138,7 @@ func TestFloat32ToInt16MatchesLibopusCELTDispatchBlocks(t *testing.T) {
 			}
 			got := make([]int16, length)
 			src := append([]float32(nil), samples...)
-			softClipAndFloat32ToInt16(got, src, length, 1, []float32{0})
+			streamdec.SoftClipAndFloat32ToInt16(got, src, length, 1, []float32{0})
 			for i := range want {
 				if got[i] != want[i] {
 					t.Fatalf("len=%d sample[%d]=%d want %d input=%0.10g", length, i, got[i], want[i], samples[i])
@@ -4198,7 +4199,7 @@ func TestFloat32ToInt16NoSoftClipMatchesLibopus(t *testing.T) {
 			}
 			got := make([]int16, total)
 			src := append([]float32(nil), samples...)
-			float32ToInt16NoSoftClip(got, src, tc.n, tc.channels)
+			streamdec.Float32ToInt16NoSoftClip(got, src, tc.n, tc.channels)
 			for i := range want {
 				if got[i] != want[i] {
 					t.Fatalf("sample[%d]=%d want %d input=%0.10g", i, got[i], want[i], samples[i])
@@ -4244,86 +4245,10 @@ func TestFloat32ToInt16NoSoftClipOutOfRangeMatchesLibopusDispatch(t *testing.T) 
 	}
 	got := make([]int16, len(samples))
 	src := append([]float32(nil), samples...)
-	float32ToInt16NoSoftClip(got, src, len(samples), 1)
+	streamdec.Float32ToInt16NoSoftClip(got, src, len(samples), 1)
 	for i := range want {
 		if got[i] != want[i] {
 			t.Fatalf("sample[%d]=%d want %d input=%0.10g", i, got[i], want[i], samples[i])
-		}
-	}
-}
-
-func TestConvertFloat32ToInt16Unit(t *testing.T) {
-	src := []float32{
-		-1, -0.875, -0.75, -0.5,
-		-1.5 / 32768, -0.5 / 32768, 0, 0.5 / 32768,
-		1.5 / 32768, 0.125, 0.25, 0.5,
-		0.75, 0.875, 0.99999, 1,
-		-0.25, -0.125, 0.33325, -0.33325,
-	}
-	dst := make([]int16, len(src))
-	ok := convertFloat32ToInt16Unit(dst, src, len(src))
-	if runtime.GOARCH != "arm64" {
-		if ok {
-			t.Fatal("default conversion unexpectedly handled the vector")
-		}
-		return
-	}
-	if !ok {
-		t.Fatal("arm64 conversion rejected in-range samples")
-	}
-	for i, v := range src {
-		want := float32ToInt16(v)
-		if pcmInt16VectorTiesAway && i < len(src)&^15 {
-			// celt_float2int16_neon uses FCVTAS for complete 16-sample
-			// blocks and FCVTNS for the remainder.
-			rounded := int32(math.Round(float64(v * 32768)))
-			want = int16(max(-32768, min(32767, rounded)))
-		}
-		if dst[i] != want {
-			t.Fatalf("dst[%d] = %d, want %d", i, dst[i], want)
-		}
-	}
-
-	outOfRange := append([]float32(nil), src...)
-	outOfRange[8] = 1.01
-	if convertFloat32ToInt16Unit(make([]int16, len(outOfRange)), outOfRange, len(outOfRange)) {
-		t.Fatal("arm64 conversion accepted out-of-range samples")
-	}
-}
-
-func TestConvertFloat32ToInt16UnitRejectsEveryInvalidVectorLane(t *testing.T) {
-	if runtime.GOARCH != "arm64" {
-		t.Skip("unit SIMD conversion is arm64-only")
-	}
-	const n = 16
-	valid := make([]float32, n)
-	for i := range valid {
-		valid[i] = 0.5
-	}
-	if !convertFloat32ToInt16Unit(make([]int16, n), valid, n) {
-		t.Fatal("unit conversion rejected a fully valid vector")
-	}
-
-	invalidValues := []struct {
-		name  string
-		value float32
-	}{
-		{name: "above-one", value: math.Nextafter32(1, float32(math.Inf(1)))},
-		{name: "below-minus-one", value: math.Nextafter32(-1, float32(math.Inf(-1)))},
-		{name: "positive-infinity", value: float32(math.Inf(1))},
-		{name: "negative-infinity", value: float32(math.Inf(-1))},
-		{name: "quiet-nan", value: math.Float32frombits(0x7fc12345)},
-		{name: "signaling-nan", value: math.Float32frombits(0x7fa12345)},
-	}
-	for _, invalid := range invalidValues {
-		for lane := 0; lane < n; lane++ {
-			t.Run(invalid.name+"/lane_"+strconv.Itoa(lane), func(t *testing.T) {
-				src := append([]float32(nil), valid...)
-				src[lane] = invalid.value
-				if convertFloat32ToInt16Unit(make([]int16, n), src, n) {
-					t.Fatalf("accepted %s in lane %d", invalid.name, lane)
-				}
-			})
 		}
 	}
 }
@@ -4752,14 +4677,14 @@ func TestDecodeWithFECZeroByteFirstFrameDTX(t *testing.T) {
 	if _, err := dec.Decode(pktBuf[:n], pcmOut); err != nil {
 		t.Fatalf("Decode primer: %v", err)
 	}
-	prevMode := dec.lastPacketMode
+	prevMode := dec.dec.LastPacketMode
 
 	// Malformed CELT packet (code 3, frame count 0) must not mutate lastPacketMode.
 	if _, err := dec.DecodeWithFEC([]byte{0xff, 0x00}, pcmOut, true); err == nil {
 		t.Fatal("DecodeWithFEC(malformed CELT code-3 count=0) succeeded; want error")
 	}
-	if dec.lastPacketMode != prevMode {
-		t.Fatalf("DecodeWithFEC mutated lastPacketMode on error: got %v, want %v", dec.lastPacketMode, prevMode)
+	if dec.dec.LastPacketMode != prevMode {
+		t.Fatalf("DecodeWithFEC mutated lastPacketMode on error: got %v, want %v", dec.dec.LastPacketMode, prevMode)
 	}
 
 	// Valid 0-byte DTX first frames across Code 1, Code 2, and Code 3 CBR/VBR.
@@ -4796,10 +4721,10 @@ func TestCode3HugePaddingEarlyExit(t *testing.T) {
 	if _, err := ParsePacket(huge); err != ErrInvalidPacket {
 		t.Fatalf("ParsePacket(huge 0xff padding) err = %v, want %v", err, ErrInvalidPacket)
 	}
-	if err := validatePacketFraming(huge); err != ErrInvalidPacket {
+	if err := opuspacket.ValidateFraming(huge); err != ErrInvalidPacket {
 		t.Fatalf("validatePacketFraming(huge 0xff padding) err = %v, want %v", err, ErrInvalidPacket)
 	}
-	if _, err := extractFirstFramePayload(huge, ParseTOC(huge[0])); err != ErrInvalidPacket {
+	if _, err := opuspacket.FirstFrame(huge, opuspacket.ParseTOC(huge[0])); err != ErrInvalidPacket {
 		t.Fatalf("extractFirstFramePayload(huge 0xff padding) err = %v, want %v", err, ErrInvalidPacket)
 	}
 
@@ -4808,7 +4733,7 @@ func TestCode3HugePaddingEarlyExit(t *testing.T) {
 	if _, err := ParsePacket(trunc); err != ErrPacketTooShort {
 		t.Fatalf("ParsePacket(truncated 0xff) err = %v, want %v", err, ErrPacketTooShort)
 	}
-	if err := validatePacketFraming(trunc); err != ErrPacketTooShort {
+	if err := opuspacket.ValidateFraming(trunc); err != ErrPacketTooShort {
 		t.Fatalf("validatePacketFraming(truncated 0xff) err = %v, want %v", err, ErrPacketTooShort)
 	}
 }
@@ -5930,11 +5855,11 @@ func TestMultistreamEncoderEncodeInt16RejectsOversizedInputWithoutPanic(t *testi
 
 func TestDecoderResetClearsReportedState(t *testing.T) {
 	dec := newMonoTestDecoder(t)
-	dec.lastDataLen = 2
-	dec.mainDecodeRng = 0x12345678
-	dec.redundantRng = 0x01020304
-	dec.lastFrameSize = 480
-	dec.lastPacketDuration = 480
+	dec.dec.LastDataLen = 2
+	dec.dec.MainRange = 0x12345678
+	dec.dec.RedundantRange = 0x01020304
+	dec.dec.LastFrameSize = 480
+	dec.dec.State.LastPacketDuration = 480
 
 	if !dec.InDTX() {
 		t.Fatal("InDTX() = false before Reset, want true")

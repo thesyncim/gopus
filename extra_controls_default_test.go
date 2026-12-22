@@ -29,7 +29,7 @@ func TestDefaultBuildSetDNNBlobIsNoOp(t *testing.T) {
 	if err := dec.SetDNNBlob(makeValidDecoderTestDNNBlob()); !errors.Is(err, ErrOptionalExtensionUnavailable) {
 		t.Fatalf("Decoder.SetDNNBlob error=%v want=%v", err, ErrOptionalExtensionUnavailable)
 	}
-	if dec.dnnBlob != nil || dec.dredNeuralModelsLoaded() {
+	if dec.dec.DNNBlob != nil || dec.dec.DREDNeuralModelsLoaded() {
 		t.Fatal("Decoder.SetDNNBlob loaded models in the default build")
 	}
 
@@ -95,16 +95,16 @@ func TestDefaultBuildDNNBlobKeepsDREDRuntimeDormant(t *testing.T) {
 	if err := armed.SetDNNBlob(makeValidDecoderTestDNNBlob()); !errors.Is(err, ErrOptionalExtensionUnavailable) {
 		t.Fatalf("default SetDNNBlob error=%v want=%v", err, ErrOptionalExtensionUnavailable)
 	}
-	if armed.dredNeuralModelsLoaded() {
+	if armed.dec.DREDNeuralModelsLoaded() {
 		t.Fatal("default build SetDNNBlob loaded decoder neural models")
 	}
-	if armed.dredState() != nil {
-		t.Fatalf("default build SetDNNBlob allocated DRED sidecar: %+v", armed.dredState())
+	if armed.dec.DREDState() != nil {
+		t.Fatalf("default build SetDNNBlob allocated DRED sidecar: %+v", armed.dec.DREDState())
 	}
 
 	packet := testCELTPacket()
-	baselinePCM := make([]float32, baseline.maxPacketSamples)
-	armedPCM := make([]float32, armed.maxPacketSamples)
+	baselinePCM := make([]float32, baseline.dec.MaxPacketSamples())
+	armedPCM := make([]float32, armed.dec.MaxPacketSamples())
 	if _, err := baseline.Decode(packet, baselinePCM); err != nil {
 		t.Fatalf("baseline Decode error: %v", err)
 	}
@@ -117,8 +117,8 @@ func TestDefaultBuildDNNBlobKeepsDREDRuntimeDormant(t *testing.T) {
 	if _, err := armed.Decode(nil, armedPCM); err != nil {
 		t.Fatalf("armed Decode(nil) error: %v", err)
 	}
-	if armed.dredState() != nil {
-		t.Fatalf("default build Decode woke DRED sidecar: %+v", armed.dredState())
+	if armed.dec.DREDState() != nil {
+		t.Fatalf("default build Decode woke DRED sidecar: %+v", armed.dec.DREDState())
 	}
 
 	baselineAllocs := testing.AllocsPerRun(100, func() {
@@ -134,8 +134,8 @@ func TestDefaultBuildDNNBlobKeepsDREDRuntimeDormant(t *testing.T) {
 	if armedAllocs > baselineAllocs {
 		t.Fatalf("default build Decode(nil) after SetDNNBlob allocs/op = %.2f, want at most baseline %.2f", armedAllocs, baselineAllocs)
 	}
-	if armed.dredState() != nil {
-		t.Fatalf("default build allocation guard woke DRED sidecar: %+v", armed.dredState())
+	if armed.dec.DREDState() != nil {
+		t.Fatalf("default build allocation guard woke DRED sidecar: %+v", armed.dec.DREDState())
 	}
 }
 

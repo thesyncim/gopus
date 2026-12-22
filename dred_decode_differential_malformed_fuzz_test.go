@@ -28,6 +28,7 @@ package gopus
 
 import (
 	"fmt"
+	"github.com/thesyncim/gopus/internal/opuspacket"
 	"math"
 	"math/rand"
 	"testing"
@@ -84,7 +85,7 @@ func seedPacketsForDREDMutation(t *testing.T) []dredFuzzSeed {
 	// emits): single valid extension, invalid-first/valid-second, short body.
 	base := makeValidCELTPacketForDREDTest(t)
 	body := makeExperimentalDREDPayloadBodyForTest(t, 0, 4)
-	synth := [][]packetExtensionData{
+	synth := [][]opuspacket.Extension{
 		{{ID: internaldred.ExtensionID, Frame: 0, Data: append([]byte{'D', internaldred.ExperimentalVersion}, body...)}},
 		{
 			{ID: internaldred.ExtensionID, Frame: 0, Data: []byte{'X', internaldred.ExperimentalVersion, 0x10}},

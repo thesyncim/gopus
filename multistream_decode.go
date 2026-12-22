@@ -194,7 +194,7 @@ func (d *MultistreamDecoder) DecodeInt24(data []byte, pcm []int32) (int, error) 
 		if err := d.decodePLC(samples, frameSize); err != nil {
 			return 0, err
 		}
-		float32ToInt24Slice(pcm[:needed], samples, frameSize, channels)
+		float32ToInt24Slice(pcm[:needed], samples)
 		return frameSize, nil
 	}
 
@@ -215,7 +215,7 @@ func (d *MultistreamDecoder) DecodeInt24(data []byte, pcm []int32) (int, error) 
 		return 0, err
 	}
 	total := n * channels
-	float32ToInt24Slice(pcm[:total], samples[:total], n, channels)
+	float32ToInt24Slice(pcm[:total], samples[:total])
 	clear(d.softClipMem)
 	d.lastFrameSize = int32(frameSize)
 

@@ -8,6 +8,8 @@
 
 package gopus
 
+import "github.com/thesyncim/gopus/internal/streamdec"
+
 // SetDNNBlob validates and loads the optional USE_WEIGHTS_FILE decoder model
 // blob. It copies data before retaining it, returns ErrInvalidArgument for nil,
 // malformed, or incompatible data, and retains the blob across Reset. This
@@ -17,7 +19,7 @@ func (d *Decoder) SetDNNBlob(data []byte) error {
 	if err != nil {
 		return err
 	}
-	if err := d.setDNNBlob(blob); err != nil {
+	if err := d.dec.SetDNNBlob(blob); err != nil {
 		return ErrInvalidArgument
 	}
 	return nil
@@ -60,11 +62,7 @@ func (d *MultistreamDecoder) SetDNNBlob(data []byte) error {
 	if err != nil {
 		return err
 	}
-	models := blob.DecoderModels()
-	if err := validateOSCEBWEModel(blob, models.OSCEBWE); err != nil {
-		return ErrInvalidArgument
-	}
-	if err := validateOSCELACEModel(blob, models.OSCE); err != nil {
+	if err := streamdec.ValidateOSCEModels(blob); err != nil {
 		return ErrInvalidArgument
 	}
 	d.dnnBlob = blob

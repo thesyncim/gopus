@@ -13,6 +13,7 @@ import (
 	osceLACE "github.com/thesyncim/gopus/internal/osce/lace"
 	"github.com/thesyncim/gopus/internal/qualitycompare"
 	"github.com/thesyncim/gopus/internal/silk"
+	"github.com/thesyncim/gopus/internal/streamdec"
 	"github.com/thesyncim/gopus/types"
 	"math"
 	"math/rand"
@@ -39,10 +40,10 @@ func prepareDREDHistoryOSCEModel(t *testing.T, dec *Decoder) {
 	if err != nil {
 		t.Fatalf("clone OSCE model blob: %v", err)
 	}
-	if err := dec.bindOSCELACEModel(blob, blob.SupportsOSCE()); err != nil {
+	if err := dec.dec.BindOSCELACEModel(blob, blob.SupportsOSCE()); err != nil {
 		t.Fatalf("bind OSCE model before core model load: %v", err)
 	}
-	dec.setOSCEModelState(blob.DecoderModels())
+	dec.dec.SetOSCEModelState(blob.DecoderModels())
 }
 
 func TestOSCEBWEForwardPassMatchesLibopusNumericalParity(t *testing.T) {
@@ -527,7 +528,7 @@ func TestOSCEBWECrossFade10msMatchesLibopus(t *testing.T) {
 		fadeoutF[i] = float32(fo) / 32768
 	}
 
-	osceBWECrossFade10ms(fadeinF, fadeoutF, 480)
+	streamdec.OSCEBWECrossFade10ms(fadeinF, fadeoutF, 480)
 
 	for i := 0; i < 480; i++ {
 		if math.IsNaN(float64(fadeinF[i])) || math.IsInf(float64(fadeinF[i]), 0) {
@@ -921,10 +922,10 @@ func TestDecoderOSCEBWEModelLoadsFromLibopusBlob(t *testing.T) {
 	if err := dec.SetDNNBlob(merged); err != nil {
 		t.Fatalf("SetDNNBlob(merged core+BWE) error: %v", err)
 	}
-	if !dec.osceBWEModelLoaded {
+	if !dec.dec.OSCEBWEModelLoaded {
 		t.Fatalf("decoder did not retain osceBWEModelLoaded after SetDNNBlob")
 	}
-	if !dec.osceBWEModelLoadedRuntime() {
+	if !dec.dec.OSCEBWEModelLoadedRuntime() {
 		t.Fatalf("decoder did not bind OSCE BWE runtime model after SetDNNBlob")
 	}
 
@@ -933,10 +934,10 @@ func TestDecoderOSCEBWEModelLoadsFromLibopusBlob(t *testing.T) {
 	if err := dec.SetDNNBlob(coreBlob); err != nil {
 		t.Fatalf("SetDNNBlob(core-only) error: %v", err)
 	}
-	if dec.osceBWEModelLoaded {
+	if dec.dec.OSCEBWEModelLoaded {
 		t.Fatalf("decoder unexpectedly retained osceBWEModelLoaded after core-only blob")
 	}
-	if dec.osceBWEModelLoadedRuntime() {
+	if dec.dec.OSCEBWEModelLoadedRuntime() {
 		t.Fatalf("decoder unexpectedly retained OSCE BWE runtime binding after core-only blob")
 	}
 }
@@ -962,7 +963,7 @@ func TestDecoderOSCEBWECrossFadeTransition(t *testing.T) {
 	if err := dec.SetDNNBlob(merged); err != nil {
 		t.Fatalf("SetDNNBlob(merged core+BWE): %v", err)
 	}
-	if !dec.osceBWEModelLoadedRuntime() {
+	if !dec.dec.OSCEBWEModelLoadedRuntime() {
 		t.Fatalf("decoder did not bind OSCE BWE runtime model after SetDNNBlob")
 	}
 
@@ -971,11 +972,11 @@ func TestDecoderOSCEBWECrossFadeTransition(t *testing.T) {
 	silkWB := makeValidMonoSILKPacketForFrameSizeBandwidthForDREDTest(t, frameSize, BandwidthWideband)
 	hybridB := makeValidMonoHybridPacketForFrameSizeBandwidthForDREDTest(t, frameSize, BandwidthSuperwideband)
 
-	pcmA := make([]float32, dec.maxPacketSamples*int(dec.Channels()))
-	pcmB := make([]float32, dec.maxPacketSamples*int(dec.Channels()))
-	pcmC := make([]float32, dec.maxPacketSamples*int(dec.Channels()))
+	pcmA := make([]float32, dec.dec.MaxPacketSamples()*int(dec.Channels()))
+	pcmB := make([]float32, dec.dec.MaxPacketSamples()*int(dec.Channels()))
+	pcmC := make([]float32, dec.dec.MaxPacketSamples()*int(dec.Channels()))
 
-	// Step 1: Hybrid SWB -- BWE inactive. prevBWEActive must be false.
+	// Step 1: Hybrid SWB -- BWE inactive. PrevActive must be false.
 	gotA, err := dec.Decode(hybridA, pcmA)
 	if err != nil {
 		t.Fatalf("Decode(hybrid SWB #1): %v", err)
@@ -983,11 +984,11 @@ func TestDecoderOSCEBWECrossFadeTransition(t *testing.T) {
 	if gotA != frameSize {
 		t.Fatalf("Decode(hybrid SWB #1) returned %d samples, want %d", gotA, frameSize)
 	}
-	if dec.osceBWE != nil && dec.osceBWE.prevBWEActive {
-		t.Fatalf("prevBWEActive=true after Hybrid SWB decode (BWE should be inactive)")
+	if dec.dec.BWE != nil && dec.dec.BWE.PrevActive {
+		t.Fatalf("PrevActive=true after Hybrid SWB decode (BWE should be inactive)")
 	}
 
-	// Step 2: SILK WB -- BWE active. prevBWEActive must transition to true.
+	// Step 2: SILK WB -- BWE active. PrevActive must transition to true.
 	gotB, err := dec.Decode(silkWB, pcmB)
 	if err != nil {
 		t.Fatalf("Decode(silk WB): %v", err)
@@ -995,11 +996,11 @@ func TestDecoderOSCEBWECrossFadeTransition(t *testing.T) {
 	if gotB != frameSize {
 		t.Fatalf("Decode(silk WB) returned %d samples, want %d", gotB, frameSize)
 	}
-	if dec.osceBWE == nil || !dec.osceBWE.prevBWEActive {
-		t.Fatalf("prevBWEActive=false after SILK WB decode (BWE should be active)")
+	if dec.dec.BWE == nil || !dec.dec.BWE.PrevActive {
+		t.Fatalf("PrevActive=false after SILK WB decode (BWE should be active)")
 	}
 
-	// Step 3: Hybrid SWB again -- BWE leaves, cross-fade out. prevBWEActive
+	// Step 3: Hybrid SWB again -- BWE leaves, cross-fade out. PrevActive
 	// must transition back to false.
 	gotC, err := dec.Decode(hybridB, pcmC)
 	if err != nil {
@@ -1008,8 +1009,8 @@ func TestDecoderOSCEBWECrossFadeTransition(t *testing.T) {
 	if gotC != frameSize {
 		t.Fatalf("Decode(hybrid SWB #2) returned %d samples, want %d", gotC, frameSize)
 	}
-	if dec.osceBWE != nil && dec.osceBWE.prevBWEActive {
-		t.Fatalf("prevBWEActive=true after Hybrid SWB transition (BWE should be inactive)")
+	if dec.dec.BWE != nil && dec.dec.BWE.PrevActive {
+		t.Fatalf("PrevActive=true after Hybrid SWB transition (BWE should be inactive)")
 	}
 
 	// Verify all three decoded buffers are well-formed (no NaN/Inf, no
@@ -1095,7 +1096,7 @@ func TestDecoderOSCEBWEPLC(t *testing.T) {
 	if err := dec.SetDNNBlob(merged); err != nil {
 		t.Fatalf("SetDNNBlob(merged core+BWE): %v", err)
 	}
-	if !dec.osceBWEModelLoadedRuntime() {
+	if !dec.dec.OSCEBWEModelLoadedRuntime() {
 		t.Fatalf("decoder did not bind OSCE BWE runtime model after SetDNNBlob")
 	}
 
@@ -1104,7 +1105,7 @@ func TestDecoderOSCEBWEPLC(t *testing.T) {
 
 	// Step 1: decode a SILK WB packet so the decoder retains valid
 	// lastPacketMode/lastBandwidth for the upcoming PLC.
-	pcmGood := make([]float32, dec.maxPacketSamples*int(dec.Channels()))
+	pcmGood := make([]float32, dec.dec.MaxPacketSamples()*int(dec.Channels()))
 	gotGood, err := dec.Decode(silkWB, pcmGood)
 	if err != nil {
 		t.Fatalf("Decode(silk WB): %v", err)
@@ -1112,8 +1113,8 @@ func TestDecoderOSCEBWEPLC(t *testing.T) {
 	if gotGood != frameSize {
 		t.Fatalf("Decode(silk WB) returned %d samples, want %d", gotGood, frameSize)
 	}
-	if dec.lastPacketMode != ModeSILK || dec.lastBandwidth != BandwidthWideband {
-		t.Fatalf("decoder state after good SILK WB packet: mode=%v bandwidth=%v, want SILK WB", dec.lastPacketMode, dec.lastBandwidth)
+	if dec.dec.LastPacketMode != ModeSILK || dec.dec.LastBandwidth != BandwidthWideband {
+		t.Fatalf("decoder state after good SILK WB packet: mode=%v bandwidth=%v, want SILK WB", dec.dec.LastPacketMode, dec.dec.LastBandwidth)
 	}
 
 	// Step 2: invoke Decode(nil) for PLC. With BWE armed, the PLC path
@@ -1160,12 +1161,12 @@ func TestDecoderOSCEBWEPLC(t *testing.T) {
 		if err := dec.SetDNNBlob(merged); err != nil {
 			t.Fatalf("SetDNNBlob(merged core+BWE): %v", err)
 		}
-		if !dec.osceBWEModelLoadedRuntime() {
+		if !dec.dec.OSCEBWEModelLoadedRuntime() {
 			t.Fatalf("decoder did not bind OSCE BWE runtime model after SetDNNBlob")
 		}
 
 		silkWB := makeValidStereoSILKPacketForFrameSizeBandwidthForOSCEBWETest(t, frameSize, BandwidthWideband)
-		pcmGood := make([]float32, dec.maxPacketSamples*int(dec.Channels()))
+		pcmGood := make([]float32, dec.dec.MaxPacketSamples()*int(dec.Channels()))
 		gotGood, err := dec.Decode(silkWB, pcmGood)
 		if err != nil {
 			t.Fatalf("Decode(stereo silk WB): %v", err)
@@ -1173,11 +1174,11 @@ func TestDecoderOSCEBWEPLC(t *testing.T) {
 		if gotGood != frameSize {
 			t.Fatalf("Decode(stereo silk WB) returned %d samples, want %d", gotGood, frameSize)
 		}
-		if dec.lastPacketMode != ModeSILK || dec.lastBandwidth != BandwidthWideband || !dec.prevPacketStereo {
-			t.Fatalf("decoder state after good stereo SILK WB packet: mode=%v bandwidth=%v stereo=%v, want SILK WB stereo", dec.lastPacketMode, dec.lastBandwidth, dec.prevPacketStereo)
+		if dec.dec.LastPacketMode != ModeSILK || dec.dec.LastBandwidth != BandwidthWideband || !dec.dec.PrevPacketStereo {
+			t.Fatalf("decoder state after good stereo SILK WB packet: mode=%v bandwidth=%v stereo=%v, want SILK WB stereo", dec.dec.LastPacketMode, dec.dec.LastBandwidth, dec.dec.PrevPacketStereo)
 		}
-		if dec.osceBWE == nil || !dec.osceBWE.prevBWEActive {
-			t.Fatalf("prevBWEActive=false after stereo SILK WB decode")
+		if dec.dec.BWE == nil || !dec.dec.BWE.PrevActive {
+			t.Fatalf("PrevActive=false after stereo SILK WB decode")
 		}
 
 		pcmPLC := make([]float32, frameSize*dec.Channels())
@@ -1188,8 +1189,8 @@ func TestDecoderOSCEBWEPLC(t *testing.T) {
 		if gotPLC != frameSize {
 			t.Fatalf("Decode(nil) stereo PLC returned %d samples, want %d", gotPLC, frameSize)
 		}
-		if dec.osceBWE == nil || !dec.osceBWE.prevBWEActive {
-			t.Fatalf("prevBWEActive=false after stereo SILK WB PLC; BWE PLC path did not stay active")
+		if dec.dec.BWE == nil || !dec.dec.BWE.PrevActive {
+			t.Fatalf("PrevActive=false after stereo SILK WB PLC; BWE PLC path did not stay active")
 		}
 
 		var leftEnergy, rightEnergy, diffEnergy float64
@@ -1244,7 +1245,7 @@ func TestDecoderOSCEBWEDisableFadesOut(t *testing.T) {
 	if err := decRaw.SetOSCEBWE(false); err != nil {
 		t.Fatalf("raw.SetOSCEBWE(false): %v", err)
 	}
-	pcmRaw := make([]float32, decRaw.maxPacketSamples*int(decRaw.channels))
+	pcmRaw := make([]float32, decRaw.dec.MaxPacketSamples()*int(decRaw.Channels()))
 	if n, err := decRaw.Decode(packetA, pcmRaw); err != nil {
 		t.Fatalf("raw.Decode #1: %v", err)
 	} else if n != frameSize {
@@ -1269,14 +1270,14 @@ func TestDecoderOSCEBWEDisableFadesOut(t *testing.T) {
 	if err := dec.SetOSCEBWE(true); err != nil {
 		t.Fatalf("active.SetOSCEBWE(true): %v", err)
 	}
-	pcm := make([]float32, dec.maxPacketSamples*int(dec.Channels()))
+	pcm := make([]float32, dec.dec.MaxPacketSamples()*int(dec.Channels()))
 	if n, err := dec.Decode(packetA, pcm); err != nil {
 		t.Fatalf("active.Decode #1: %v", err)
 	} else if n != frameSize {
 		t.Fatalf("active.Decode #1 samples=%d want %d", n, frameSize)
 	}
-	if dec.osceBWE == nil || !dec.osceBWE.prevBWEActive {
-		t.Fatalf("prevBWEActive=false after active SILK WB decode")
+	if dec.dec.BWE == nil || !dec.dec.BWE.PrevActive {
+		t.Fatalf("PrevActive=false after active SILK WB decode")
 	}
 	if err := dec.SetOSCEBWE(false); err != nil {
 		t.Fatalf("active.SetOSCEBWE(false): %v", err)
@@ -1286,8 +1287,8 @@ func TestDecoderOSCEBWEDisableFadesOut(t *testing.T) {
 	} else if n != frameSize {
 		t.Fatalf("active.Decode after disable samples=%d want %d", n, frameSize)
 	}
-	if dec.osceBWE != nil && dec.osceBWE.prevBWEActive {
-		t.Fatalf("prevBWEActive=true after disabled SILK WB fade-out")
+	if dec.dec.BWE != nil && dec.dec.BWE.PrevActive {
+		t.Fatalf("PrevActive=true after disabled SILK WB fade-out")
 	}
 
 	diff, maxDiff := float32BufferDiff(pcm[:frameSize], pcmRaw[:frameSize])
@@ -1327,10 +1328,10 @@ func TestDecoderOSCEBWERuntimeIntegration(t *testing.T) {
 	if err := dec.SetDNNBlob(merged); err != nil {
 		t.Fatalf("SetDNNBlob(merged core+BWE): %v", err)
 	}
-	if !dec.osceBWEModelLoaded {
+	if !dec.dec.OSCEBWEModelLoaded {
 		t.Fatalf("decoder did not retain osceBWEModelLoaded after SetDNNBlob")
 	}
-	if !dec.osceBWEModelLoadedRuntime() {
+	if !dec.dec.OSCEBWEModelLoadedRuntime() {
 		t.Fatalf("decoder did not bind OSCE BWE runtime model after SetDNNBlob")
 	}
 
@@ -1345,7 +1346,7 @@ func TestDecoderOSCEBWERuntimeIntegration(t *testing.T) {
 			t.Fatalf("unexpected TOC: mode=%v bandwidth=%v", toc.Mode, toc.Bandwidth)
 		}
 
-		pcm := make([]float32, dec.maxPacketSamples*int(dec.Channels()))
+		pcm := make([]float32, dec.dec.MaxPacketSamples()*int(dec.Channels()))
 		got, err := dec.Decode(packet, pcm)
 		if err != nil {
 			t.Fatalf("Decode(hybrid SWB packet): %v", err)
@@ -1384,7 +1385,7 @@ func TestDecoderOSCEBWERuntimeIntegration(t *testing.T) {
 			t.Fatalf("unexpected TOC: mode=%v bandwidth=%v", toc.Mode, toc.Bandwidth)
 		}
 
-		pcm := make([]float32, dec.maxPacketSamples*int(dec.Channels()))
+		pcm := make([]float32, dec.dec.MaxPacketSamples()*int(dec.Channels()))
 		got, err := dec.Decode(packet, pcm)
 		if err != nil {
 			t.Fatalf("Decode(silk WB packet): %v", err)
@@ -1426,7 +1427,7 @@ func TestDecoderOSCEBWERuntimeIntegration(t *testing.T) {
 			t.Fatalf("expected stereo packet but TOC.Stereo=false")
 		}
 
-		pcm := make([]float32, dec.maxPacketSamples*int(dec.Channels()))
+		pcm := make([]float32, dec.dec.MaxPacketSamples()*int(dec.Channels()))
 		got, err := dec.Decode(packet, pcm)
 		if err != nil {
 			t.Fatalf("Decode(stereo silk WB packet): %v", err)
@@ -1499,15 +1500,15 @@ func TestDecoderOSCEBWEComplexityGate(t *testing.T) {
 			if err := dec.SetDNNBlob(merged); err != nil {
 				t.Fatalf("SetDNNBlob(merged core+BWE): %v", err)
 			}
-			pcm := make([]float32, dec.maxPacketSamples*int(dec.Channels()))
+			pcm := make([]float32, dec.dec.MaxPacketSamples()*int(dec.Channels()))
 			if got, err := dec.Decode(packet, pcm); err != nil {
 				t.Fatalf("Decode(silk WB): %v", err)
 			} else if got != frameSize {
 				t.Fatalf("Decode returned %d samples per channel, want %d", got, frameSize)
 			}
-			gotActive := dec.osceBWE != nil && dec.osceBWE.prevBWEActive
+			gotActive := dec.dec.BWE != nil && dec.dec.BWE.PrevActive
 			if gotActive != tc.wantActive {
-				t.Fatalf("prevBWEActive=%v want %v at complexity %d", gotActive, tc.wantActive, tc.complexity)
+				t.Fatalf("PrevActive=%v want %v at complexity %d", gotActive, tc.wantActive, tc.complexity)
 			}
 		})
 	}
@@ -1914,16 +1915,16 @@ func TestOSCEEndToEndSampleParity(t *testing.T) {
 		if _, err := dec.Decode(badPacket, errorPCM); err != ErrInvalidPacket {
 			t.Fatalf("malformed Decode error=%v, want ErrInvalidPacket", err)
 		}
-		featuresBefore := dec.osceLACE.osceLACEFeatures
+		featuresBefore := dec.dec.LACE.Features
 		if channels == 2 {
-			_, err = dec.silkDecoder.DecodeStereo(packets[0][1:], silk.BandwidthWideband, frameSize, true)
+			_, err = dec.dec.SILK.DecodeStereo(packets[0][1:], silk.BandwidthWideband, frameSize, true)
 		} else {
-			_, err = dec.silkDecoder.Decode(packets[0][1:], silk.BandwidthWideband, frameSize, true)
+			_, err = dec.dec.SILK.Decode(packets[0][1:], silk.BandwidthWideband, frameSize, true)
 		}
 		if err != nil {
 			t.Fatalf("SILK decode after public error: %v", err)
 		}
-		if dec.osceLACE.osceLACEFeatures != featuresBefore {
+		if dec.dec.LACE.Features != featuresBefore {
 			t.Fatal("OSCE callback remains active after public Decode error")
 		}
 		dec.Reset()
@@ -2123,7 +2124,7 @@ func TestOSCEFloatToInt16MatchesLibopusOutputScaleExhaustiveGrid(t *testing.T) {
 		libopustest.HelperUnavailable(t, "float quant", err)
 	}
 	for i, sample := range samples {
-		if got := osceFloatToInt16(sample); got != want[i] {
+		if got := streamdec.OSCEFloatToInt16(sample); got != want[i] {
 			raw := i - 32768
 			t.Fatalf("osceFloatToInt16(%d/32768)=%d want %d", raw, got, want[i])
 		}
@@ -2156,7 +2157,7 @@ func TestOSCEFloatToInt16MatchesLibopusOutputScaleTiesAndClamps(t *testing.T) {
 		libopustest.HelperUnavailable(t, "float quant", err)
 	}
 	for i, sample := range samples {
-		if got := osceFloatToInt16(sample); got != want[i] {
+		if got := streamdec.OSCEFloatToInt16(sample); got != want[i] {
 			t.Fatalf("osceFloatToInt16(%0.10g)=%d want %d", sample, got, want[i])
 		}
 	}
@@ -2819,10 +2820,10 @@ func TestOSCELACEModelLoadsFromLibopusBlob(t *testing.T) {
 	if err := dec.SetDNNBlob(merged); err != nil {
 		t.Fatalf("SetDNNBlob(merged core+LACE) error: %v", err)
 	}
-	if !dec.osceModelsLoaded {
+	if !dec.dec.OSCEModelsLoaded {
 		t.Fatalf("decoder did not retain osceModelsLoaded after SetDNNBlob")
 	}
-	if !dec.osceLACEModelLoadedRuntime() {
+	if !dec.dec.OSCELACEModelLoadedRuntime() {
 		t.Fatalf("decoder did not bind OSCE LACE runtime model after SetDNNBlob")
 	}
 
@@ -2831,10 +2832,10 @@ func TestOSCELACEModelLoadsFromLibopusBlob(t *testing.T) {
 	if err := dec.SetDNNBlob(coreBlob); err != nil {
 		t.Fatalf("SetDNNBlob(core-only) error: %v", err)
 	}
-	if dec.osceModelsLoaded {
+	if dec.dec.OSCEModelsLoaded {
 		t.Fatalf("decoder unexpectedly retained osceModelsLoaded after core-only blob")
 	}
-	if dec.osceLACEModelLoadedRuntime() {
+	if dec.dec.OSCELACEModelLoadedRuntime() {
 		t.Fatalf("decoder unexpectedly retained OSCE LACE runtime binding after core-only blob")
 	}
 }
@@ -2853,7 +2854,7 @@ func TestDecoderOSCEFloatToInt16MatchesLibopusScaleOutput(t *testing.T) {
 		{name: "two point five tie to even", in: float32(2.5 / 32768.0), want: 2},
 		{name: "negative one point five tie to even", in: float32(-1.5 / 32768.0), want: -2},
 	} {
-		if got := osceFloatToInt16(tc.in); got != tc.want {
+		if got := streamdec.OSCEFloatToInt16(tc.in); got != tc.want {
 			t.Fatalf("%s: osceFloatToInt16(%g)=%d want %d", tc.name, tc.in, got, tc.want)
 		}
 	}
@@ -2903,7 +2904,7 @@ func newOSCELACETransitionTestDecoder(t *testing.T) *Decoder {
 	if err := dec.SetDNNBlob(merged); err != nil {
 		t.Fatalf("SetDNNBlob(merged core+LACE): %v", err)
 	}
-	if !dec.osceLACEModelLoadedRuntime() {
+	if !dec.dec.OSCELACEModelLoadedRuntime() {
 		t.Fatal("decoder did not bind OSCE LACE runtime model after SetDNNBlob")
 	}
 	return dec
@@ -2915,12 +2916,12 @@ func TestDecoderOSCELACECrossFadeTransition(t *testing.T) {
 	silkWBA, hybridSWB, silkWBB, silkWBC := packets[0], packets[1], packets[2], packets[3]
 	dec := newOSCELACETransitionTestDecoder(t)
 
-	pcmA := make([]float32, dec.maxPacketSamples*int(dec.Channels()))
-	pcmB := make([]float32, dec.maxPacketSamples*int(dec.Channels()))
-	pcmC := make([]float32, dec.maxPacketSamples*int(dec.Channels()))
-	pcmD := make([]float32, dec.maxPacketSamples*int(dec.Channels()))
+	pcmA := make([]float32, dec.dec.MaxPacketSamples()*int(dec.Channels()))
+	pcmB := make([]float32, dec.dec.MaxPacketSamples()*int(dec.Channels()))
+	pcmC := make([]float32, dec.dec.MaxPacketSamples()*int(dec.Channels()))
+	pcmD := make([]float32, dec.dec.MaxPacketSamples()*int(dec.Channels()))
 
-	// Step 1: SILK WB -- LACE active. prevLACEActive transitions to true.
+	// Step 1: SILK WB -- LACE active. PrevActive transitions to true.
 	// libopus keeps this first eligible frame raw after reset and leaves one
 	// reset frame pending for the next SILK-containing frame.
 	gotA, err := dec.Decode(silkWBA, pcmA)
@@ -2930,11 +2931,11 @@ func TestDecoderOSCELACECrossFadeTransition(t *testing.T) {
 	if gotA != frameSize {
 		t.Fatalf("Decode(silk WB #1) returned %d samples, want %d", gotA, frameSize)
 	}
-	if dec.osceLACE == nil || !dec.osceLACE.prevLACEActive {
-		t.Fatalf("prevLACEActive=false after SILK WB decode (LACE should be active)")
+	if dec.dec.LACE == nil || !dec.dec.LACE.PrevActive {
+		t.Fatalf("PrevActive=false after SILK WB decode (LACE should be active)")
 	}
-	if dec.osceLACE.laceResetFrames[0] != 1 {
-		t.Fatalf("reset countdown after first SILK WB=%d want 1", dec.osceLACE.laceResetFrames[0])
+	if dec.dec.LACE.ResetFrames[0] != 1 {
+		t.Fatalf("reset countdown after first SILK WB=%d want 1", dec.dec.LACE.ResetFrames[0])
 	}
 
 	// Step 2: Hybrid SWB still decodes a 16 kHz SILK low band. Its LACE
@@ -2946,11 +2947,11 @@ func TestDecoderOSCELACECrossFadeTransition(t *testing.T) {
 	if gotB != frameSize {
 		t.Fatalf("Decode(hybrid SWB) returned %d samples, want %d", gotB, frameSize)
 	}
-	if dec.osceLACE == nil || !dec.osceLACE.prevLACEActive {
+	if dec.dec.LACE == nil || !dec.dec.LACE.PrevActive {
 		t.Fatal("Hybrid SWB did not retain active LACE state for its SILK low band")
 	}
-	if dec.osceLACE.laceResetFrames[0] != 0 {
-		t.Fatalf("reset countdown after Hybrid SWB=%d want 0 after the LACE cross-fade", dec.osceLACE.laceResetFrames[0])
+	if dec.dec.LACE.ResetFrames[0] != 0 {
+		t.Fatalf("reset countdown after Hybrid SWB=%d want 0 after the LACE cross-fade", dec.dec.LACE.ResetFrames[0])
 	}
 
 	// Step 3: SILK WB again continues the same active LACE stream without
@@ -2962,11 +2963,11 @@ func TestDecoderOSCELACECrossFadeTransition(t *testing.T) {
 	if gotC != frameSize {
 		t.Fatalf("Decode(silk WB #2) returned %d samples, want %d", gotC, frameSize)
 	}
-	if dec.osceLACE == nil || !dec.osceLACE.prevLACEActive {
-		t.Fatalf("prevLACEActive=false after SILK WB transition (LACE should be active)")
+	if dec.dec.LACE == nil || !dec.dec.LACE.PrevActive {
+		t.Fatalf("PrevActive=false after SILK WB transition (LACE should be active)")
 	}
-	if dec.osceLACE.laceResetFrames[0] != 0 {
-		t.Fatalf("reset countdown after SILK continuation=%d want 0", dec.osceLACE.laceResetFrames[0])
+	if dec.dec.LACE.ResetFrames[0] != 0 {
+		t.Fatalf("reset countdown after SILK continuation=%d want 0", dec.dec.LACE.ResetFrames[0])
 	}
 
 	// Step 4: consecutive SILK WB continues with LACE after the reset
@@ -2978,8 +2979,8 @@ func TestDecoderOSCELACECrossFadeTransition(t *testing.T) {
 	if gotD != frameSize {
 		t.Fatalf("Decode(silk WB #3) returned %d samples, want %d", gotD, frameSize)
 	}
-	if dec.osceLACE.laceResetFrames[0] != 0 {
-		t.Fatalf("reset countdown after SILK continuation=%d want 0", dec.osceLACE.laceResetFrames[0])
+	if dec.dec.LACE.ResetFrames[0] != 0 {
+		t.Fatalf("reset countdown after SILK continuation=%d want 0", dec.dec.LACE.ResetFrames[0])
 	}
 
 	checkPCMSane := func(t *testing.T, name string, pcm []float32, n int) {
@@ -3071,7 +3072,7 @@ func TestDecoderOSCELACEHybridTransitionMatchesSelectedLibopus(t *testing.T) {
 	t.Logf("selected libopus LACE changes %d/%d Hybrid SWB samples", changedHybridSamples, frameSize)
 
 	dec := newOSCELACETransitionTestDecoder(t)
-	pcm := make([]float32, dec.maxPacketSamples*int(dec.Channels()))
+	pcm := make([]float32, dec.dec.MaxPacketSamples()*int(dec.Channels()))
 	for frame, packet := range packets {
 		got, err := dec.Decode(packet, pcm)
 		if err != nil {
@@ -3114,7 +3115,7 @@ func TestDecoderOSCELACEPLC(t *testing.T) {
 	if err := dec.SetDNNBlob(merged); err != nil {
 		t.Fatalf("SetDNNBlob(merged core+LACE): %v", err)
 	}
-	if !dec.osceLACEModelLoadedRuntime() {
+	if !dec.dec.OSCELACEModelLoadedRuntime() {
 		t.Fatalf("decoder did not bind OSCE LACE runtime model after SetDNNBlob")
 	}
 
@@ -3123,7 +3124,7 @@ func TestDecoderOSCELACEPLC(t *testing.T) {
 
 	// Step 1: decode a SILK WB packet so the decoder retains valid
 	// lastPacketMode/lastBandwidth for the upcoming PLC.
-	pcmGood := make([]float32, dec.maxPacketSamples*int(dec.Channels()))
+	pcmGood := make([]float32, dec.dec.MaxPacketSamples()*int(dec.Channels()))
 	gotGood, err := dec.Decode(silkWB, pcmGood)
 	if err != nil {
 		t.Fatalf("Decode(silk WB): %v", err)
@@ -3131,8 +3132,8 @@ func TestDecoderOSCELACEPLC(t *testing.T) {
 	if gotGood != frameSize {
 		t.Fatalf("Decode(silk WB) returned %d samples, want %d", gotGood, frameSize)
 	}
-	if dec.lastPacketMode != ModeSILK || dec.lastBandwidth != BandwidthWideband {
-		t.Fatalf("decoder state after good SILK WB packet: mode=%v bandwidth=%v, want SILK WB", dec.lastPacketMode, dec.lastBandwidth)
+	if dec.dec.LastPacketMode != ModeSILK || dec.dec.LastBandwidth != BandwidthWideband {
+		t.Fatalf("decoder state after good SILK WB packet: mode=%v bandwidth=%v, want SILK WB", dec.dec.LastPacketMode, dec.dec.LastBandwidth)
 	}
 
 	// Step 2: invoke Decode(nil) for PLC. With LACE armed, the PLC path
@@ -3147,7 +3148,7 @@ func TestDecoderOSCELACEPLC(t *testing.T) {
 		t.Fatalf("Decode(nil) PLC returned %d samples, want %d", gotPLC, frameSize)
 	}
 
-	if dec.osceLACE == nil || dec.osceLACE.laceResetFrames[0] != 2 || dec.osceLACE.laceMethod != osceLACEModeLACE {
+	if dec.dec.LACE == nil || dec.dec.LACE.ResetFrames[0] != 2 || dec.dec.LACE.Method != streamdec.OSCELACEModeLACE {
 		t.Fatal("SILK WB PLC must retain LACE and arm its two-frame output reset")
 	}
 
@@ -3181,12 +3182,12 @@ func TestDecoderOSCELACEPLC(t *testing.T) {
 		if err := dec.SetDNNBlob(merged); err != nil {
 			t.Fatalf("SetDNNBlob(merged core+LACE): %v", err)
 		}
-		if !dec.osceLACEModelLoadedRuntime() {
+		if !dec.dec.OSCELACEModelLoadedRuntime() {
 			t.Fatalf("decoder did not bind OSCE LACE runtime model after SetDNNBlob")
 		}
 
 		silkWB := makeValidStereoSILKPacketForFrameSizeBandwidthForOSCEBWETest(t, frameSize, BandwidthWideband)
-		pcmGood := make([]float32, dec.maxPacketSamples*int(dec.Channels()))
+		pcmGood := make([]float32, dec.dec.MaxPacketSamples()*int(dec.Channels()))
 		gotGood, err := dec.Decode(silkWB, pcmGood)
 		if err != nil {
 			t.Fatalf("Decode(stereo silk WB): %v", err)
@@ -3194,11 +3195,11 @@ func TestDecoderOSCELACEPLC(t *testing.T) {
 		if gotGood != frameSize {
 			t.Fatalf("Decode(stereo silk WB) returned %d samples, want %d", gotGood, frameSize)
 		}
-		if dec.lastPacketMode != ModeSILK || dec.lastBandwidth != BandwidthWideband || !dec.prevPacketStereo {
-			t.Fatalf("decoder state after good stereo SILK WB packet: mode=%v bandwidth=%v stereo=%v, want SILK WB stereo", dec.lastPacketMode, dec.lastBandwidth, dec.prevPacketStereo)
+		if dec.dec.LastPacketMode != ModeSILK || dec.dec.LastBandwidth != BandwidthWideband || !dec.dec.PrevPacketStereo {
+			t.Fatalf("decoder state after good stereo SILK WB packet: mode=%v bandwidth=%v stereo=%v, want SILK WB stereo", dec.dec.LastPacketMode, dec.dec.LastBandwidth, dec.dec.PrevPacketStereo)
 		}
-		if dec.osceLACE == nil || !dec.osceLACE.prevLACEActive {
-			t.Fatalf("prevLACEActive=false after stereo SILK WB decode")
+		if dec.dec.LACE == nil || !dec.dec.LACE.PrevActive {
+			t.Fatalf("PrevActive=false after stereo SILK WB decode")
 		}
 
 		pcmPLC := make([]float32, frameSize*dec.Channels())
@@ -3209,7 +3210,7 @@ func TestDecoderOSCELACEPLC(t *testing.T) {
 		if gotPLC != frameSize {
 			t.Fatalf("Decode(nil) stereo PLC returned %d samples, want %d", gotPLC, frameSize)
 		}
-		if dec.osceLACE == nil || dec.osceLACE.laceResetFrames != [2]int{2, 2} || dec.osceLACE.laceMethod != osceLACEModeLACE {
+		if dec.dec.LACE == nil || dec.dec.LACE.ResetFrames != [2]int{2, 2} || dec.dec.LACE.Method != streamdec.OSCELACEModeLACE {
 			t.Fatal("stereo SILK WB PLC must retain LACE and arm both channel resets")
 		}
 
@@ -3243,14 +3244,14 @@ func TestDecoderOSCELACEPLC(t *testing.T) {
 func TestDecoderOSCELACEComplexityMode(t *testing.T) {
 	for _, tc := range []struct {
 		complexity int
-		want       osceLACEMode
+		want       streamdec.OSCELACEMode
 	}{
-		{complexity: 5, want: osceLACEModeNone},
-		{complexity: 6, want: osceLACEModeLACE},
-		{complexity: 7, want: osceLACEModeNoLACE},
-		{complexity: 10, want: osceLACEModeNoLACE},
+		{complexity: 5, want: streamdec.OSCELACEModeNone},
+		{complexity: 6, want: streamdec.OSCELACEModeLACE},
+		{complexity: 7, want: streamdec.OSCELACEModeNoLACE},
+		{complexity: 10, want: streamdec.OSCELACEModeNoLACE},
 	} {
-		if got := pickOSCELACEMode(tc.complexity); got != tc.want {
+		if got := streamdec.PickOSCELACEMode(tc.complexity); got != tc.want {
 			t.Fatalf("pickOSCELACEMode(%d)=%v want %v", tc.complexity, got, tc.want)
 		}
 	}
@@ -3324,13 +3325,13 @@ func TestDecoderOSCELACERuntimeIntegration(t *testing.T) {
 	if err := dec.SetDNNBlob(merged); err != nil {
 		t.Fatalf("SetDNNBlob(merged core+LACE): %v", err)
 	}
-	if !dec.osceModelsLoaded {
+	if !dec.dec.OSCEModelsLoaded {
 		t.Fatalf("decoder did not retain osceModelsLoaded after SetDNNBlob")
 	}
-	if !dec.osceLACEModelLoaded {
+	if !dec.dec.OSCELACEModelLoaded {
 		t.Fatalf("decoder did not set osceLACEModelLoaded after SetDNNBlob")
 	}
-	if !dec.osceLACEModelLoadedRuntime() {
+	if !dec.dec.OSCELACEModelLoadedRuntime() {
 		t.Fatalf("decoder did not bind OSCE LACE runtime model after SetDNNBlob")
 	}
 
@@ -3347,7 +3348,7 @@ func TestDecoderOSCELACERuntimeIntegration(t *testing.T) {
 			t.Fatalf("unexpected TOC: mode=%v bandwidth=%v", toc.Mode, toc.Bandwidth)
 		}
 
-		pcm := make([]float32, dec.maxPacketSamples*int(dec.Channels()))
+		pcm := make([]float32, dec.dec.MaxPacketSamples()*int(dec.Channels()))
 		got, err := dec.Decode(packet, pcm)
 		if err != nil {
 			t.Fatalf("Decode(silk WB packet): %v", err)
@@ -3380,7 +3381,7 @@ func TestDecoderOSCELACERuntimeIntegration(t *testing.T) {
 			t.Fatalf("unexpected TOC: mode=%v bandwidth=%v", toc.Mode, toc.Bandwidth)
 		}
 
-		pcm := make([]float32, dec.maxPacketSamples*int(dec.Channels()))
+		pcm := make([]float32, dec.dec.MaxPacketSamples()*int(dec.Channels()))
 		got, err := dec.Decode(packet, pcm)
 		if err != nil {
 			t.Fatalf("Decode(hybrid SWB packet): %v", err)
@@ -3420,26 +3421,26 @@ func TestDecoderOSCELACERuntimeIntegration(t *testing.T) {
 		if err := decRef.SetDNNBlob(merged); err != nil {
 			t.Fatalf("SetDNNBlob(ref): %v", err)
 		}
-		pcmRef := make([]float32, decRef.maxPacketSamples*int(decRef.channels))
+		pcmRef := make([]float32, decRef.dec.MaxPacketSamples()*int(decRef.Channels()))
 		if _, err := decRef.Decode(packetA, pcmRef); err != nil {
 			t.Fatalf("Decode(ref #1): %v", err)
 		}
 		pcmRefFirst := append([]float32(nil), pcmRef[:frameSize]...)
-		nativeRef, fsKHzRef := decRef.silkDecoder.LatestNativeMono()
+		nativeRef, fsKHzRef := decRef.dec.SILK.LatestNativeMono()
 		if nativeRef == nil || fsKHzRef != 16 {
 			t.Fatalf("ref decode produced no 16 kHz native lowband: nativeRef=%v fsKHz=%d", nativeRef, fsKHzRef)
 		}
-		nativeRefFirst := make([]int16, osceLACEFrameSamples)
-		copy(nativeRefFirst, nativeRef[:osceLACEFrameSamples])
+		nativeRefFirst := make([]int16, streamdec.OSCELACEFrameSamples)
+		copy(nativeRefFirst, nativeRef[:streamdec.OSCELACEFrameSamples])
 		if _, err := decRef.Decode(packetB, pcmRef); err != nil {
 			t.Fatalf("Decode(ref #2): %v", err)
 		}
-		nativeRef, fsKHzRef = decRef.silkDecoder.LatestNativeMono()
+		nativeRef, fsKHzRef = decRef.dec.SILK.LatestNativeMono()
 		if nativeRef == nil || fsKHzRef != 16 {
 			t.Fatalf("ref decode #2 produced no 16 kHz native lowband: nativeRef=%v fsKHz=%d", nativeRef, fsKHzRef)
 		}
-		nativeRefSecond := make([]int16, osceLACEFrameSamples)
-		copy(nativeRefSecond, nativeRef[:osceLACEFrameSamples])
+		nativeRefSecond := make([]int16, streamdec.OSCELACEFrameSamples)
+		copy(nativeRefSecond, nativeRef[:streamdec.OSCELACEFrameSamples])
 
 		decLACE, err := NewDecoder(DefaultDecoderConfig(48000, 1))
 		if err != nil {
@@ -3454,7 +3455,7 @@ func TestDecoderOSCELACERuntimeIntegration(t *testing.T) {
 		if err := decLACE.SetDNNBlob(merged); err != nil {
 			t.Fatalf("SetDNNBlob(lace): %v", err)
 		}
-		pcmLACE := make([]float32, decLACE.maxPacketSamples*int(decLACE.channels))
+		pcmLACE := make([]float32, decLACE.dec.MaxPacketSamples()*int(decLACE.Channels()))
 		if _, err := decLACE.Decode(packetA, pcmLACE); err != nil {
 			t.Fatalf("Decode(lace #1): %v", err)
 		}
@@ -3462,29 +3463,29 @@ func TestDecoderOSCELACERuntimeIntegration(t *testing.T) {
 		if publicDiffCount != 0 {
 			t.Fatalf("first LACE-eligible public PCM differs from raw output after reset: diffCount=%d maxDiff=%g", publicDiffCount, publicMaxDiff)
 		}
-		nativeLACE, fsKHzLACE := decLACE.silkDecoder.LatestNativeMono()
+		nativeLACE, fsKHzLACE := decLACE.dec.SILK.LatestNativeMono()
 		if nativeLACE == nil || fsKHzLACE != 16 {
 			t.Fatalf("lace decode produced no 16 kHz native lowband: nativeLACE=%v fsKHz=%d", nativeLACE, fsKHzLACE)
 		}
-		diffCount, maxDiff := int16BufferDiff(nativeLACE[:osceLACEFrameSamples], nativeRefFirst)
+		diffCount, maxDiff := int16BufferDiff(nativeLACE[:streamdec.OSCELACEFrameSamples], nativeRefFirst)
 		if diffCount != 0 {
 			t.Fatalf("first LACE-eligible frame differs from raw output after reset: diffCount=%d maxDiff=%d", diffCount, maxDiff)
 		}
-		if decLACE.osceLACE == nil {
+		if decLACE.dec.LACE == nil {
 			t.Fatalf("LACE state is nil after first eligible frame")
 		}
-		if decLACE.osceLACE.laceResetFrames[0] != 1 {
-			t.Fatalf("after first LACE frame reset countdown=%d, want 1", decLACE.osceLACE.laceResetFrames[0])
+		if decLACE.dec.LACE.ResetFrames[0] != 1 {
+			t.Fatalf("after first LACE frame reset countdown=%d, want 1", decLACE.dec.LACE.ResetFrames[0])
 		}
 
 		if _, err := decLACE.Decode(packetB, pcmLACE); err != nil {
 			t.Fatalf("Decode(lace #2): %v", err)
 		}
-		nativeLACE, fsKHzLACE = decLACE.silkDecoder.LatestNativeMono()
+		nativeLACE, fsKHzLACE = decLACE.dec.SILK.LatestNativeMono()
 		if nativeLACE == nil || fsKHzLACE != 16 {
 			t.Fatalf("lace decode #2 produced no 16 kHz native lowband: nativeLACE=%v fsKHz=%d", nativeLACE, fsKHzLACE)
 		}
-		diffCount, maxDiff = int16BufferDiff(nativeLACE[:osceLACEFrameSamples], nativeRefSecond)
+		diffCount, maxDiff = int16BufferDiff(nativeLACE[:streamdec.OSCELACEFrameSamples], nativeRefSecond)
 		if diffCount == 0 {
 			t.Fatalf("second LACE-eligible frame is still raw: forward pass/reset cross-fade did not affect native lowband")
 		}
@@ -3494,8 +3495,8 @@ func TestDecoderOSCELACERuntimeIntegration(t *testing.T) {
 		}
 		secondNativeDiff, secondNativeMax := diffCount, maxDiff
 		secondPublicDiff, secondPublicMax := publicDiffCount, publicMaxDiff
-		if decLACE.osceLACE.laceResetFrames[0] != 0 {
-			t.Fatalf("after second LACE frame reset countdown=%d, want 0", decLACE.osceLACE.laceResetFrames[0])
+		if decLACE.dec.LACE.ResetFrames[0] != 0 {
+			t.Fatalf("after second LACE frame reset countdown=%d, want 0", decLACE.dec.LACE.ResetFrames[0])
 		}
 		decLACE.Reset()
 		if _, err := decLACE.Decode(packetA, pcmLACE); err != nil {
@@ -3505,19 +3506,19 @@ func TestDecoderOSCELACERuntimeIntegration(t *testing.T) {
 		if publicDiffCount != 0 {
 			t.Fatalf("post-Reset LACE public PCM differs from raw output: diffCount=%d maxDiff=%g", publicDiffCount, publicMaxDiff)
 		}
-		nativeLACE, fsKHzLACE = decLACE.silkDecoder.LatestNativeMono()
+		nativeLACE, fsKHzLACE = decLACE.dec.SILK.LatestNativeMono()
 		if nativeLACE == nil || fsKHzLACE != 16 {
 			t.Fatalf("lace post-Reset decode produced no 16 kHz native lowband: nativeLACE=%v fsKHz=%d", nativeLACE, fsKHzLACE)
 		}
-		diffCount, maxDiff = int16BufferDiff(nativeLACE[:osceLACEFrameSamples], nativeRefFirst)
+		diffCount, maxDiff = int16BufferDiff(nativeLACE[:streamdec.OSCELACEFrameSamples], nativeRefFirst)
 		if diffCount != 0 {
 			t.Fatalf("post-Reset LACE native frame differs from raw output: diffCount=%d maxDiff=%d", diffCount, maxDiff)
 		}
-		if decLACE.osceLACE.laceResetFrames[0] != 1 {
-			t.Fatalf("after post-Reset LACE frame reset countdown=%d, want 1", decLACE.osceLACE.laceResetFrames[0])
+		if decLACE.dec.LACE.ResetFrames[0] != 1 {
+			t.Fatalf("after post-Reset LACE frame reset countdown=%d, want 1", decLACE.dec.LACE.ResetFrames[0])
 		}
 		t.Logf("LACE postfilter altered %d/%d native int16 samples (max %d) and %d/%d public PCM samples (max %g)",
-			secondNativeDiff, osceLACEFrameSamples, secondNativeMax, secondPublicDiff, frameSize, secondPublicMax)
+			secondNativeDiff, streamdec.OSCELACEFrameSamples, secondNativeMax, secondPublicDiff, frameSize, secondPublicMax)
 	})
 
 	// SetOSCELACE(false) disables the helper at runtime; the SILK WB
@@ -3537,7 +3538,7 @@ func TestDecoderOSCELACERuntimeIntegration(t *testing.T) {
 		dec.Reset()
 		const frameSize = 960
 		packet := makeValidMonoSILKPacketForFrameSizeBandwidthForDREDTest(t, frameSize, BandwidthWideband)
-		pcm := make([]float32, dec.maxPacketSamples*int(dec.Channels()))
+		pcm := make([]float32, dec.dec.MaxPacketSamples()*int(dec.Channels()))
 		got, err := dec.Decode(packet, pcm)
 		if err != nil {
 			t.Fatalf("Decode(silk WB packet) after disable: %v", err)

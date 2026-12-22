@@ -9,7 +9,7 @@ package gopus
 //
 // The default gopus build keeps this outside the public API surface.
 func (d *Decoder) SetOSCEBWE(enabled bool) error {
-	d.osceBWEEnabled = enabled
+	d.dec.SetOSCEBWE(enabled)
 	return nil
 }
 
@@ -17,7 +17,7 @@ func (d *Decoder) SetOSCEBWE(enabled bool) error {
 // builds. A true result does not mean the most recent frame used BWE; model and
 // frame eligibility still apply.
 func (d *Decoder) OSCEBWE() (bool, error) {
-	return d.osceBWEEnabled, nil
+	return d.dec.OSCEBWE(), nil
 }
 
 // SetOSCELACE sets an explicit OSCE LACE/NoLACE postfilter override in
@@ -30,8 +30,7 @@ func (d *Decoder) OSCEBWE() (bool, error) {
 // boolean control gates whether the gopus decoder runs either postfilter on
 // the SILK lowband output before the silk_resampler / OSCE BWE stages.
 func (d *Decoder) SetOSCELACE(enabled bool) error {
-	d.osceLACEEnabled = enabled
-	d.osceLACEOverrideSet = true
+	d.dec.SetOSCELACE(enabled)
 	return nil
 }
 
@@ -40,5 +39,5 @@ func (d *Decoder) SetOSCELACE(enabled bool) error {
 // frame used either filter; compatible models and eligible SILK frames are
 // checked during decoding.
 func (d *Decoder) OSCELACE() (bool, error) {
-	return d.osceLACEEnabledForComplexity(), nil
+	return d.dec.OSCELACE(), nil
 }

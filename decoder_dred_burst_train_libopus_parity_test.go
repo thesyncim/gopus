@@ -18,9 +18,11 @@ import (
 	"github.com/thesyncim/gopus/internal/libopustest"
 	"github.com/thesyncim/gopus/internal/libopustooling"
 	"github.com/thesyncim/gopus/internal/lpcnetplc"
+	"github.com/thesyncim/gopus/internal/opuspacket"
 	"github.com/thesyncim/gopus/internal/qualitycompare"
 	"github.com/thesyncim/gopus/internal/rangecoding"
 	silkpkg "github.com/thesyncim/gopus/internal/silk"
+	"github.com/thesyncim/gopus/internal/streamdec"
 	"github.com/thesyncim/gopus/types"
 	"io"
 	"math"
@@ -259,7 +261,7 @@ func decodeBurstTrainGopus(t *testing.T, label string, packets [][]byte, referen
 	dredState := NewDRED()
 
 	var run dredQualityRun
-	pcm := make([]float32, dec.maxPacketSamples)
+	pcm := make([]float32, dec.dec.MaxPacketSamples())
 	expected := 0
 	haveExpected := false
 
@@ -558,7 +560,7 @@ func prepareDecoderForNeuralConcealmentParityForFrameSize(t *testing.T, frameSiz
 	}
 	setDREDDecoderBlobFromBytesForTest(t, dec, modelBlob)
 
-	pcm := make([]float32, dec.maxPacketSamples*channels)
+	pcm := make([]float32, dec.dec.MaxPacketSamples()*channels)
 	n, err := dec.Decode(packetInfo.packet, pcm)
 	if err != nil {
 		t.Fatalf("Decode error: %v", err)
@@ -566,7 +568,7 @@ func prepareDecoderForNeuralConcealmentParityForFrameSize(t *testing.T, frameSiz
 	if n <= 0 {
 		t.Fatal("Decode returned no audio")
 	}
-	if state := requireDecoderDREDState(t, dec); state.dredCache.Empty() || state.dredDecoded.NbLatents <= 0 {
+	if state := requireDecoderDREDState(t, dec); state.Cache.Empty() || state.Decoded.NbLatents <= 0 {
 		t.Fatal("Decode did not retain processed DRED state")
 	}
 	return dec, pcm, packetInfo, n
@@ -582,7 +584,7 @@ func setDREDDecoderBlobFromBytesForTest(t *testing.T, dec *Decoder, modelBlob []
 	if err := blob.ValidateDREDDecoderControl(); err != nil {
 		t.Fatalf("ValidateDREDDecoderControl(real model) error: %v", err)
 	}
-	dec.setDREDDecoderBlob(blob)
+	dec.dec.SetDREDDecoderBlob(blob)
 }
 
 func TestDecoderFirstLossThenNextPacketMatchesLiveSequenceOracle(t *testing.T) {
@@ -614,7 +616,7 @@ func TestDecoderFirstLossThenNextPacketMatchesLiveSequenceOracle(t *testing.T) {
 	// rate and logs the 48 kHz Q score.
 	assertConcealedAudioMatchesLibopus(t, pcm[:n], want.step0.pcm[:n], dec.Channels(), "first-loss live-sequence pcm")
 
-	nextPCM := make([]float32, dec.maxPacketSamples)
+	nextPCM := make([]float32, dec.dec.MaxPacketSamples())
 	gotNext, err := dec.Decode(nextPacket, nextPCM)
 	if err != nil {
 		t.Fatalf("Decode(next packet) error: %v", err)
@@ -624,8 +626,8 @@ func TestDecoderFirstLossThenNextPacketMatchesLiveSequenceOracle(t *testing.T) {
 	}
 
 	assertConcealedAudioMatchesLibopus(t, nextPCM[:gotNext], want.next.pcm[:gotNext], dec.Channels(), "first-loss next packet live-sequence pcm")
-	assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.next.state, "first-loss next packet live-sequence plc")
-	assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.next.fargan, "first-loss next packet live-sequence fargan")
+	assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.next.state, "first-loss next packet live-sequence plc")
+	assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.next.fargan, "first-loss next packet live-sequence fargan")
 	assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.next.celt48k, "first-loss next packet live-sequence celt")
 }
 
@@ -668,7 +670,7 @@ func TestDecoderSecondLossThenNextPacketMatchesLiveSequenceOracle(t *testing.T) 
 	}
 	assertConcealedAudioMatchesLibopus(t, pcm[:n], want.step1.pcm[:n], dec.Channels(), "second-loss live-sequence pcm")
 
-	nextPCM := make([]float32, dec.maxPacketSamples)
+	nextPCM := make([]float32, dec.dec.MaxPacketSamples())
 	gotNext, err := dec.Decode(nextPacket, nextPCM)
 	if err != nil {
 		t.Fatalf("Decode(next packet) error: %v", err)
@@ -678,8 +680,8 @@ func TestDecoderSecondLossThenNextPacketMatchesLiveSequenceOracle(t *testing.T) 
 	}
 
 	assertConcealedAudioMatchesLibopus(t, nextPCM[:gotNext], want.next.pcm[:gotNext], dec.Channels(), "second-loss next packet live-sequence pcm")
-	assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.next.state, "second-loss next packet live-sequence plc")
-	assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.next.fargan, "second-loss next packet live-sequence fargan")
+	assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.next.state, "second-loss next packet live-sequence plc")
+	assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.next.fargan, "second-loss next packet live-sequence fargan")
 	assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.next.celt48k, "second-loss next packet live-sequence celt")
 }
 
@@ -714,7 +716,7 @@ func TestDecoderFirstLossThenNextPacket16kFrameSizeMatrixMatchesLiveSequenceOrac
 
 			assertConcealedAudioMatchesLibopus(t, pcm[:n], want.step0.pcm[:n], dec.Channels(), fmt.Sprintf("first-loss frame-size %d live-sequence pcm", frameSize))
 
-			nextPCM := make([]float32, dec.maxPacketSamples)
+			nextPCM := make([]float32, dec.dec.MaxPacketSamples())
 			gotNext, err := dec.Decode(nextPacket, nextPCM)
 			if err != nil {
 				t.Fatalf("Decode(next packet) error: %v", err)
@@ -724,8 +726,8 @@ func TestDecoderFirstLossThenNextPacket16kFrameSizeMatrixMatchesLiveSequenceOrac
 			}
 
 			assertConcealedAudioMatchesLibopus(t, nextPCM[:gotNext], want.next.pcm[:gotNext], dec.Channels(), fmt.Sprintf("first-loss frame-size %d next packet live-sequence pcm", frameSize))
-			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.next.state, "first-loss frame-size next packet live-sequence plc")
-			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.next.fargan, "first-loss frame-size next packet live-sequence fargan")
+			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.next.state, "first-loss frame-size next packet live-sequence plc")
+			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.next.fargan, "first-loss frame-size next packet live-sequence fargan")
 			assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.next.celt48k, "first-loss frame-size next packet live-sequence celt")
 		})
 	}
@@ -774,7 +776,7 @@ func TestDecoderSecondLossThenNextPacket16kFrameSizeMatrixMatchesLiveSequenceOra
 			}
 			assertConcealedAudioMatchesLibopus(t, pcm[:n], want.step1.pcm[:n], dec.Channels(), fmt.Sprintf("second-loss frame-size %d live-sequence pcm", frameSize))
 
-			nextPCM := make([]float32, dec.maxPacketSamples)
+			nextPCM := make([]float32, dec.dec.MaxPacketSamples())
 			gotNext, err := dec.Decode(nextPacket, nextPCM)
 			if err != nil {
 				t.Fatalf("Decode(next packet) error: %v", err)
@@ -784,8 +786,8 @@ func TestDecoderSecondLossThenNextPacket16kFrameSizeMatrixMatchesLiveSequenceOra
 			}
 
 			assertConcealedAudioMatchesLibopus(t, nextPCM[:gotNext], want.next.pcm[:gotNext], dec.Channels(), fmt.Sprintf("second-loss frame-size %d next packet live-sequence pcm", frameSize))
-			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.next.state, "second-loss frame-size next packet live-sequence plc")
-			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.next.fargan, "second-loss frame-size next packet live-sequence fargan")
+			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.next.state, "second-loss frame-size next packet live-sequence plc")
+			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.next.fargan, "second-loss frame-size next packet live-sequence fargan")
 			assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.next.celt48k, "second-loss frame-size next packet live-sequence celt")
 		})
 	}
@@ -831,7 +833,7 @@ func assertCrossModeHandoverDecodeRouting(t *testing.T, label string, seedMode M
 	}
 	setDREDDecoderBlobFromBytesForTest(t, dec, dredModelBlob)
 
-	pcm := make([]float32, dec.maxPacketSamples*channels)
+	pcm := make([]float32, dec.dec.MaxPacketSamples()*channels)
 	if _, err := dec.Decode(seedPacket, pcm); err != nil {
 		t.Fatalf("%s Decode(seed) error: %v", label, err)
 	}
@@ -844,10 +846,10 @@ func assertCrossModeHandoverDecodeRouting(t *testing.T, label string, seedMode M
 	}
 
 	// DRED sidecar must be populated
-	if requireDecoderDREDState(t, dec).dredCache.Empty() {
+	if requireDecoderDREDState(t, dec).Cache.Empty() {
 		t.Fatalf("%s Decode(carrier) did not retain DRED payload", label)
 	}
-	if requireDecoderDREDState(t, dec).dredDecoded.NbLatents <= 0 {
+	if requireDecoderDREDState(t, dec).Decoded.NbLatents <= 0 {
 		t.Fatalf("%s Decode(carrier) did not retain processed DRED latents", label)
 	}
 
@@ -884,7 +886,7 @@ func assertCrossModeHandoverDecodeRouting(t *testing.T, label string, seedMode M
 		t.Fatalf("%s explicit DRED decode(first)=%d want %d", label, got, want.step0.ret)
 	}
 	// Structural PLC state: Blend and LossCount must track oracle exactly
-	gotState := requireDecoderDREDState(t, dec).dredPLC.Snapshot()
+	gotState := requireDecoderDREDState(t, dec).PLC.Snapshot()
 	if gotState.Blend != want.step0.state.Blend {
 		t.Fatalf("%s blend after first loss=%d want %d", label, gotState.Blend, want.step0.state.Blend)
 	}
@@ -908,7 +910,7 @@ func assertCrossModeHandoverDecodeRouting(t *testing.T, label string, seedMode M
 	if got != want.step1.ret {
 		t.Fatalf("%s explicit DRED decode(second)=%d want %d", label, got, want.step1.ret)
 	}
-	gotState2 := requireDecoderDREDState(t, dec).dredPLC.Snapshot()
+	gotState2 := requireDecoderDREDState(t, dec).PLC.Snapshot()
 	if gotState2.Blend != want.step1.state.Blend {
 		t.Fatalf("%s blend after second loss=%d want %d", label, gotState2.Blend, want.step1.state.Blend)
 	}
@@ -1069,8 +1071,8 @@ func TestDecoderCachedCELTDREDAPIRateMatchesLiveSequenceOracle(t *testing.T) {
 			}
 
 			assertDecodedPCMExactAndQuality(t, pcm[:got*dec.Channels()], want.step0.pcm[:got*dec.Channels()], sampleRate, dec.Channels(), "cached CELT API-rate live-sequence first-loss pcm")
-			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.step0.state, "cached CELT API-rate live-sequence first-loss plc")
-			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.step0.fargan, "cached CELT API-rate live-sequence first-loss fargan")
+			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.step0.state, "cached CELT API-rate live-sequence first-loss plc")
+			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.step0.fargan, "cached CELT API-rate live-sequence first-loss fargan")
 			assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.step0.celt48k, "cached CELT API-rate live-sequence first-loss celt")
 		})
 	}
@@ -1127,8 +1129,8 @@ func TestDecoderCachedStereoCELTDREDAPIRateMatchesLiveSequenceOracle(t *testing.
 			}
 
 			assertDecodedPCMExactAndQuality(t, pcm[:got*dec.Channels()], want.step0.pcm[:got*dec.Channels()], sampleRate, dec.Channels(), "cached stereo CELT API-rate live-sequence first-loss pcm")
-			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.step0.state, "cached stereo CELT API-rate live-sequence first-loss plc")
-			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.step0.fargan, "cached stereo CELT API-rate live-sequence first-loss fargan")
+			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.step0.state, "cached stereo CELT API-rate live-sequence first-loss plc")
+			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.step0.fargan, "cached stereo CELT API-rate live-sequence first-loss fargan")
 			assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.step0.celt48k, "cached stereo CELT API-rate live-sequence first-loss celt")
 		})
 	}
@@ -1174,8 +1176,8 @@ func TestDecoderCachedCELTDREDRequestedPLCDurationMatchesLiveSequenceOracle(t *t
 			}
 
 			assertDecodedPCMExactAndQuality(t, pcm[:got*dec.Channels()], want.step0.pcm[:got*dec.Channels()], sampleRate, dec.Channels(), "cached CELT requested-duration live-sequence first-loss pcm")
-			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.step0.state, "cached CELT requested-duration live-sequence first-loss plc")
-			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.step0.fargan, "cached CELT requested-duration live-sequence first-loss fargan")
+			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.step0.state, "cached CELT requested-duration live-sequence first-loss plc")
+			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.step0.fargan, "cached CELT requested-duration live-sequence first-loss fargan")
 			assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.step0.celt48k, "cached CELT requested-duration live-sequence first-loss celt")
 
 			// Verify a public packet-loss Decode(nil) over a longer requested
@@ -1191,13 +1193,13 @@ func TestDecoderCachedCELTDREDRequestedPLCDurationMatchesLiveSequenceOracle(t *t
 				t.Fatalf("Decode(nil)=%d want %d", gotLoss, 2*lossN)
 			}
 			lossState := requireDecoderDREDState(t, lossDec)
-			if lossState.dredRecovery != 0 {
-				t.Fatalf("public lost dredRecovery=%d want 0", lossState.dredRecovery)
+			if lossState.Recovery != 0 {
+				t.Fatalf("public lost dredRecovery=%d want 0", lossState.Recovery)
 			}
-			if fill := lossState.dredPLC.FECFillPos(); fill != 0 {
+			if fill := lossState.PLC.FECFillPos(); fill != 0 {
 				t.Fatalf("public lost FECFillPos=%d want 0", fill)
 			}
-			if skip := lossState.dredPLC.FECSkip(); skip != 0 {
+			if skip := lossState.PLC.FECSkip(); skip != 0 {
 				t.Fatalf("public lost FECSkip=%d want 0", skip)
 			}
 		})
@@ -1253,8 +1255,8 @@ func TestDecoderCachedStereoDREDDecodeMatchesLiveSequenceOracle(t *testing.T) {
 	}
 
 	assertDecodedPCMExactAndQuality(t, pcm[:got*dec.Channels()], want.step0.pcm[:got*dec.Channels()], packetInfo.sampleRate, dec.Channels(), "cached stereo live-sequence first-loss pcm")
-	assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.step0.state, "cached stereo live-sequence first-loss plc")
-	assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.step0.fargan, "cached stereo live-sequence first-loss fargan")
+	assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.step0.state, "cached stereo live-sequence first-loss plc")
+	assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.step0.fargan, "cached stereo live-sequence first-loss fargan")
 	assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.step0.celt48k, "cached stereo live-sequence first-loss celt")
 }
 
@@ -1309,8 +1311,8 @@ func TestDecoderCachedStereoDREDSecondLossMatchesLiveSequenceOracle(t *testing.T
 	assertInterleavedStereoDuplicated(t, want.step1.pcm, got, "libopus cached stereo second loss")
 
 	assertDecodedPCMExactAndQuality(t, pcm1[:got*dec.Channels()], want.step1.pcm[:got*dec.Channels()], packetInfo.sampleRate, dec.Channels(), "cached stereo live-sequence second-loss pcm")
-	assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.step1.state, "cached stereo live-sequence second-loss plc")
-	assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.step1.fargan, "cached stereo live-sequence second-loss fargan")
+	assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.step1.state, "cached stereo live-sequence second-loss plc")
+	assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.step1.fargan, "cached stereo live-sequence second-loss fargan")
 	assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.step1.celt48k, "cached stereo live-sequence second-loss celt")
 }
 
@@ -1392,8 +1394,8 @@ func TestDecoderCachedStereoDRED16kCELTMatchesLiveSequenceOracle(t *testing.T) {
 			assertInterleavedStereoApproxDuplicated(t, comparePCM, n, compareLabel, 1e-2)
 			assertInterleavedStereoApproxDuplicated(t, compareState.pcm, n, compareLabel+" libopus", 1e-2)
 			assertDecodedPCMExactAndQuality(t, comparePCM, compareState.pcm[:n*dec.Channels()], decoderSampleRate, dec.Channels(), compareLabel+" live-sequence pcm")
-			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), compareState.state, compareLabel+" live-sequence plc")
-			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), compareState.fargan, compareLabel+" live-sequence fargan")
+			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), compareState.state, compareLabel+" live-sequence plc")
+			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), compareState.fargan, compareLabel+" live-sequence fargan")
 			assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, compareState.celt48k, compareLabel+" live-sequence celt")
 		})
 	}
@@ -1445,7 +1447,7 @@ func TestDecoderCachedStereoDREDThenNextPacketMatchesLiveSequenceOracle(t *testi
 	assertInterleavedStereoDuplicated(t, pcm, got, "cached stereo first loss")
 	assertInterleavedStereoDuplicated(t, want.step0.pcm, got, "libopus cached stereo first loss")
 
-	nextPCM := make([]float32, dec.maxPacketSamples*int(dec.Channels()))
+	nextPCM := make([]float32, dec.dec.MaxPacketSamples()*int(dec.Channels()))
 	gotNext, err := dec.Decode(nextPacket, nextPCM)
 	if err != nil {
 		t.Fatalf("Decode(next stereo CELT packet) error: %v", err)
@@ -1455,8 +1457,8 @@ func TestDecoderCachedStereoDREDThenNextPacketMatchesLiveSequenceOracle(t *testi
 	}
 
 	assertDecodedPCMExactAndQuality(t, nextPCM[:gotNext*dec.Channels()], want.next.pcm[:gotNext*dec.Channels()], packetInfo.sampleRate, dec.Channels(), "cached stereo next packet live-sequence pcm")
-	assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.next.state, "cached stereo next packet live-sequence plc")
-	assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.next.fargan, "cached stereo next packet live-sequence fargan")
+	assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.next.state, "cached stereo next packet live-sequence plc")
+	assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.next.fargan, "cached stereo next packet live-sequence fargan")
 	assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.next.celt48k, "cached stereo next packet live-sequence celt")
 }
 
@@ -1514,7 +1516,7 @@ func TestDecoderCachedStereoDREDSecondLossThenNextPacketMatchesLiveSequenceOracl
 	assertInterleavedStereoDuplicated(t, pcm1, got, "cached stereo second loss")
 	assertInterleavedStereoDuplicated(t, want.step1.pcm, got, "libopus cached stereo second loss")
 
-	nextPCM := make([]float32, dec.maxPacketSamples*int(dec.Channels()))
+	nextPCM := make([]float32, dec.dec.MaxPacketSamples()*int(dec.Channels()))
 	gotNext, err := dec.Decode(nextPacket, nextPCM)
 	if err != nil {
 		t.Fatalf("Decode(next stereo CELT packet) error: %v", err)
@@ -1524,8 +1526,8 @@ func TestDecoderCachedStereoDREDSecondLossThenNextPacketMatchesLiveSequenceOracl
 	}
 
 	assertDecodedPCMExactAndQuality(t, nextPCM[:gotNext*dec.Channels()], want.next.pcm[:gotNext*dec.Channels()], packetInfo.sampleRate, dec.Channels(), "cached stereo second-loss next packet live-sequence pcm")
-	assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.next.state, "cached stereo second-loss next packet live-sequence plc")
-	assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.next.fargan, "cached stereo second-loss next packet live-sequence fargan")
+	assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.next.state, "cached stereo second-loss next packet live-sequence plc")
+	assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.next.fargan, "cached stereo second-loss next packet live-sequence fargan")
 	assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.next.celt48k, "cached stereo second-loss next packet live-sequence celt")
 }
 
@@ -1635,7 +1637,7 @@ func TestDecoderCachedDREDThenNextPacketMatchesLiveSequenceOracle(t *testing.T) 
 
 			assertDecodedPCMExactAndQuality(t, pcm[:got], want.step0.pcm[:got], packetInfo.sampleRate, dec.Channels(), "cached CELT live-sequence first-loss pcm")
 
-			nextPCM := make([]float32, dec.maxPacketSamples)
+			nextPCM := make([]float32, dec.dec.MaxPacketSamples())
 			gotNext, err := dec.Decode(nextPacket, nextPCM)
 			if err != nil {
 				t.Fatalf("Decode(next CELT packet) error: %v", err)
@@ -1645,8 +1647,8 @@ func TestDecoderCachedDREDThenNextPacketMatchesLiveSequenceOracle(t *testing.T) 
 			}
 
 			assertDecodedPCMExactAndQuality(t, nextPCM[:gotNext], want.next.pcm[:gotNext], packetInfo.sampleRate, dec.Channels(), "cached CELT next packet live-sequence pcm")
-			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.next.state, "cached CELT next packet live-sequence plc")
-			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.next.fargan, "cached CELT next packet live-sequence fargan")
+			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.next.state, "cached CELT next packet live-sequence plc")
+			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.next.fargan, "cached CELT next packet live-sequence fargan")
 			assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.next.celt48k, "cached CELT next packet live-sequence celt")
 		})
 	}
@@ -1692,7 +1694,7 @@ func TestDecoderCachedDREDThenNextPacketCELTSuperwidebandMatchesLiveSequenceOrac
 
 			assertDecodedPCMExactAndQuality(t, pcm[:got], want.step0.pcm[:got], packetInfo.sampleRate, dec.Channels(), "cached CELT SWB live-sequence first-loss pcm")
 
-			nextPCM := make([]float32, dec.maxPacketSamples)
+			nextPCM := make([]float32, dec.dec.MaxPacketSamples())
 			gotNext, err := dec.Decode(nextPacket, nextPCM)
 			if err != nil {
 				t.Fatalf("Decode(next CELT SWB packet) error: %v", err)
@@ -1702,8 +1704,8 @@ func TestDecoderCachedDREDThenNextPacketCELTSuperwidebandMatchesLiveSequenceOrac
 			}
 
 			assertDecodedPCMExactAndQuality(t, nextPCM[:gotNext], want.next.pcm[:gotNext], packetInfo.sampleRate, dec.Channels(), "cached CELT SWB next packet live-sequence pcm")
-			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.next.state, "cached CELT SWB next packet live-sequence plc")
-			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.next.fargan, "cached CELT SWB next packet live-sequence fargan")
+			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.next.state, "cached CELT SWB next packet live-sequence plc")
+			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.next.fargan, "cached CELT SWB next packet live-sequence fargan")
 			assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.next.celt48k, "cached CELT SWB next packet live-sequence celt")
 		})
 	}
@@ -1784,7 +1786,7 @@ func TestDecoderCachedDREDSecondLossThenNextPacketMatchesLiveSequenceOracle(t *t
 
 			// Explicit DRED-decode path (SourceCarrierDRED oracle, opus_decoder.c:736),
 			// two recoveries then the next real packet.
-			pcm0 := make([]float32, dec.maxPacketSamples)
+			pcm0 := make([]float32, dec.dec.MaxPacketSamples())
 			got := decodeCachedCarrierDREDViaExplicit(t, dec, dred, n, pcm0, n)
 			if got != n {
 				t.Fatalf("explicit DRED decode(first)=%d want %d", got, n)
@@ -1792,14 +1794,14 @@ func TestDecoderCachedDREDSecondLossThenNextPacketMatchesLiveSequenceOracle(t *t
 
 			assertDecodedPCMExactAndQuality(t, pcm0[:got], want.step0.pcm[:got], packetInfo.sampleRate, dec.Channels(), "cached CELT live-sequence warmup pcm")
 
-			pcm1 := make([]float32, dec.maxPacketSamples)
+			pcm1 := make([]float32, dec.dec.MaxPacketSamples())
 			got = decodeCachedCarrierDREDViaExplicit(t, dec, dred, 2*n, pcm1, n)
 			if got != n {
 				t.Fatalf("explicit DRED decode(second)=%d want %d", got, n)
 			}
 			assertDecodedPCMExactAndQuality(t, pcm1[:got], want.step1.pcm[:got], packetInfo.sampleRate, dec.Channels(), "cached CELT live-sequence second-loss pcm")
 
-			nextPCM := make([]float32, dec.maxPacketSamples)
+			nextPCM := make([]float32, dec.dec.MaxPacketSamples())
 			gotNext, err := dec.Decode(nextPacket, nextPCM)
 			if err != nil {
 				t.Fatalf("Decode(next CELT packet) error: %v", err)
@@ -1809,8 +1811,8 @@ func TestDecoderCachedDREDSecondLossThenNextPacketMatchesLiveSequenceOracle(t *t
 			}
 
 			assertDecodedPCMExactAndQuality(t, nextPCM[:gotNext], want.next.pcm[:gotNext], packetInfo.sampleRate, dec.Channels(), "cached CELT second-loss next packet live-sequence pcm")
-			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.next.state, "cached CELT second-loss next packet live-sequence plc")
-			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.next.fargan, "cached CELT second-loss next packet live-sequence fargan")
+			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.next.state, "cached CELT second-loss next packet live-sequence plc")
+			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.next.fargan, "cached CELT second-loss next packet live-sequence fargan")
 			assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.next.celt48k, "cached CELT second-loss next packet live-sequence celt")
 		})
 	}
@@ -1851,7 +1853,7 @@ func TestDecoderCachedDREDSecondLossThenNextPacketCELTSuperwidebandMatchesLiveSe
 				t.Fatalf("libopus cached CELT SWB decoder follow-up ret=%d want >0", want.next.ret)
 			}
 
-			pcm0 := make([]float32, dec.maxPacketSamples)
+			pcm0 := make([]float32, dec.dec.MaxPacketSamples())
 			got := decodeCachedCarrierDREDViaExplicit(t, dec, dred, n, pcm0, n)
 			if got != n {
 				t.Fatalf("explicit DRED decode=%d want %d", got, n)
@@ -1859,14 +1861,14 @@ func TestDecoderCachedDREDSecondLossThenNextPacketCELTSuperwidebandMatchesLiveSe
 
 			assertDecodedPCMExactAndQuality(t, pcm0[:got], want.step0.pcm[:got], packetInfo.sampleRate, dec.Channels(), "cached CELT SWB live-sequence warmup pcm")
 
-			pcm1 := make([]float32, dec.maxPacketSamples)
+			pcm1 := make([]float32, dec.dec.MaxPacketSamples())
 			got = decodeCachedCarrierDREDViaExplicit(t, dec, dred, 2*n, pcm1, n)
 			if got != n {
 				t.Fatalf("explicit DRED decode=%d want %d", got, n)
 			}
 			assertDecodedPCMExactAndQuality(t, pcm1[:got], want.step1.pcm[:got], packetInfo.sampleRate, dec.Channels(), "cached CELT SWB live-sequence second-loss pcm")
 
-			nextPCM := make([]float32, dec.maxPacketSamples)
+			nextPCM := make([]float32, dec.dec.MaxPacketSamples())
 			gotNext, err := dec.Decode(nextPacket, nextPCM)
 			if err != nil {
 				t.Fatalf("Decode(next CELT SWB packet) error: %v", err)
@@ -1876,8 +1878,8 @@ func TestDecoderCachedDREDSecondLossThenNextPacketCELTSuperwidebandMatchesLiveSe
 			}
 
 			assertDecodedPCMExactAndQuality(t, nextPCM[:gotNext], want.next.pcm[:gotNext], packetInfo.sampleRate, dec.Channels(), "cached CELT SWB second-loss next packet live-sequence pcm")
-			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.next.state, "cached CELT SWB second-loss next packet live-sequence plc")
-			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.next.fargan, "cached CELT SWB second-loss next packet live-sequence fargan")
+			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.next.state, "cached CELT SWB second-loss next packet live-sequence plc")
+			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.next.fargan, "cached CELT SWB second-loss next packet live-sequence fargan")
 			assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.next.celt48k, "cached CELT SWB second-loss next packet live-sequence celt")
 		})
 	}
@@ -1942,7 +1944,7 @@ func TestDecoderCachedDREDThenNextPacketCELTWidebandMatchesLiveSequenceOracle(t 
 
 			assertDecodedPCMExactAndQuality(t, pcm[:got*dec.Channels()], want.step0.pcm[:got*dec.Channels()], dec.SampleRate(), dec.Channels(), "cached CELT WB live-sequence first-loss pcm")
 
-			nextPCM := make([]float32, dec.maxPacketSamples)
+			nextPCM := make([]float32, dec.dec.MaxPacketSamples())
 			gotNext, err := dec.Decode(nextPacket, nextPCM)
 			if err != nil {
 				t.Fatalf("Decode(next CELT WB packet) error: %v", err)
@@ -1952,8 +1954,8 @@ func TestDecoderCachedDREDThenNextPacketCELTWidebandMatchesLiveSequenceOracle(t 
 			}
 
 			assertDecodedPCMExactAndQuality(t, nextPCM[:gotNext], want.next.pcm[:gotNext], dec.SampleRate(), dec.Channels(), "cached CELT WB next packet live-sequence pcm")
-			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.next.state, "cached CELT WB next packet live-sequence plc")
-			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.next.fargan, "cached CELT WB next packet live-sequence fargan")
+			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.next.state, "cached CELT WB next packet live-sequence plc")
+			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.next.fargan, "cached CELT WB next packet live-sequence fargan")
 			assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.next.celt48k, "cached CELT WB next packet live-sequence celt")
 		})
 	}
@@ -2028,7 +2030,7 @@ func TestDecoderCachedDREDSecondLossThenNextPacketCELTWidebandMatchesLiveSequenc
 			}
 			assertDecodedPCMExactAndQuality(t, pcm1[:got*dec.Channels()], want.step1.pcm[:got*dec.Channels()], dec.SampleRate(), dec.Channels(), "cached CELT WB live-sequence second-loss pcm")
 
-			nextPCM := make([]float32, dec.maxPacketSamples)
+			nextPCM := make([]float32, dec.dec.MaxPacketSamples())
 			gotNext, err := dec.Decode(nextPacket, nextPCM)
 			if err != nil {
 				t.Fatalf("Decode(next CELT WB packet) error: %v", err)
@@ -2038,8 +2040,8 @@ func TestDecoderCachedDREDSecondLossThenNextPacketCELTWidebandMatchesLiveSequenc
 			}
 
 			assertDecodedPCMExactAndQuality(t, nextPCM[:gotNext], want.next.pcm[:gotNext], dec.SampleRate(), dec.Channels(), "cached CELT WB second-loss next packet live-sequence pcm")
-			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.next.state, "cached CELT WB second-loss next packet live-sequence plc")
-			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.next.fargan, "cached CELT WB second-loss next packet live-sequence fargan")
+			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.next.state, "cached CELT WB second-loss next packet live-sequence plc")
+			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.next.fargan, "cached CELT WB second-loss next packet live-sequence fargan")
 			assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.next.celt48k, "cached CELT WB second-loss next packet live-sequence celt")
 		})
 	}
@@ -2060,8 +2062,8 @@ func TestDecoderExplicitDREDDecode16kFrameSizeMatrixMatchesLibopus(t *testing.T)
 				t.Fatalf("libopus 16k frame-size decode ret=%d want %d", want.ret, n)
 			}
 
-			pcm := make([]float32, dec.maxPacketSamples)
-			got, err := dec.decodeExplicitDREDFloat(dred, n, pcm, n)
+			pcm := make([]float32, dec.dec.MaxPacketSamples())
+			got, err := dec.DecodeDRED(dred, n, pcm, n)
 			if err != nil {
 				t.Fatalf("decodeExplicitDREDFloat error: %v", err)
 			}
@@ -2070,8 +2072,8 @@ func TestDecoderExplicitDREDDecode16kFrameSizeMatrixMatchesLibopus(t *testing.T)
 			}
 
 			assertDecodedPCMExactAndQuality(t, pcm[:n], want.pcm[:n], dec.SampleRate(), dec.Channels(), "explicit 16k frame-size libopus pcm")
-			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.state, "explicit 16k frame-size libopus plc")
-			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.fargan, "explicit 16k frame-size libopus fargan")
+			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.state, "explicit 16k frame-size libopus plc")
+			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.fargan, "explicit 16k frame-size libopus fargan")
 			assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.celt48k, "explicit 16k frame-size libopus celt")
 		})
 	}
@@ -2085,8 +2087,8 @@ func TestDecoderExplicitDREDDecodeThenNextPacket16kFrameSizeMatrixMatchesLibopus
 			dec, dred, packetInfo, seedPacket, n := prepareExplicitDREDDecodeParityState16kForFrameSize(t, frameSize)
 			nextPacket := makeValidMonoCELTPacketForFrameSizeForDREDTest(t, frameSize)
 
-			lossPCM := make([]float32, dec.maxPacketSamples)
-			if _, err := dec.decodeExplicitDREDFloat(dred, n, lossPCM, n); err != nil {
+			lossPCM := make([]float32, dec.dec.MaxPacketSamples())
+			if _, err := dec.DecodeDRED(dred, n, lossPCM, n); err != nil {
 				t.Fatalf("decodeExplicitDREDFloat(first) error: %v", err)
 			}
 
@@ -2102,7 +2104,7 @@ func TestDecoderExplicitDREDDecodeThenNextPacket16kFrameSizeMatrixMatchesLibopus
 				t.Fatalf("libopus 16k follow-up frame-size next ret=%d want >0", want.nextRet)
 			}
 
-			nextPCM := make([]float32, dec.maxPacketSamples)
+			nextPCM := make([]float32, dec.dec.MaxPacketSamples())
 			gotNext, err := dec.Decode(nextPacket, nextPCM)
 			if err != nil {
 				t.Fatalf("Decode(next packet) error: %v", err)
@@ -2112,8 +2114,8 @@ func TestDecoderExplicitDREDDecodeThenNextPacket16kFrameSizeMatrixMatchesLibopus
 			}
 
 			assertDecodedPCMExactAndQuality(t, nextPCM[:gotNext], want.nextPCM[:gotNext], dec.SampleRate(), dec.Channels(), "explicit 16k follow-up frame-size pcm")
-			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.state, "explicit 16k follow-up frame-size plc")
-			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.fargan, "explicit 16k follow-up frame-size fargan")
+			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.state, "explicit 16k follow-up frame-size plc")
+			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.fargan, "explicit 16k follow-up frame-size fargan")
 			assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.celt48k, "explicit 16k follow-up frame-size celt")
 		})
 	}
@@ -2139,8 +2141,8 @@ func TestDecoderExplicitDREDDecode16kCELTSuperwidebandFrameSizeMatrixMatchesLibo
 				t.Fatalf("libopus 16k CELT SWB frame-size decode ret=%d want %d", want.ret, n)
 			}
 
-			pcm := make([]float32, dec.maxPacketSamples)
-			got, err := dec.decodeExplicitDREDFloat(dred, n, pcm, n)
+			pcm := make([]float32, dec.dec.MaxPacketSamples())
+			got, err := dec.DecodeDRED(dred, n, pcm, n)
 			if err != nil {
 				t.Fatalf("decodeExplicitDREDFloat error: %v", err)
 			}
@@ -2149,8 +2151,8 @@ func TestDecoderExplicitDREDDecode16kCELTSuperwidebandFrameSizeMatrixMatchesLibo
 			}
 
 			assertDecodedPCMExactAndQuality(t, pcm[:n], want.pcm[:n], dec.SampleRate(), dec.Channels(), "explicit 16k celt swb frame-size libopus pcm")
-			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.state, "explicit 16k celt swb frame-size libopus plc")
-			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.fargan, "explicit 16k celt swb frame-size libopus fargan")
+			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.state, "explicit 16k celt swb frame-size libopus plc")
+			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.fargan, "explicit 16k celt swb frame-size libopus fargan")
 			assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.celt48k, "explicit 16k celt swb frame-size libopus celt")
 		})
 	}
@@ -2168,8 +2170,8 @@ func TestDecoderExplicitDREDDecodeThenNextPacket16kCELTSuperwidebandFrameSizeMat
 			})
 			nextPacket := makeValidMonoCELTPacketForFrameSizeBandwidthForDREDTest(t, frameSize, BandwidthSuperwideband)
 
-			lossPCM := make([]float32, dec.maxPacketSamples)
-			if _, err := dec.decodeExplicitDREDFloat(dred, n, lossPCM, n); err != nil {
+			lossPCM := make([]float32, dec.dec.MaxPacketSamples())
+			if _, err := dec.DecodeDRED(dred, n, lossPCM, n); err != nil {
 				t.Fatalf("decodeExplicitDREDFloat(first) error: %v", err)
 			}
 
@@ -2185,7 +2187,7 @@ func TestDecoderExplicitDREDDecodeThenNextPacket16kCELTSuperwidebandFrameSizeMat
 				t.Fatalf("libopus 16k CELT SWB follow-up frame-size next ret=%d want >0", want.nextRet)
 			}
 
-			nextPCM := make([]float32, dec.maxPacketSamples)
+			nextPCM := make([]float32, dec.dec.MaxPacketSamples())
 			gotNext, err := dec.Decode(nextPacket, nextPCM)
 			if err != nil {
 				t.Fatalf("Decode(next CELT SWB packet) error: %v", err)
@@ -2195,8 +2197,8 @@ func TestDecoderExplicitDREDDecodeThenNextPacket16kCELTSuperwidebandFrameSizeMat
 			}
 
 			assertDecodedPCMExactAndQuality(t, nextPCM[:gotNext], want.nextPCM[:gotNext], dec.SampleRate(), dec.Channels(), "explicit 16k celt swb follow-up frame-size pcm")
-			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.state, "explicit 16k celt swb follow-up frame-size plc")
-			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.fargan, "explicit 16k celt swb follow-up frame-size fargan")
+			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.state, "explicit 16k celt swb follow-up frame-size plc")
+			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.fargan, "explicit 16k celt swb follow-up frame-size fargan")
 			assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.celt48k, "explicit 16k celt swb follow-up frame-size celt")
 		})
 	}
@@ -2222,8 +2224,8 @@ func TestDecoderExplicitDREDDecode16kCELTWidebandFrameSizeMatrixMatchesLibopus(t
 				t.Fatalf("libopus 16k CELT WB frame-size decode ret=%d want %d", want.ret, n)
 			}
 
-			pcm := make([]float32, dec.maxPacketSamples)
-			got, err := dec.decodeExplicitDREDFloat(dred, n, pcm, n)
+			pcm := make([]float32, dec.dec.MaxPacketSamples())
+			got, err := dec.DecodeDRED(dred, n, pcm, n)
 			if err != nil {
 				t.Fatalf("decodeExplicitDREDFloat error: %v", err)
 			}
@@ -2232,8 +2234,8 @@ func TestDecoderExplicitDREDDecode16kCELTWidebandFrameSizeMatrixMatchesLibopus(t
 			}
 
 			assertDecodedPCMExactAndQuality(t, pcm[:n], want.pcm[:n], dec.SampleRate(), dec.Channels(), "explicit 16k celt wb frame-size libopus pcm")
-			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.state, "explicit 16k celt wb frame-size libopus plc")
-			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.fargan, "explicit 16k celt wb frame-size libopus fargan")
+			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.state, "explicit 16k celt wb frame-size libopus plc")
+			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.fargan, "explicit 16k celt wb frame-size libopus fargan")
 			assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.celt48k, "explicit 16k celt wb frame-size libopus celt")
 		})
 	}
@@ -2251,8 +2253,8 @@ func TestDecoderExplicitDREDDecodeThenNextPacket16kCELTWidebandFrameSizeMatrixMa
 			})
 			nextPacket := makeValidMonoCELTPacketForFrameSizeBandwidthForDREDTest(t, frameSize, BandwidthWideband)
 
-			lossPCM := make([]float32, dec.maxPacketSamples)
-			if _, err := dec.decodeExplicitDREDFloat(dred, n, lossPCM, n); err != nil {
+			lossPCM := make([]float32, dec.dec.MaxPacketSamples())
+			if _, err := dec.DecodeDRED(dred, n, lossPCM, n); err != nil {
 				t.Fatalf("decodeExplicitDREDFloat(first) error: %v", err)
 			}
 
@@ -2268,7 +2270,7 @@ func TestDecoderExplicitDREDDecodeThenNextPacket16kCELTWidebandFrameSizeMatrixMa
 				t.Fatalf("libopus 16k CELT WB follow-up frame-size next ret=%d want >0", want.nextRet)
 			}
 
-			nextPCM := make([]float32, dec.maxPacketSamples)
+			nextPCM := make([]float32, dec.dec.MaxPacketSamples())
 			gotNext, err := dec.Decode(nextPacket, nextPCM)
 			if err != nil {
 				t.Fatalf("Decode(next CELT WB packet) error: %v", err)
@@ -2278,8 +2280,8 @@ func TestDecoderExplicitDREDDecodeThenNextPacket16kCELTWidebandFrameSizeMatrixMa
 			}
 
 			assertDecodedPCMExactAndQuality(t, nextPCM[:gotNext], want.nextPCM[:gotNext], dec.SampleRate(), dec.Channels(), "explicit 16k celt wb follow-up frame-size pcm")
-			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.state, "explicit 16k celt wb follow-up frame-size plc")
-			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.fargan, "explicit 16k celt wb follow-up frame-size fargan")
+			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.state, "explicit 16k celt wb follow-up frame-size plc")
+			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.fargan, "explicit 16k celt wb follow-up frame-size fargan")
 			assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.celt48k, "explicit 16k celt wb follow-up frame-size celt")
 		})
 	}
@@ -2322,14 +2324,14 @@ func TestDecoderExplicitDREDDecodeOffsetMatrixMatchesLibopus(t *testing.T) {
 			if err := localDec.SetDNNBlob(decoderBlob); err != nil {
 				t.Fatalf("SetDNNBlob error: %v", err)
 			}
-			seedPCM := make([]float32, localDec.maxPacketSamples)
+			seedPCM := make([]float32, localDec.dec.MaxPacketSamples())
 			if _, err := localDec.Decode(seedPacket, seedPCM); err != nil {
 				t.Fatalf("Decode(seed packet) error: %v", err)
 			}
 			localDRED := NewDRED()
 			*localDRED = *dred
-			pcm := make([]float32, localDec.maxPacketSamples)
-			got, err := localDec.decodeExplicitDREDFloat(localDRED, tc.dredOffset, pcm, n)
+			pcm := make([]float32, localDec.dec.MaxPacketSamples())
+			got, err := localDec.DecodeDRED(localDRED, tc.dredOffset, pcm, n)
 			if err != nil {
 				t.Fatalf("decodeExplicitDREDFloat error: %v", err)
 			}
@@ -2338,8 +2340,8 @@ func TestDecoderExplicitDREDDecodeOffsetMatrixMatchesLibopus(t *testing.T) {
 			}
 
 			assertDecodedPCMExactAndQuality(t, pcm[:n], want.pcm[:n], localDec.SampleRate(), localDec.Channels(), "offset matrix pcm")
-			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, localDec).dredPLC.Snapshot(), want.state, "offset matrix plc")
-			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, localDec).dredFARGAN.Snapshot(), want.fargan, "offset matrix fargan")
+			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, localDec).PLC.Snapshot(), want.state, "offset matrix plc")
+			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, localDec).FARGAN.Snapshot(), want.fargan, "offset matrix fargan")
 		})
 	}
 }
@@ -2385,14 +2387,14 @@ func TestDecoderExplicitDREDDecodeOffsetMatrixCELTSuperwidebandMatchesLibopus(t 
 			if err := localDec.SetDNNBlob(decoderBlob); err != nil {
 				t.Fatalf("SetDNNBlob error: %v", err)
 			}
-			seedPCM := make([]float32, localDec.maxPacketSamples)
+			seedPCM := make([]float32, localDec.dec.MaxPacketSamples())
 			if _, err := localDec.Decode(seedPacket, seedPCM); err != nil {
 				t.Fatalf("Decode(seed packet) error: %v", err)
 			}
 			localDRED := NewDRED()
 			*localDRED = *dred
-			pcm := make([]float32, localDec.maxPacketSamples)
-			got, err := localDec.decodeExplicitDREDFloat(localDRED, tc.dredOffset, pcm, n)
+			pcm := make([]float32, localDec.dec.MaxPacketSamples())
+			got, err := localDec.DecodeDRED(localDRED, tc.dredOffset, pcm, n)
 			if err != nil {
 				t.Fatalf("decodeExplicitDREDFloat error: %v", err)
 			}
@@ -2401,8 +2403,8 @@ func TestDecoderExplicitDREDDecodeOffsetMatrixCELTSuperwidebandMatchesLibopus(t 
 			}
 
 			assertDecodedPCMExactAndQuality(t, pcm[:n], want.pcm[:n], localDec.SampleRate(), localDec.Channels(), "celt swb offset matrix pcm")
-			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, localDec).dredPLC.Snapshot(), want.state, "celt swb offset matrix plc")
-			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, localDec).dredFARGAN.Snapshot(), want.fargan, "celt swb offset matrix fargan")
+			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, localDec).PLC.Snapshot(), want.state, "celt swb offset matrix plc")
+			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, localDec).FARGAN.Snapshot(), want.fargan, "celt swb offset matrix fargan")
 		})
 	}
 }
@@ -2426,8 +2428,8 @@ func TestDecoderExplicitDREDDecodeFrameSizeMatrixMatchesLibopus(t *testing.T) {
 				t.Fatalf("libopus decoder DRED decode ret=%d want %d", want.ret, n)
 			}
 
-			pcm := make([]float32, dec.maxPacketSamples)
-			got, err := dec.decodeExplicitDREDFloat(dred, n, pcm, n)
+			pcm := make([]float32, dec.dec.MaxPacketSamples())
+			got, err := dec.DecodeDRED(dred, n, pcm, n)
 			if err != nil {
 				t.Fatalf("decodeExplicitDREDFloat error: %v", err)
 			}
@@ -2436,8 +2438,8 @@ func TestDecoderExplicitDREDDecodeFrameSizeMatrixMatchesLibopus(t *testing.T) {
 			}
 
 			assertDecodedPCMExactAndQuality(t, pcm[:got], want.pcm[:got], dec.SampleRate(), dec.Channels(), "frame size matrix pcm")
-			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.state, "frame size matrix plc")
-			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.fargan, "frame size matrix fargan")
+			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.state, "frame size matrix plc")
+			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.fargan, "frame size matrix fargan")
 			assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.celt48k, "frame size matrix celt")
 		})
 	}
@@ -2466,8 +2468,8 @@ func TestDecoderExplicitDREDDecodeCELTSuperwidebandFrameSizeMatrixMatchesLibopus
 				t.Fatalf("libopus decoder CELT SWB DRED decode ret=%d want %d", want.ret, n)
 			}
 
-			pcm := make([]float32, dec.maxPacketSamples)
-			got, err := dec.decodeExplicitDREDFloat(dred, n, pcm, n)
+			pcm := make([]float32, dec.dec.MaxPacketSamples())
+			got, err := dec.DecodeDRED(dred, n, pcm, n)
 			if err != nil {
 				t.Fatalf("decodeExplicitDREDFloat error: %v", err)
 			}
@@ -2476,8 +2478,8 @@ func TestDecoderExplicitDREDDecodeCELTSuperwidebandFrameSizeMatrixMatchesLibopus
 			}
 
 			assertDecodedPCMExactAndQuality(t, pcm[:got], want.pcm[:got], dec.SampleRate(), dec.Channels(), "celt swb frame size matrix pcm")
-			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.state, "celt swb frame size matrix plc")
-			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.fargan, "celt swb frame size matrix fargan")
+			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.state, "celt swb frame size matrix plc")
+			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.fargan, "celt swb frame size matrix fargan")
 			assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.celt48k, "celt swb frame size matrix celt")
 		})
 	}
@@ -2506,8 +2508,8 @@ func TestDecoderExplicitDREDDecodeCELTWidebandFrameSizeMatrixMatchesLibopus(t *t
 				t.Fatalf("libopus decoder CELT WB DRED decode ret=%d want %d", want.ret, n)
 			}
 
-			pcm := make([]float32, dec.maxPacketSamples)
-			got, err := dec.decodeExplicitDREDFloat(dred, n, pcm, n)
+			pcm := make([]float32, dec.dec.MaxPacketSamples())
+			got, err := dec.DecodeDRED(dred, n, pcm, n)
 			if err != nil {
 				t.Fatalf("decodeExplicitDREDFloat error: %v", err)
 			}
@@ -2516,8 +2518,8 @@ func TestDecoderExplicitDREDDecodeCELTWidebandFrameSizeMatrixMatchesLibopus(t *t
 			}
 
 			assertDecodedPCMExactAndQuality(t, pcm[:got], want.pcm[:got], dec.SampleRate(), dec.Channels(), "celt wb frame size matrix pcm")
-			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.state, "celt wb frame size matrix plc")
-			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.fargan, "celt wb frame size matrix fargan")
+			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.state, "celt wb frame size matrix plc")
+			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.fargan, "celt wb frame size matrix fargan")
 			assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.celt48k, "celt wb frame size matrix celt")
 		})
 	}
@@ -2533,8 +2535,8 @@ func TestDecoderExplicitDREDDecodeSecondLossFrameSizeMatrixMatchesLibopus(t *tes
 				t.Skipf("48 kHz explicit second-loss frame-size parity requires frame=%d packet, got sampleRate=%d frame=%d", frameSize, packetInfo.sampleRate, n)
 			}
 
-			pcm0 := make([]float32, dec.maxPacketSamples)
-			if _, err := dec.decodeExplicitDREDFloat(dred, n, pcm0, n); err != nil {
+			pcm0 := make([]float32, dec.dec.MaxPacketSamples())
+			if _, err := dec.DecodeDRED(dred, n, pcm0, n); err != nil {
 				t.Fatalf("decodeExplicitDREDFloat(first) error: %v", err)
 			}
 
@@ -2550,8 +2552,8 @@ func TestDecoderExplicitDREDDecodeSecondLossFrameSizeMatrixMatchesLibopus(t *tes
 				t.Fatalf("libopus decoder DRED second ret=%d want %d", want.ret, n)
 			}
 
-			pcm1 := make([]float32, dec.maxPacketSamples)
-			got, err := dec.decodeExplicitDREDFloat(dred, 2*n, pcm1, n)
+			pcm1 := make([]float32, dec.dec.MaxPacketSamples())
+			got, err := dec.DecodeDRED(dred, 2*n, pcm1, n)
 			if err != nil {
 				t.Fatalf("decodeExplicitDREDFloat(second) error: %v", err)
 			}
@@ -2560,8 +2562,8 @@ func TestDecoderExplicitDREDDecodeSecondLossFrameSizeMatrixMatchesLibopus(t *tes
 			}
 
 			assertDecodedPCMExactAndQuality(t, pcm1[:got], want.pcm[:got], dec.SampleRate(), dec.Channels(), "second loss frame size matrix pcm")
-			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.state, "second loss frame size matrix plc")
-			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.fargan, "second loss frame size matrix fargan")
+			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.state, "second loss frame size matrix plc")
+			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.fargan, "second loss frame size matrix fargan")
 			assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.celt48k, "second loss frame size matrix celt")
 		})
 	}
@@ -2581,8 +2583,8 @@ func TestDecoderExplicitDREDDecodeSecondLossCELTSuperwidebandFrameSizeMatrixMatc
 				t.Skipf("48 kHz CELT SWB second-loss parity requires frame=%d packet, got sampleRate=%d frame=%d", frameSize, packetInfo.sampleRate, n)
 			}
 
-			pcm0 := make([]float32, dec.maxPacketSamples)
-			if _, err := dec.decodeExplicitDREDFloat(dred, n, pcm0, n); err != nil {
+			pcm0 := make([]float32, dec.dec.MaxPacketSamples())
+			if _, err := dec.DecodeDRED(dred, n, pcm0, n); err != nil {
 				t.Fatalf("decodeExplicitDREDFloat(first) error: %v", err)
 			}
 
@@ -2598,8 +2600,8 @@ func TestDecoderExplicitDREDDecodeSecondLossCELTSuperwidebandFrameSizeMatrixMatc
 				t.Fatalf("libopus decoder CELT SWB DRED second ret=%d want %d", want.ret, n)
 			}
 
-			pcm1 := make([]float32, dec.maxPacketSamples)
-			got, err := dec.decodeExplicitDREDFloat(dred, 2*n, pcm1, n)
+			pcm1 := make([]float32, dec.dec.MaxPacketSamples())
+			got, err := dec.DecodeDRED(dred, 2*n, pcm1, n)
 			if err != nil {
 				t.Fatalf("decodeExplicitDREDFloat(second) error: %v", err)
 			}
@@ -2608,8 +2610,8 @@ func TestDecoderExplicitDREDDecodeSecondLossCELTSuperwidebandFrameSizeMatrixMatc
 			}
 
 			assertDecodedPCMExactAndQuality(t, pcm1[:got], want.pcm[:got], dec.SampleRate(), dec.Channels(), "celt swb second loss frame size matrix pcm")
-			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.state, "celt swb second loss frame size matrix plc")
-			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.fargan, "celt swb second loss frame size matrix fargan")
+			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.state, "celt swb second loss frame size matrix plc")
+			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.fargan, "celt swb second loss frame size matrix fargan")
 			assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.celt48k, "celt swb second loss frame size matrix celt")
 		})
 	}
@@ -2626,8 +2628,8 @@ func TestDecoderExplicitDREDDecodeThenNextPacketFrameSizeMatrixMatchesLibopus(t 
 			}
 			nextPacket := makeValidMonoCELTPacketForFrameSizeForDREDTest(t, frameSize)
 
-			lossPCM := make([]float32, dec.maxPacketSamples)
-			if _, err := dec.decodeExplicitDREDFloat(dred, n, lossPCM, n); err != nil {
+			lossPCM := make([]float32, dec.dec.MaxPacketSamples())
+			if _, err := dec.DecodeDRED(dred, n, lossPCM, n); err != nil {
 				t.Fatalf("decodeExplicitDREDFloat(first) error: %v", err)
 			}
 
@@ -2643,7 +2645,7 @@ func TestDecoderExplicitDREDDecodeThenNextPacketFrameSizeMatrixMatchesLibopus(t 
 				t.Fatalf("libopus decoder follow-up ret=%d want %d", want.nextRet, n)
 			}
 
-			nextPCM := make([]float32, dec.maxPacketSamples)
+			nextPCM := make([]float32, dec.dec.MaxPacketSamples())
 			gotNext, err := dec.Decode(nextPacket, nextPCM)
 			if err != nil {
 				t.Fatalf("Decode(next packet) error: %v", err)
@@ -2653,8 +2655,8 @@ func TestDecoderExplicitDREDDecodeThenNextPacketFrameSizeMatrixMatchesLibopus(t 
 			}
 
 			assertDecodedPCMExactAndQuality(t, nextPCM[:gotNext], want.nextPCM[:gotNext], dec.SampleRate(), dec.Channels(), "follow-up frame size matrix pcm")
-			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.state, "follow-up frame size matrix plc")
-			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.fargan, "follow-up frame size matrix fargan")
+			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.state, "follow-up frame size matrix plc")
+			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.fargan, "follow-up frame size matrix fargan")
 			assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.celt48k, "follow-up frame size matrix celt")
 		})
 	}
@@ -2675,8 +2677,8 @@ func TestDecoderExplicitDREDDecodeThenNextPacketCELTSuperwidebandFrameSizeMatrix
 			}
 			nextPacket := makeValidMonoCELTPacketForFrameSizeBandwidthForDREDTest(t, frameSize, BandwidthSuperwideband)
 
-			lossPCM := make([]float32, dec.maxPacketSamples)
-			if _, err := dec.decodeExplicitDREDFloat(dred, n, lossPCM, n); err != nil {
+			lossPCM := make([]float32, dec.dec.MaxPacketSamples())
+			if _, err := dec.DecodeDRED(dred, n, lossPCM, n); err != nil {
 				t.Fatalf("decodeExplicitDREDFloat(first) error: %v", err)
 			}
 
@@ -2692,7 +2694,7 @@ func TestDecoderExplicitDREDDecodeThenNextPacketCELTSuperwidebandFrameSizeMatrix
 				t.Fatalf("libopus decoder CELT SWB follow-up ret=%d want %d", want.nextRet, n)
 			}
 
-			nextPCM := make([]float32, dec.maxPacketSamples)
+			nextPCM := make([]float32, dec.dec.MaxPacketSamples())
 			gotNext, err := dec.Decode(nextPacket, nextPCM)
 			if err != nil {
 				t.Fatalf("Decode(next CELT SWB packet) error: %v", err)
@@ -2702,8 +2704,8 @@ func TestDecoderExplicitDREDDecodeThenNextPacketCELTSuperwidebandFrameSizeMatrix
 			}
 
 			assertDecodedPCMExactAndQuality(t, nextPCM[:gotNext], want.nextPCM[:gotNext], dec.SampleRate(), dec.Channels(), "celt swb follow-up pcm")
-			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.state, "celt swb follow-up plc")
-			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.fargan, "celt swb follow-up fargan")
+			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.state, "celt swb follow-up plc")
+			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.fargan, "celt swb follow-up fargan")
 			assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.celt48k, "celt swb follow-up celt")
 		})
 	}
@@ -2720,12 +2722,12 @@ func TestDecoderExplicitSecondLossThenNextPacketFrameSizeMatrixMatchesLibopus(t 
 			}
 			nextPacket := makeValidMonoCELTPacketForFrameSizeForDREDTest(t, frameSize)
 
-			pcm0 := make([]float32, dec.maxPacketSamples)
-			if _, err := dec.decodeExplicitDREDFloat(dred, n, pcm0, n); err != nil {
+			pcm0 := make([]float32, dec.dec.MaxPacketSamples())
+			if _, err := dec.DecodeDRED(dred, n, pcm0, n); err != nil {
 				t.Fatalf("decodeExplicitDREDFloat(first) error: %v", err)
 			}
-			pcm1 := make([]float32, dec.maxPacketSamples)
-			if _, err := dec.decodeExplicitDREDFloat(dred, 2*n, pcm1, n); err != nil {
+			pcm1 := make([]float32, dec.dec.MaxPacketSamples())
+			if _, err := dec.DecodeDRED(dred, 2*n, pcm1, n); err != nil {
 				t.Fatalf("decodeExplicitDREDFloat(second) error: %v", err)
 			}
 
@@ -2744,7 +2746,7 @@ func TestDecoderExplicitSecondLossThenNextPacketFrameSizeMatrixMatchesLibopus(t 
 				t.Fatalf("libopus decoder second-loss follow-up ret=%d want %d", want.nextRet, n)
 			}
 
-			nextPCM := make([]float32, dec.maxPacketSamples)
+			nextPCM := make([]float32, dec.dec.MaxPacketSamples())
 			gotNext, err := dec.Decode(nextPacket, nextPCM)
 			if err != nil {
 				t.Fatalf("Decode(next packet) after second loss error: %v", err)
@@ -2754,8 +2756,8 @@ func TestDecoderExplicitSecondLossThenNextPacketFrameSizeMatrixMatchesLibopus(t 
 			}
 
 			assertDecodedPCMExactAndQuality(t, nextPCM[:gotNext], want.nextPCM[:gotNext], dec.SampleRate(), dec.Channels(), "second-loss follow-up frame size matrix pcm")
-			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.state, "second-loss follow-up frame size matrix plc")
-			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.fargan, "second-loss follow-up frame size matrix fargan")
+			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.state, "second-loss follow-up frame size matrix plc")
+			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.fargan, "second-loss follow-up frame size matrix fargan")
 			assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.celt48k, "second-loss follow-up frame size matrix celt")
 		})
 	}
@@ -2776,12 +2778,12 @@ func TestDecoderExplicitSecondLossThenNextPacketCELTSuperwidebandFrameSizeMatrix
 			}
 			nextPacket := makeValidMonoCELTPacketForFrameSizeBandwidthForDREDTest(t, frameSize, BandwidthSuperwideband)
 
-			pcm0 := make([]float32, dec.maxPacketSamples)
-			if _, err := dec.decodeExplicitDREDFloat(dred, n, pcm0, n); err != nil {
+			pcm0 := make([]float32, dec.dec.MaxPacketSamples())
+			if _, err := dec.DecodeDRED(dred, n, pcm0, n); err != nil {
 				t.Fatalf("decodeExplicitDREDFloat(first) error: %v", err)
 			}
-			pcm1 := make([]float32, dec.maxPacketSamples)
-			if _, err := dec.decodeExplicitDREDFloat(dred, 2*n, pcm1, n); err != nil {
+			pcm1 := make([]float32, dec.dec.MaxPacketSamples())
+			if _, err := dec.DecodeDRED(dred, 2*n, pcm1, n); err != nil {
 				t.Fatalf("decodeExplicitDREDFloat(second) error: %v", err)
 			}
 
@@ -2800,7 +2802,7 @@ func TestDecoderExplicitSecondLossThenNextPacketCELTSuperwidebandFrameSizeMatrix
 				t.Fatalf("libopus decoder CELT SWB second-loss follow-up ret=%d want %d", want.nextRet, n)
 			}
 
-			nextPCM := make([]float32, dec.maxPacketSamples)
+			nextPCM := make([]float32, dec.dec.MaxPacketSamples())
 			gotNext, err := dec.Decode(nextPacket, nextPCM)
 			if err != nil {
 				t.Fatalf("Decode(next CELT SWB packet) after second loss error: %v", err)
@@ -2810,8 +2812,8 @@ func TestDecoderExplicitSecondLossThenNextPacketCELTSuperwidebandFrameSizeMatrix
 			}
 
 			assertDecodedPCMExactAndQuality(t, nextPCM[:gotNext], want.nextPCM[:gotNext], dec.SampleRate(), dec.Channels(), "celt swb second-loss follow-up pcm")
-			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.state, "celt swb second-loss follow-up plc")
-			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.fargan, "celt swb second-loss follow-up fargan")
+			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.state, "celt swb second-loss follow-up plc")
+			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.fargan, "celt swb second-loss follow-up fargan")
 			assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.celt48k, "celt swb second-loss follow-up celt")
 		})
 	}
@@ -2831,8 +2833,8 @@ func TestDecoderExplicitDREDDecodeSecondLossCELTWidebandFrameSizeMatrixMatchesLi
 				t.Skipf("48 kHz CELT WB second-loss parity requires frame=%d packet, got sampleRate=%d frame=%d", frameSize, packetInfo.sampleRate, n)
 			}
 
-			pcm0 := make([]float32, dec.maxPacketSamples)
-			if _, err := dec.decodeExplicitDREDFloat(dred, n, pcm0, n); err != nil {
+			pcm0 := make([]float32, dec.dec.MaxPacketSamples())
+			if _, err := dec.DecodeDRED(dred, n, pcm0, n); err != nil {
 				t.Fatalf("decodeExplicitDREDFloat(first) error: %v", err)
 			}
 
@@ -2848,8 +2850,8 @@ func TestDecoderExplicitDREDDecodeSecondLossCELTWidebandFrameSizeMatrixMatchesLi
 				t.Fatalf("libopus decoder CELT WB DRED second ret=%d want %d", want.ret, n)
 			}
 
-			pcm1 := make([]float32, dec.maxPacketSamples)
-			got, err := dec.decodeExplicitDREDFloat(dred, 2*n, pcm1, n)
+			pcm1 := make([]float32, dec.dec.MaxPacketSamples())
+			got, err := dec.DecodeDRED(dred, 2*n, pcm1, n)
 			if err != nil {
 				t.Fatalf("decodeExplicitDREDFloat(second) error: %v", err)
 			}
@@ -2858,8 +2860,8 @@ func TestDecoderExplicitDREDDecodeSecondLossCELTWidebandFrameSizeMatrixMatchesLi
 			}
 
 			assertDecodedPCMExactAndQuality(t, pcm1[:got], want.pcm[:got], dec.SampleRate(), dec.Channels(), "celt wb second loss frame size matrix pcm")
-			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.state, "celt wb second loss frame size matrix plc")
-			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.fargan, "celt wb second loss frame size matrix fargan")
+			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.state, "celt wb second loss frame size matrix plc")
+			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.fargan, "celt wb second loss frame size matrix fargan")
 			assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.celt48k, "celt wb second loss frame size matrix celt")
 		})
 	}
@@ -2880,8 +2882,8 @@ func TestDecoderExplicitDREDDecodeThenNextPacketCELTWidebandFrameSizeMatrixMatch
 			}
 			nextPacket := makeValidMonoCELTPacketForFrameSizeBandwidthForDREDTest(t, frameSize, BandwidthWideband)
 
-			lossPCM := make([]float32, dec.maxPacketSamples)
-			if _, err := dec.decodeExplicitDREDFloat(dred, n, lossPCM, n); err != nil {
+			lossPCM := make([]float32, dec.dec.MaxPacketSamples())
+			if _, err := dec.DecodeDRED(dred, n, lossPCM, n); err != nil {
 				t.Fatalf("decodeExplicitDREDFloat(first) error: %v", err)
 			}
 
@@ -2897,7 +2899,7 @@ func TestDecoderExplicitDREDDecodeThenNextPacketCELTWidebandFrameSizeMatrixMatch
 				t.Fatalf("libopus decoder CELT WB follow-up ret=%d want %d", want.nextRet, n)
 			}
 
-			nextPCM := make([]float32, dec.maxPacketSamples)
+			nextPCM := make([]float32, dec.dec.MaxPacketSamples())
 			gotNext, err := dec.Decode(nextPacket, nextPCM)
 			if err != nil {
 				t.Fatalf("Decode(next CELT WB packet) error: %v", err)
@@ -2907,8 +2909,8 @@ func TestDecoderExplicitDREDDecodeThenNextPacketCELTWidebandFrameSizeMatrixMatch
 			}
 
 			assertDecodedPCMExactAndQuality(t, nextPCM[:gotNext], want.nextPCM[:gotNext], dec.SampleRate(), dec.Channels(), "celt wb follow-up pcm")
-			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.state, "celt wb follow-up plc")
-			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.fargan, "celt wb follow-up fargan")
+			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.state, "celt wb follow-up plc")
+			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.fargan, "celt wb follow-up fargan")
 			assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.celt48k, "celt wb follow-up celt")
 		})
 	}
@@ -2929,12 +2931,12 @@ func TestDecoderExplicitSecondLossThenNextPacketCELTWidebandFrameSizeMatrixMatch
 			}
 			nextPacket := makeValidMonoCELTPacketForFrameSizeBandwidthForDREDTest(t, frameSize, BandwidthWideband)
 
-			pcm0 := make([]float32, dec.maxPacketSamples)
-			if _, err := dec.decodeExplicitDREDFloat(dred, n, pcm0, n); err != nil {
+			pcm0 := make([]float32, dec.dec.MaxPacketSamples())
+			if _, err := dec.DecodeDRED(dred, n, pcm0, n); err != nil {
 				t.Fatalf("decodeExplicitDREDFloat(first) error: %v", err)
 			}
-			pcm1 := make([]float32, dec.maxPacketSamples)
-			if _, err := dec.decodeExplicitDREDFloat(dred, 2*n, pcm1, n); err != nil {
+			pcm1 := make([]float32, dec.dec.MaxPacketSamples())
+			if _, err := dec.DecodeDRED(dred, 2*n, pcm1, n); err != nil {
 				t.Fatalf("decodeExplicitDREDFloat(second) error: %v", err)
 			}
 
@@ -2953,7 +2955,7 @@ func TestDecoderExplicitSecondLossThenNextPacketCELTWidebandFrameSizeMatrixMatch
 				t.Fatalf("libopus decoder CELT WB second-loss follow-up ret=%d want %d", want.nextRet, n)
 			}
 
-			nextPCM := make([]float32, dec.maxPacketSamples)
+			nextPCM := make([]float32, dec.dec.MaxPacketSamples())
 			gotNext, err := dec.Decode(nextPacket, nextPCM)
 			if err != nil {
 				t.Fatalf("Decode(next CELT WB packet) after second loss error: %v", err)
@@ -2963,8 +2965,8 @@ func TestDecoderExplicitSecondLossThenNextPacketCELTWidebandFrameSizeMatrixMatch
 			}
 
 			assertDecodedPCMExactAndQuality(t, nextPCM[:gotNext], want.nextPCM[:gotNext], dec.SampleRate(), dec.Channels(), "celt wb second-loss follow-up pcm")
-			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.state, "celt wb second-loss follow-up plc")
-			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.fargan, "celt wb second-loss follow-up fargan")
+			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.state, "celt wb second-loss follow-up plc")
+			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.fargan, "celt wb second-loss follow-up fargan")
 			assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.celt48k, "celt wb second-loss follow-up celt")
 		})
 	}
@@ -2980,13 +2982,13 @@ func TestDecoderExplicitDREDWarmup48kStateMatchesLibopus(t *testing.T) {
 	if err != nil {
 		libopustest.HelperUnavailable(t, "decoder DRED decode", err)
 	}
-	if dec.celtDecoder == nil {
+	if dec.dec.CELT == nil {
 		t.Fatal("decoder missing CELT state after seed packet")
 	}
-	gotPreemph := dec.celtDecoder.SnapshotPreemphasisState()
+	gotPreemph := dec.dec.CELT.SnapshotPreemphasisState()
 	assertFloat32BitsEqual(t, gotPreemph[:], want.celt48k.WarmupPreemphMem[:], "warmup celt preemph_memD")
 	var gotPLCUpdate [4 * lpcnetplc.FrameSize]float32
-	_, gotPLCPreemph := dec.celtDecoder.FillPLCUpdate16kMonoWithPreemphasisMem(gotPLCUpdate[:])
+	_, gotPLCPreemph := dec.dec.CELT.FillPLCUpdate16kMonoWithPreemphasisMem(gotPLCUpdate[:])
 	assertFloat32BitsEqual(t, []float32{gotPLCPreemph}, []float32{want.celt48k.WarmupPLCPreemph}, "warmup plc_preemphasis_mem")
 	assertFloat32BitsEqual(t, gotPLCUpdate[:], want.celt48k.WarmupPLCUpdate[:], "warmup plc_update")
 }
@@ -3002,15 +3004,15 @@ func TestDecoderExplicitDREDFirstConcealFrameBootstraps48kRuntime(t *testing.T) 
 	if packetInfo.sampleRate != 48000 || n < lpcnetplc.FrameSize {
 		t.Fatalf("48 kHz bootstrap regression requires 48 kHz packet and >=%d samples, got sampleRate=%d frame=%d", lpcnetplc.FrameSize, packetInfo.sampleRate, n)
 	}
-	if got := dec.primeDREDCELTEntryHistory(dec.prevMode, true); got == 0 {
+	if got := dec.dec.PrimeDREDCELTEntryHistory(dec.dec.PrevMode, true); got == 0 {
 		t.Fatal("primeDREDCELTEntryHistory() returned 0")
 	}
-	window := dec.queueExplicitDREDRecovery(dred, n, n)
+	window := dec.dec.QueueExplicitDREDRecovery(dred.processed(), n, n)
 	if window.NeededFeatureFrames == 0 {
 		t.Fatal("queueExplicitDREDRecovery produced empty window")
 	}
 	var frame [lpcnetplc.FrameSize]float32
-	if !requireDecoderDREDState(t, dec).dredPLC.GenerateConcealedFrameFloatWithAnalysis(&requireDecoderDREDState(t, dec).dredAnalysis, &requireDecoderDREDState(t, dec).dredPredictor, &requireDecoderDREDState(t, dec).dredFARGAN, frame[:]) {
+	if !requireDecoderDREDState(t, dec).PLC.GenerateConcealedFrameFloatWithAnalysis(&requireDecoderDREDState(t, dec).Analysis, &requireDecoderDREDState(t, dec).Predictor, &requireDecoderDREDState(t, dec).FARGAN, frame[:]) {
 		t.Fatal("ConcealFrameFloatWithAnalysis returned false after 48 kHz bootstrap")
 	}
 }
@@ -3021,17 +3023,17 @@ func TestDecoderExplicitDREDThreeConcealFramesBootstraps48kRuntime(t *testing.T)
 	if packetInfo.sampleRate != 48000 || n < 3*lpcnetplc.FrameSize {
 		t.Fatalf("48 kHz triple-frame regression requires 48 kHz packet and >=%d samples, got sampleRate=%d frame=%d", 3*lpcnetplc.FrameSize, packetInfo.sampleRate, n)
 	}
-	if got := dec.primeDREDCELTEntryHistory(dec.prevMode, true); got == 0 {
+	if got := dec.dec.PrimeDREDCELTEntryHistory(dec.dec.PrevMode, true); got == 0 {
 		t.Fatal("primeDREDCELTEntryHistory() returned 0")
 	}
-	window := dec.queueExplicitDREDRecovery(dred, n, n)
+	window := dec.dec.QueueExplicitDREDRecovery(dred.processed(), n, n)
 	if window.NeededFeatureFrames == 0 {
 		t.Fatal("queueExplicitDREDRecovery produced empty window")
 	}
 	var frame [lpcnetplc.FrameSize]float32
 	for i := 0; i < 3; i++ {
-		if !requireDecoderDREDState(t, dec).dredPLC.GenerateConcealedFrameFloatWithAnalysis(&requireDecoderDREDState(t, dec).dredAnalysis, &requireDecoderDREDState(t, dec).dredPredictor, &requireDecoderDREDState(t, dec).dredFARGAN, frame[:]) {
-			t.Fatalf("GenerateConcealedFrameFloatWithAnalysis returned false at frame %d (plc=%+v fargan=%+v)", i, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), requireDecoderDREDState(t, dec).dredFARGAN.Snapshot())
+		if !requireDecoderDREDState(t, dec).PLC.GenerateConcealedFrameFloatWithAnalysis(&requireDecoderDREDState(t, dec).Analysis, &requireDecoderDREDState(t, dec).Predictor, &requireDecoderDREDState(t, dec).FARGAN, frame[:]) {
+			t.Fatalf("GenerateConcealedFrameFloatWithAnalysis returned false at frame %d (plc=%+v fargan=%+v)", i, requireDecoderDREDState(t, dec).PLC.Snapshot(), requireDecoderDREDState(t, dec).FARGAN.Snapshot())
 		}
 	}
 }
@@ -3042,14 +3044,14 @@ func TestDecoderExplicitDREDThreeConcealFramesManualStep48kRuntime(t *testing.T)
 	if packetInfo.sampleRate != 48000 || n < 3*lpcnetplc.FrameSize {
 		t.Fatalf("48 kHz manual-step regression requires 48 kHz packet and >=%d samples, got sampleRate=%d frame=%d", 3*lpcnetplc.FrameSize, packetInfo.sampleRate, n)
 	}
-	if got := dec.primeDREDCELTEntryHistory(dec.prevMode, true); got == 0 {
+	if got := dec.dec.PrimeDREDCELTEntryHistory(dec.dec.PrevMode, true); got == 0 {
 		t.Fatal("primeDREDCELTEntryHistory() returned 0")
 	}
-	window := dec.queueExplicitDREDRecovery(dred, n, n)
+	window := dec.dec.QueueExplicitDREDRecovery(dred.processed(), n, n)
 	if window.NeededFeatureFrames == 0 {
 		t.Fatal("queueExplicitDREDRecovery produced empty window")
 	}
-	if !requireDecoderDREDState(t, dec).dredPLC.PrimeFirstLossWithAnalysis(&requireDecoderDREDState(t, dec).dredAnalysis, &requireDecoderDREDState(t, dec).dredPredictor, &requireDecoderDREDState(t, dec).dredFARGAN) {
+	if !requireDecoderDREDState(t, dec).PLC.PrimeFirstLossWithAnalysis(&requireDecoderDREDState(t, dec).Analysis, &requireDecoderDREDState(t, dec).Predictor, &requireDecoderDREDState(t, dec).FARGAN) {
 		t.Fatal("PrimeFirstLossWithAnalysis returned false")
 	}
 	var (
@@ -3057,15 +3059,15 @@ func TestDecoderExplicitDREDThreeConcealFramesManualStep48kRuntime(t *testing.T)
 		features [lpcnetplc.NumFeatures]float32
 	)
 	for i := 0; i < 3; i++ {
-		requireDecoderDREDState(t, dec).dredPLC.ConcealmentFeatureStep(&requireDecoderDREDState(t, dec).dredPredictor)
-		if got := requireDecoderDREDState(t, dec).dredPLC.FillCurrentFeatures(features[:]); got != len(features) {
+		requireDecoderDREDState(t, dec).PLC.ConcealmentFeatureStep(&requireDecoderDREDState(t, dec).Predictor)
+		if got := requireDecoderDREDState(t, dec).PLC.FillCurrentFeatures(features[:]); got != len(features) {
 			t.Fatalf("FillCurrentFeatures()=%d want %d", got, len(features))
 		}
-		if got := requireDecoderDREDState(t, dec).dredFARGAN.Synthesize(frame[:], features[:]); got != lpcnetplc.FrameSize {
-			t.Fatalf("Synthesize()=%d want %d at frame %d (fargan=%+v)", got, lpcnetplc.FrameSize, i, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot())
+		if got := requireDecoderDREDState(t, dec).FARGAN.Synthesize(frame[:], features[:]); got != lpcnetplc.FrameSize {
+			t.Fatalf("Synthesize()=%d want %d at frame %d (fargan=%+v)", got, lpcnetplc.FrameSize, i, requireDecoderDREDState(t, dec).FARGAN.Snapshot())
 		}
-		requireDecoderDREDState(t, dec).dredPLC.QueueFeatures(features[:])
-		requireDecoderDREDState(t, dec).dredPLC.FinishConcealedFrameFloat(frame[:])
+		requireDecoderDREDState(t, dec).PLC.QueueFeatures(features[:])
+		requireDecoderDREDState(t, dec).PLC.FinishConcealedFrameFloat(frame[:])
 	}
 }
 
@@ -3075,26 +3077,26 @@ func TestDecoderExplicitDREDThreeConcealFramesMixedHelpers48kRuntime(t *testing.
 	if packetInfo.sampleRate != 48000 || n < 3*lpcnetplc.FrameSize {
 		t.Fatalf("48 kHz mixed-helper regression requires 48 kHz packet and >=%d samples, got sampleRate=%d frame=%d", 3*lpcnetplc.FrameSize, packetInfo.sampleRate, n)
 	}
-	if got := dec.primeDREDCELTEntryHistory(dec.prevMode, true); got == 0 {
+	if got := dec.dec.PrimeDREDCELTEntryHistory(dec.dec.PrevMode, true); got == 0 {
 		t.Fatal("primeDREDCELTEntryHistory() returned 0")
 	}
-	window := dec.queueExplicitDREDRecovery(dred, n, n)
+	window := dec.dec.QueueExplicitDREDRecovery(dred.processed(), n, n)
 	if window.NeededFeatureFrames == 0 {
 		t.Fatal("queueExplicitDREDRecovery produced empty window")
 	}
 	var frame [lpcnetplc.FrameSize]float32
-	if !requireDecoderDREDState(t, dec).dredPLC.ConcealFrameFloatWithAnalysis(&requireDecoderDREDState(t, dec).dredAnalysis, &requireDecoderDREDState(t, dec).dredPredictor, &requireDecoderDREDState(t, dec).dredFARGAN, frame[:]) {
+	if !requireDecoderDREDState(t, dec).PLC.ConcealFrameFloatWithAnalysis(&requireDecoderDREDState(t, dec).Analysis, &requireDecoderDREDState(t, dec).Predictor, &requireDecoderDREDState(t, dec).FARGAN, frame[:]) {
 		t.Fatal("ConcealFrameFloatWithAnalysis(first) returned false")
 	}
 	for i := 1; i < 3; i++ {
 		st := requireDecoderDREDState(t, dec)
-		before := st.dredPLC.Snapshot()
-		gotFEC := st.dredPLC.ConcealFrameFloat(&st.dredPredictor, &st.dredFARGAN, frame[:])
+		before := st.PLC.Snapshot()
+		gotFEC := st.PLC.ConcealFrameFloat(&st.Predictor, &st.FARGAN, frame[:])
 		wantFEC := before.FECReadPos != before.FECFillPos && before.FECSkip == 0
 		if gotFEC != wantFEC {
 			t.Fatalf("ConcealFrameFloat gotFEC=%v want %v at frame %d (fecRead=%d fecFill=%d fecSkip=%d)", gotFEC, wantFEC, i, before.FECReadPos, before.FECFillPos, before.FECSkip)
 		}
-		after := st.dredPLC.Snapshot()
+		after := st.PLC.Snapshot()
 		if after.AnalysisPos >= before.AnalysisPos {
 			t.Fatalf("ConcealFrameFloat did not advance at frame %d (analysisPos=%d want <%d)", i, after.AnalysisPos, before.AnalysisPos)
 		}
@@ -3117,8 +3119,8 @@ func TestDecoderExplicitDREDDecodeMatchesLibopus(t *testing.T) {
 		t.Fatalf("libopus decoder DRED decode channels=%d want 1", want.channels)
 	}
 
-	pcm := make([]float32, dec.maxPacketSamples)
-	got, err := dec.decodeExplicitDREDFloat(dred, n, pcm, n)
+	pcm := make([]float32, dec.dec.MaxPacketSamples())
+	got, err := dec.DecodeDRED(dred, n, pcm, n)
 	if err != nil {
 		t.Fatalf("decodeExplicitDREDFloat error: %v", err)
 	}
@@ -3127,8 +3129,8 @@ func TestDecoderExplicitDREDDecodeMatchesLibopus(t *testing.T) {
 	}
 
 	assertDecodedPCMExactAndQuality(t, pcm[:n], want.pcm[:n], dec.SampleRate(), dec.Channels(), "explicit libopus pcm")
-	assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.state, "explicit libopus plc")
-	assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.fargan, "explicit libopus fargan")
+	assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.state, "explicit libopus plc")
+	assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.fargan, "explicit libopus fargan")
 }
 
 // TestDecoderExplicitStereoDREDDecodeMatchesLibopus exercises the stereo DRED
@@ -3159,8 +3161,8 @@ func TestDecoderExplicitStereoDREDDecodeMatchesLibopus(t *testing.T) {
 		t.Fatalf("libopus decoder stereo DRED decode channels=%d want 2", want.channels)
 	}
 
-	pcm := make([]float32, dec.maxPacketSamples*int(dec.Channels()))
-	got, err := dec.decodeExplicitDREDFloat(dred, n, pcm, n)
+	pcm := make([]float32, dec.dec.MaxPacketSamples()*int(dec.Channels()))
+	got, err := dec.DecodeDRED(dred, n, pcm, n)
 	if err != nil {
 		t.Fatalf("decodeExplicitDREDFloat error: %v", err)
 	}
@@ -3179,8 +3181,8 @@ func TestDecoderExplicitStereoDREDDecodeMatchesLibopus(t *testing.T) {
 		}
 	}
 
-	assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.state, "explicit stereo libopus plc")
-	assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.fargan, "explicit stereo libopus fargan")
+	assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.state, "explicit stereo libopus plc")
+	assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.fargan, "explicit stereo libopus fargan")
 	assertDecodedPCMExactAndQuality(t, pcm[:n*dec.Channels()], want.pcm[:n*dec.Channels()], dec.SampleRate(), dec.Channels(), "explicit stereo libopus pcm")
 }
 
@@ -3227,8 +3229,8 @@ func TestDecoderExplicitStereoDRED16kDecodeMatchesLibopus(t *testing.T) {
 		t.Fatalf("libopus decoder stereo 16k DRED decode channels=%d want 2", want.channels)
 	}
 
-	pcm := make([]float32, dec.maxPacketSamples*int(dec.Channels()))
-	got, err := dec.decodeExplicitDREDFloat(dred, n, pcm, n)
+	pcm := make([]float32, dec.dec.MaxPacketSamples()*int(dec.Channels()))
+	got, err := dec.DecodeDRED(dred, n, pcm, n)
 	if err != nil {
 		t.Fatalf("decodeExplicitDREDFloat error: %v", err)
 	}
@@ -3248,8 +3250,8 @@ func TestDecoderExplicitStereoDRED16kDecodeMatchesLibopus(t *testing.T) {
 		}
 	}
 
-	assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.state, "explicit stereo 16k libopus plc")
-	assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.fargan, "explicit stereo 16k libopus fargan")
+	assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.state, "explicit stereo 16k libopus plc")
+	assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.fargan, "explicit stereo 16k libopus fargan")
 	assertDecodedPCMExactAndQuality(t, pcm[:n*dec.Channels()], want.pcm[:n*dec.Channels()], dec.SampleRate(), dec.Channels(), "explicit stereo 16k libopus pcm")
 }
 
@@ -3269,8 +3271,8 @@ func TestDecoderExplicitDREDDecode16kMatchesLibopus(t *testing.T) {
 		t.Fatalf("libopus 16k decoder DRED decode channels=%d want 1", want.channels)
 	}
 
-	pcm := make([]float32, dec.maxPacketSamples)
-	got, err := dec.decodeExplicitDREDFloat(dred, n, pcm, n)
+	pcm := make([]float32, dec.dec.MaxPacketSamples())
+	got, err := dec.DecodeDRED(dred, n, pcm, n)
 	if err != nil {
 		t.Fatalf("decodeExplicitDREDFloat error: %v", err)
 	}
@@ -3279,8 +3281,8 @@ func TestDecoderExplicitDREDDecode16kMatchesLibopus(t *testing.T) {
 	}
 
 	assertDecodedPCMExactAndQuality(t, pcm[:n], want.pcm[:n], dec.SampleRate(), dec.Channels(), "explicit 16k libopus pcm")
-	assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.state, "explicit 16k libopus plc")
-	assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.fargan, "explicit 16k libopus fargan")
+	assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.state, "explicit 16k libopus plc")
+	assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.fargan, "explicit 16k libopus fargan")
 	assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.celt48k, "explicit 16k libopus celt")
 }
 
@@ -3333,7 +3335,7 @@ func TestDecoderPublicDecodeDRED16kMatchesLibopus(t *testing.T) {
 				t.Fatalf("libopus public 16k decoder DRED channels=%d want %d", want.channels, dec.Channels())
 			}
 
-			pcm := make([]float32, dec.maxPacketSamples*int(dec.Channels()))
+			pcm := make([]float32, dec.dec.MaxPacketSamples()*int(dec.Channels()))
 			got, err := dec.DecodeDRED(dred, n, pcm, n)
 			if err != nil {
 				t.Fatalf("DecodeDRED error: %v", err)
@@ -3352,8 +3354,8 @@ func TestDecoderPublicDecodeDRED16kMatchesLibopus(t *testing.T) {
 				assertInterleavedStereoApproxDuplicated(t, wantPCM, got, "libopus public 16k DecodeDRED", 1e-2)
 			}
 			assertDecodedPCMExactAndQuality(t, gotPCM, wantPCM, dec.SampleRate(), dec.Channels(), "public 16k DecodeDRED pcm")
-			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.state, "public 16k DecodeDRED plc")
-			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.fargan, "public 16k DecodeDRED fargan")
+			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.state, "public 16k DecodeDRED plc")
+			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.fargan, "public 16k DecodeDRED fargan")
 			assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.celt48k, "public 16k DecodeDRED celt")
 		})
 	}
@@ -3367,8 +3369,8 @@ func TestDecoderPublicDecodeDREDOverlongRequestMatchesLibopus(t *testing.T) {
 		Bandwidth: BandwidthFullband,
 	})
 	requested := overlongAPIRateRequestedFrameSize(dec.SampleRate())
-	if requested <= dec.maxPacketSamples {
-		t.Fatalf("requested=%d not over max packet samples %d", requested, dec.maxPacketSamples)
+	if requested <= dec.dec.MaxPacketSamples() {
+		t.Fatalf("requested=%d not over max packet samples %d", requested, dec.dec.MaxPacketSamples())
 	}
 
 	want, err := probeLibopusDecoderDREDDecodeFloatForDecoder(seedPacket, packetInfo, dec.SampleRate(), -1, n, requested)
@@ -3410,8 +3412,8 @@ func TestDecoderExplicitDREDCELT48kBridgeMatchesLibopusFirstLoss(t *testing.T) {
 		t.Fatalf("libopus decoder DRED decode ret=%d want %d", want.ret, n)
 	}
 
-	pcm := make([]float32, dec.maxPacketSamples)
-	if _, err := dec.decodeExplicitDREDFloat(dred, n, pcm, n); err != nil {
+	pcm := make([]float32, dec.dec.MaxPacketSamples())
+	if _, err := dec.DecodeDRED(dred, n, pcm, n); err != nil {
 		t.Fatalf("decodeExplicitDREDFloat error: %v", err)
 	}
 	assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.celt48k, "explicit first libopus celt")
@@ -3421,8 +3423,8 @@ func TestDecoderExplicitDREDDecodeSecondLossMatchesLibopus(t *testing.T) {
 	libopustest.RequireOracle(t)
 	dec, dred, packetInfo, seedPacket, n := prepareExplicitDREDDecodeParityState(t)
 
-	pcm0 := make([]float32, dec.maxPacketSamples)
-	if _, err := dec.decodeExplicitDREDFloat(dred, n, pcm0, n); err != nil {
+	pcm0 := make([]float32, dec.dec.MaxPacketSamples())
+	if _, err := dec.DecodeDRED(dred, n, pcm0, n); err != nil {
 		t.Fatalf("decodeExplicitDREDFloat(first) error: %v", err)
 	}
 
@@ -3441,8 +3443,8 @@ func TestDecoderExplicitDREDDecodeSecondLossMatchesLibopus(t *testing.T) {
 		t.Fatalf("libopus decoder DRED second channels=%d want 1", want.channels)
 	}
 
-	pcm := make([]float32, dec.maxPacketSamples)
-	got, err := dec.decodeExplicitDREDFloat(dred, 2*n, pcm, n)
+	pcm := make([]float32, dec.dec.MaxPacketSamples())
+	got, err := dec.DecodeDRED(dred, 2*n, pcm, n)
 	if err != nil {
 		t.Fatalf("decodeExplicitDREDFloat(second) error: %v", err)
 	}
@@ -3451,8 +3453,8 @@ func TestDecoderExplicitDREDDecodeSecondLossMatchesLibopus(t *testing.T) {
 	}
 
 	assertDecodedPCMExactAndQuality(t, pcm[:n], want.pcm[:n], dec.SampleRate(), dec.Channels(), "explicit second libopus pcm")
-	assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.state, "explicit second libopus plc")
-	assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.fargan, "explicit second libopus fargan")
+	assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.state, "explicit second libopus plc")
+	assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.fargan, "explicit second libopus fargan")
 }
 
 func TestDecoderExplicitDREDDecodeSecondLossGainTransitionMatchesLibopus(t *testing.T) {
@@ -3473,8 +3475,8 @@ func TestDecoderExplicitDREDDecodeSecondLossGainTransitionMatchesLibopus(t *test
 		t.Fatalf("libopus decoder DRED first ret=%d want %d", wantFirst.ret, n)
 	}
 
-	pcm0 := make([]float32, dec.maxPacketSamples)
-	got, err := dec.decodeExplicitDREDFloat(dred, n, pcm0, n)
+	pcm0 := make([]float32, dec.dec.MaxPacketSamples())
+	got, err := dec.DecodeDRED(dred, n, pcm0, n)
 	if err != nil {
 		t.Fatalf("decodeExplicitDREDFloat(first) error: %v", err)
 	}
@@ -3483,8 +3485,8 @@ func TestDecoderExplicitDREDDecodeSecondLossGainTransitionMatchesLibopus(t *test
 	}
 
 	assertDecodedPCMExactAndQuality(t, pcm0[:n], wantFirst.pcm[:n], dec.SampleRate(), dec.Channels(), "explicit second-loss gain transition first libopus pcm")
-	assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), wantFirst.state, "explicit second-loss gain transition first libopus plc")
-	assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), wantFirst.fargan, "explicit second-loss gain transition first libopus fargan")
+	assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), wantFirst.state, "explicit second-loss gain transition first libopus plc")
+	assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), wantFirst.fargan, "explicit second-loss gain transition first libopus fargan")
 
 	if err := dec.SetGain(gainB); err != nil {
 		t.Fatalf("SetGain(%d) error: %v", gainB, err)
@@ -3501,8 +3503,8 @@ func TestDecoderExplicitDREDDecodeSecondLossGainTransitionMatchesLibopus(t *test
 		t.Fatalf("libopus decoder DRED second ret=%d want %d", wantSecond.ret, n)
 	}
 
-	pcm1 := make([]float32, dec.maxPacketSamples)
-	got, err = dec.decodeExplicitDREDFloat(dred, 2*n, pcm1, n)
+	pcm1 := make([]float32, dec.dec.MaxPacketSamples())
+	got, err = dec.DecodeDRED(dred, 2*n, pcm1, n)
 	if err != nil {
 		t.Fatalf("decodeExplicitDREDFloat(second) error: %v", err)
 	}
@@ -3511,8 +3513,8 @@ func TestDecoderExplicitDREDDecodeSecondLossGainTransitionMatchesLibopus(t *test
 	}
 
 	assertDecodedPCMExactAndQuality(t, pcm1[:n], wantSecond.pcm[:n], dec.SampleRate(), dec.Channels(), "explicit second-loss gain transition second libopus pcm")
-	assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), wantSecond.state, "explicit second-loss gain transition second libopus plc")
-	assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), wantSecond.fargan, "explicit second-loss gain transition second libopus fargan")
+	assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), wantSecond.state, "explicit second-loss gain transition second libopus plc")
+	assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), wantSecond.fargan, "explicit second-loss gain transition second libopus fargan")
 	assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, wantSecond.celt48k, "explicit second-loss gain transition second libopus celt")
 }
 
@@ -3520,8 +3522,8 @@ func TestDecoderExplicitDREDDecodeSecondLoss16kMatchesLibopus(t *testing.T) {
 	libopustest.RequireOracle(t)
 	dec, dred, packetInfo, seedPacket, n := prepareExplicitDREDDecodeParityState16k(t)
 
-	pcm0 := make([]float32, dec.maxPacketSamples)
-	if _, err := dec.decodeExplicitDREDFloat(dred, n, pcm0, n); err != nil {
+	pcm0 := make([]float32, dec.dec.MaxPacketSamples())
+	if _, err := dec.DecodeDRED(dred, n, pcm0, n); err != nil {
 		t.Fatalf("decodeExplicitDREDFloat(first) error: %v", err)
 	}
 
@@ -3540,8 +3542,8 @@ func TestDecoderExplicitDREDDecodeSecondLoss16kMatchesLibopus(t *testing.T) {
 		t.Fatalf("libopus 16k decoder DRED second channels=%d want 1", want.channels)
 	}
 
-	pcm := make([]float32, dec.maxPacketSamples)
-	got, err := dec.decodeExplicitDREDFloat(dred, 2*n, pcm, n)
+	pcm := make([]float32, dec.dec.MaxPacketSamples())
+	got, err := dec.DecodeDRED(dred, 2*n, pcm, n)
 	if err != nil {
 		t.Fatalf("decodeExplicitDREDFloat(second) error: %v", err)
 	}
@@ -3550,8 +3552,8 @@ func TestDecoderExplicitDREDDecodeSecondLoss16kMatchesLibopus(t *testing.T) {
 	}
 
 	assertDecodedPCMExactAndQuality(t, pcm[:n], want.pcm[:n], dec.SampleRate(), dec.Channels(), "explicit 16k second libopus pcm")
-	assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.state, "explicit 16k second libopus plc")
-	assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.fargan, "explicit 16k second libopus fargan")
+	assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.state, "explicit 16k second libopus plc")
+	assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.fargan, "explicit 16k second libopus fargan")
 	assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.celt48k, "explicit 16k second libopus celt")
 }
 
@@ -3561,8 +3563,8 @@ func TestDecoderExplicitDREDCELT48kBridgeMatchesLibopusSecondLoss(t *testing.T) 
 	if packetInfo.sampleRate != 48000 || n <= 0 {
 		t.Fatalf("48 kHz explicit bridge parity requires 48 kHz packet, got sampleRate=%d frame=%d", packetInfo.sampleRate, n)
 	}
-	pcm0 := make([]float32, dec.maxPacketSamples)
-	if _, err := dec.decodeExplicitDREDFloat(dred, n, pcm0, n); err != nil {
+	pcm0 := make([]float32, dec.dec.MaxPacketSamples())
+	if _, err := dec.DecodeDRED(dred, n, pcm0, n); err != nil {
 		t.Fatalf("decodeExplicitDREDFloat(first) error: %v", err)
 	}
 
@@ -3575,8 +3577,8 @@ func TestDecoderExplicitDREDCELT48kBridgeMatchesLibopusSecondLoss(t *testing.T) 
 		t.Fatalf("libopus decoder DRED second decode ret=%d want %d", want.ret, n)
 	}
 
-	pcm1 := make([]float32, dec.maxPacketSamples)
-	if _, err := dec.decodeExplicitDREDFloat(dred, 2*n, pcm1, n); err != nil {
+	pcm1 := make([]float32, dec.dec.MaxPacketSamples())
+	if _, err := dec.DecodeDRED(dred, 2*n, pcm1, n); err != nil {
 		t.Fatalf("decodeExplicitDREDFloat(second) error: %v", err)
 	}
 	assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.celt48k, "explicit second libopus celt")
@@ -3590,8 +3592,8 @@ func TestDecoderExplicitDREDDecodeThenNextPacketMatchesLibopus(t *testing.T) {
 	}
 	nextPacket := makeValidMonoCELTPacketForDREDTest(t)
 
-	lossPCM := make([]float32, dec.maxPacketSamples)
-	if _, err := dec.decodeExplicitDREDFloat(dred, n, lossPCM, n); err != nil {
+	lossPCM := make([]float32, dec.dec.MaxPacketSamples())
+	if _, err := dec.DecodeDRED(dred, n, lossPCM, n); err != nil {
 		t.Fatalf("decodeExplicitDREDFloat(first) error: %v", err)
 	}
 
@@ -3607,7 +3609,7 @@ func TestDecoderExplicitDREDDecodeThenNextPacketMatchesLibopus(t *testing.T) {
 		t.Fatalf("libopus decoder follow-up ret=%d want >0", want.nextRet)
 	}
 
-	nextPCM := make([]float32, dec.maxPacketSamples)
+	nextPCM := make([]float32, dec.dec.MaxPacketSamples())
 	gotNext, err := dec.Decode(nextPacket, nextPCM)
 	if err != nil {
 		t.Fatalf("Decode(next packet) error: %v", err)
@@ -3617,8 +3619,8 @@ func TestDecoderExplicitDREDDecodeThenNextPacketMatchesLibopus(t *testing.T) {
 	}
 
 	assertDecodedPCMExactAndQuality(t, nextPCM[:gotNext], want.nextPCM[:gotNext], dec.SampleRate(), dec.Channels(), "explicit next packet pcm")
-	assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.state, "explicit next packet plc")
-	assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.fargan, "explicit next packet fargan")
+	assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.state, "explicit next packet plc")
+	assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.fargan, "explicit next packet fargan")
 	assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.celt48k, "explicit next packet celt")
 }
 
@@ -3627,8 +3629,8 @@ func TestDecoderExplicitDREDDecodeThenNextPacket16kMatchesLibopus(t *testing.T) 
 	dec, dred, packetInfo, seedPacket, n := prepareExplicitDREDDecodeParityState16k(t)
 	nextPacket := makeValidMonoCELTPacketForFrameSizeForDREDTest(t, 480)
 
-	lossPCM := make([]float32, dec.maxPacketSamples)
-	if _, err := dec.decodeExplicitDREDFloat(dred, n, lossPCM, n); err != nil {
+	lossPCM := make([]float32, dec.dec.MaxPacketSamples())
+	if _, err := dec.DecodeDRED(dred, n, lossPCM, n); err != nil {
 		t.Fatalf("decodeExplicitDREDFloat(first) error: %v", err)
 	}
 
@@ -3644,7 +3646,7 @@ func TestDecoderExplicitDREDDecodeThenNextPacket16kMatchesLibopus(t *testing.T) 
 		t.Fatalf("libopus 16k decoder follow-up ret=%d want >0", want.nextRet)
 	}
 
-	nextPCM := make([]float32, dec.maxPacketSamples)
+	nextPCM := make([]float32, dec.dec.MaxPacketSamples())
 	gotNext, err := dec.Decode(nextPacket, nextPCM)
 	if err != nil {
 		t.Fatalf("Decode(next packet) error: %v", err)
@@ -3654,8 +3656,8 @@ func TestDecoderExplicitDREDDecodeThenNextPacket16kMatchesLibopus(t *testing.T) 
 	}
 
 	assertDecodedPCMExactAndQuality(t, nextPCM[:gotNext], want.nextPCM[:gotNext], dec.SampleRate(), dec.Channels(), "explicit 16k next packet pcm")
-	assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.state, "explicit 16k next packet plc")
-	assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.fargan, "explicit 16k next packet fargan")
+	assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.state, "explicit 16k next packet plc")
+	assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.fargan, "explicit 16k next packet fargan")
 	assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.celt48k, "explicit 16k next packet celt")
 }
 
@@ -3664,12 +3666,12 @@ func TestDecoderExplicitSecondLossThenNextPacket16kMatchesLibopus(t *testing.T) 
 	dec, dred, packetInfo, seedPacket, n := prepareExplicitDREDDecodeParityState16k(t)
 	nextPacket := makeValidMonoCELTPacketForFrameSizeForDREDTest(t, 480)
 
-	pcm0 := make([]float32, dec.maxPacketSamples)
-	if _, err := dec.decodeExplicitDREDFloat(dred, n, pcm0, n); err != nil {
+	pcm0 := make([]float32, dec.dec.MaxPacketSamples())
+	if _, err := dec.DecodeDRED(dred, n, pcm0, n); err != nil {
 		t.Fatalf("decodeExplicitDREDFloat(first) error: %v", err)
 	}
-	pcm1 := make([]float32, dec.maxPacketSamples)
-	if _, err := dec.decodeExplicitDREDFloat(dred, 2*n, pcm1, n); err != nil {
+	pcm1 := make([]float32, dec.dec.MaxPacketSamples())
+	if _, err := dec.DecodeDRED(dred, 2*n, pcm1, n); err != nil {
 		t.Fatalf("decodeExplicitDREDFloat(second) error: %v", err)
 	}
 
@@ -3688,7 +3690,7 @@ func TestDecoderExplicitSecondLossThenNextPacket16kMatchesLibopus(t *testing.T) 
 		t.Fatalf("libopus 16k decoder follow-up ret=%d want >0", want.nextRet)
 	}
 
-	nextPCM := make([]float32, dec.maxPacketSamples)
+	nextPCM := make([]float32, dec.dec.MaxPacketSamples())
 	gotNext, err := dec.Decode(nextPacket, nextPCM)
 	if err != nil {
 		t.Fatalf("Decode(next packet) error: %v", err)
@@ -3698,8 +3700,8 @@ func TestDecoderExplicitSecondLossThenNextPacket16kMatchesLibopus(t *testing.T) 
 	}
 
 	assertDecodedPCMExactAndQuality(t, nextPCM[:gotNext], want.nextPCM[:gotNext], dec.SampleRate(), dec.Channels(), "explicit 16k second-loss next packet pcm")
-	assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.state, "explicit 16k second-loss next packet plc")
-	assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.fargan, "explicit 16k second-loss next packet fargan")
+	assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.state, "explicit 16k second-loss next packet plc")
+	assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.fargan, "explicit 16k second-loss next packet fargan")
 	assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.celt48k, "explicit 16k second-loss next packet celt")
 }
 
@@ -3711,12 +3713,12 @@ func TestDecoderExplicitSecondLossThenNextPacketMatchesLibopus(t *testing.T) {
 	}
 	nextPacket := makeValidMonoCELTPacketForDREDTest(t)
 
-	pcm0 := make([]float32, dec.maxPacketSamples)
-	if _, err := dec.decodeExplicitDREDFloat(dred, n, pcm0, n); err != nil {
+	pcm0 := make([]float32, dec.dec.MaxPacketSamples())
+	if _, err := dec.DecodeDRED(dred, n, pcm0, n); err != nil {
 		t.Fatalf("decodeExplicitDREDFloat(first) error: %v", err)
 	}
-	pcm1 := make([]float32, dec.maxPacketSamples)
-	if _, err := dec.decodeExplicitDREDFloat(dred, 2*n, pcm1, n); err != nil {
+	pcm1 := make([]float32, dec.dec.MaxPacketSamples())
+	if _, err := dec.DecodeDRED(dred, 2*n, pcm1, n); err != nil {
 		t.Fatalf("decodeExplicitDREDFloat(second) error: %v", err)
 	}
 
@@ -3735,7 +3737,7 @@ func TestDecoderExplicitSecondLossThenNextPacketMatchesLibopus(t *testing.T) {
 		t.Fatalf("libopus decoder second-loss follow-up ret=%d want >0", want.nextRet)
 	}
 
-	nextPCM := make([]float32, dec.maxPacketSamples)
+	nextPCM := make([]float32, dec.dec.MaxPacketSamples())
 	gotNext, err := dec.Decode(nextPacket, nextPCM)
 	if err != nil {
 		t.Fatalf("Decode(next packet) after second loss error: %v", err)
@@ -3745,8 +3747,8 @@ func TestDecoderExplicitSecondLossThenNextPacketMatchesLibopus(t *testing.T) {
 	}
 
 	assertDecodedPCMExactAndQuality(t, nextPCM[:gotNext], want.nextPCM[:gotNext], dec.SampleRate(), dec.Channels(), "explicit second-loss next packet pcm")
-	assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.state, "explicit second-loss next packet plc")
-	assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.fargan, "explicit second-loss next packet fargan")
+	assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.state, "explicit second-loss next packet plc")
+	assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.fargan, "explicit second-loss next packet fargan")
 	assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.celt48k, "explicit second-loss next packet celt")
 }
 
@@ -3863,7 +3865,7 @@ func TestDecoderCachedHybridDREDThenNextPacketMatchesLiveSequenceOracle(t *testi
 
 			assertDecodedPCMExactAndQuality(t, pcm[:got], want.step0.pcm[:got], dec.SampleRate(), dec.Channels(), "cached hybrid live-sequence first-loss pcm")
 
-			nextPCM := make([]float32, dec.maxPacketSamples)
+			nextPCM := make([]float32, dec.dec.MaxPacketSamples())
 			gotNext, err := dec.Decode(nextPacket, nextPCM)
 			if err != nil {
 				t.Fatalf("Decode(next hybrid packet) error: %v", err)
@@ -3873,8 +3875,8 @@ func TestDecoderCachedHybridDREDThenNextPacketMatchesLiveSequenceOracle(t *testi
 			}
 
 			assertDecodedPCMExactAndQuality(t, nextPCM[:gotNext], want.next.pcm[:gotNext], dec.SampleRate(), dec.Channels(), "cached hybrid next packet live-sequence pcm")
-			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.next.state, "cached hybrid next packet live-sequence plc")
-			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.next.fargan, "cached hybrid next packet live-sequence fargan")
+			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.next.state, "cached hybrid next packet live-sequence plc")
+			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.next.fargan, "cached hybrid next packet live-sequence fargan")
 			assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.next.celt48k, "cached hybrid next packet live-sequence celt")
 		})
 	}
@@ -3951,7 +3953,7 @@ func TestDecoderCachedHybridSecondLossThenNextPacketMatchesLiveSequenceOracle(t 
 				t.Fatalf("libopus cached hybrid decoder follow-up ret=%d want >0", want.next.ret)
 			}
 
-			pcm0 := make([]float32, dec.maxPacketSamples)
+			pcm0 := make([]float32, dec.dec.MaxPacketSamples())
 			got := decodeCachedCarrierDREDViaExplicit(t, dec, dred, n, pcm0, n)
 			if got != n {
 				t.Fatalf("explicit DRED decode=%d want %d", got, n)
@@ -3959,14 +3961,14 @@ func TestDecoderCachedHybridSecondLossThenNextPacketMatchesLiveSequenceOracle(t 
 
 			assertDecodedPCMExactAndQuality(t, pcm0[:got], want.step0.pcm[:got], dec.SampleRate(), dec.Channels(), "cached hybrid live-sequence warmup pcm")
 
-			pcm1 := make([]float32, dec.maxPacketSamples)
+			pcm1 := make([]float32, dec.dec.MaxPacketSamples())
 			got = decodeCachedCarrierDREDViaExplicit(t, dec, dred, 2*n, pcm1, n)
 			if got != n {
 				t.Fatalf("explicit DRED decode=%d want %d", got, n)
 			}
 			assertDecodedPCMExactAndQuality(t, pcm1[:got], want.step1.pcm[:got], dec.SampleRate(), dec.Channels(), "cached hybrid live-sequence second-loss pcm")
 
-			nextPCM := make([]float32, dec.maxPacketSamples)
+			nextPCM := make([]float32, dec.dec.MaxPacketSamples())
 			gotNext, err := dec.Decode(nextPacket, nextPCM)
 			if err != nil {
 				t.Fatalf("Decode(next hybrid packet) error: %v", err)
@@ -3976,8 +3978,8 @@ func TestDecoderCachedHybridSecondLossThenNextPacketMatchesLiveSequenceOracle(t 
 			}
 
 			assertDecodedPCMExactAndQuality(t, nextPCM[:gotNext], want.next.pcm[:gotNext], dec.SampleRate(), dec.Channels(), "cached hybrid second-loss next packet live-sequence pcm")
-			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.next.state, "cached hybrid second-loss next packet live-sequence plc")
-			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.next.fargan, "cached hybrid second-loss next packet live-sequence fargan")
+			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.next.state, "cached hybrid second-loss next packet live-sequence plc")
+			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.next.fargan, "cached hybrid second-loss next packet live-sequence fargan")
 			assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.next.celt48k, "cached hybrid second-loss next packet live-sequence celt")
 		})
 	}
@@ -4032,8 +4034,8 @@ func TestDecoderCachedHybridDRED16kDecodeMatrixMatchesLiveSequenceOracle(t *test
 			}
 
 			assertDecodedPCMExactAndQuality(t, pcm[:got], want.step0.pcm[:got], dec.SampleRate(), dec.Channels(), "16k cached hybrid first-loss live-sequence pcm")
-			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.step0.state, "16k cached hybrid first-loss live-sequence plc")
-			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.step0.fargan, "16k cached hybrid first-loss live-sequence fargan")
+			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.step0.state, "16k cached hybrid first-loss live-sequence plc")
+			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.step0.fargan, "16k cached hybrid first-loss live-sequence fargan")
 			assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.step0.celt48k, "16k cached hybrid first-loss live-sequence celt")
 		})
 	}
@@ -4077,8 +4079,8 @@ func TestDecoderCachedHybridDREDAPIRateDecodeMatrixMatchesLiveSequenceOracle(t *
 			}
 
 			assertDecodedPCMExactAndQuality(t, pcm[:got], want.step0.pcm[:got], dec.SampleRate(), dec.Channels(), "API-rate cached hybrid first-loss live-sequence pcm")
-			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.step0.state, "API-rate cached hybrid first-loss live-sequence plc")
-			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.step0.fargan, "API-rate cached hybrid first-loss live-sequence fargan")
+			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.step0.state, "API-rate cached hybrid first-loss live-sequence plc")
+			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.step0.fargan, "API-rate cached hybrid first-loss live-sequence fargan")
 			assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.step0.celt48k, "API-rate cached hybrid first-loss live-sequence celt")
 		})
 	}
@@ -4128,7 +4130,7 @@ func TestDecoderCachedHybridDREDAPIRateThenNextPacketMatchesLiveSequenceOracle(t
 
 			assertDecodedPCMExactAndQuality(t, pcm[:got], want.step0.pcm[:got], dec.SampleRate(), dec.Channels(), "API-rate cached hybrid live-sequence first-loss pcm")
 
-			nextPCM := make([]float32, dec.maxPacketSamples)
+			nextPCM := make([]float32, dec.dec.MaxPacketSamples())
 			gotNext, err := dec.Decode(nextPacket, nextPCM)
 			if err != nil {
 				t.Fatalf("Decode(next hybrid packet) error: %v", err)
@@ -4138,8 +4140,8 @@ func TestDecoderCachedHybridDREDAPIRateThenNextPacketMatchesLiveSequenceOracle(t
 			}
 
 			assertDecodedPCMExactAndQuality(t, nextPCM[:gotNext], want.next.pcm[:gotNext], dec.SampleRate(), dec.Channels(), "API-rate cached hybrid next packet live-sequence pcm")
-			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.next.state, "API-rate cached hybrid next packet live-sequence plc")
-			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.next.fargan, "API-rate cached hybrid next packet live-sequence fargan")
+			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.next.state, "API-rate cached hybrid next packet live-sequence plc")
+			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.next.fargan, "API-rate cached hybrid next packet live-sequence fargan")
 			assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.next.celt48k, "API-rate cached hybrid next packet live-sequence celt")
 		})
 	}
@@ -4185,8 +4187,8 @@ func TestDecoderCachedHybridDREDAPIRateSecondLossMatchesLiveSequenceOracle(t *te
 				t.Fatalf("explicit DRED decode=%d want %d", got, n)
 			}
 			assertDecodedPCMExactAndQuality(t, pcm0[:got], want.step0.pcm[:got], dec.SampleRate(), dec.Channels(), "API-rate cached hybrid warmup live-sequence pcm")
-			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.step0.state, "API-rate cached hybrid warmup live-sequence plc")
-			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.step0.fargan, "API-rate cached hybrid warmup live-sequence fargan")
+			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.step0.state, "API-rate cached hybrid warmup live-sequence plc")
+			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.step0.fargan, "API-rate cached hybrid warmup live-sequence fargan")
 			assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.step0.celt48k, "API-rate cached hybrid warmup live-sequence celt")
 
 			pcm1 := make([]float32, n*dec.Channels())
@@ -4195,8 +4197,8 @@ func TestDecoderCachedHybridDREDAPIRateSecondLossMatchesLiveSequenceOracle(t *te
 				t.Fatalf("explicit DRED decode=%d want %d", got, n)
 			}
 			assertDecodedPCMExactAndQuality(t, pcm1[:got], want.step1.pcm[:got], dec.SampleRate(), dec.Channels(), "API-rate cached hybrid second-loss live-sequence pcm")
-			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.step1.state, "API-rate cached hybrid second-loss live-sequence plc")
-			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.step1.fargan, "API-rate cached hybrid second-loss live-sequence fargan")
+			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.step1.state, "API-rate cached hybrid second-loss live-sequence plc")
+			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.step1.fargan, "API-rate cached hybrid second-loss live-sequence fargan")
 			assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.step1.celt48k, "API-rate cached hybrid second-loss live-sequence celt")
 		})
 	}
@@ -4255,7 +4257,7 @@ func TestDecoderCachedHybridDREDAPIRateSecondLossThenNextPacketMatchesLiveSequen
 			}
 			assertDecodedPCMExactAndQuality(t, pcm1[:got], want.step1.pcm[:got], dec.SampleRate(), dec.Channels(), "API-rate cached hybrid live-sequence second-loss pcm")
 
-			nextPCM := make([]float32, dec.maxPacketSamples)
+			nextPCM := make([]float32, dec.dec.MaxPacketSamples())
 			gotNext, err := dec.Decode(nextPacket, nextPCM)
 			if err != nil {
 				t.Fatalf("Decode(next hybrid packet) error: %v", err)
@@ -4265,8 +4267,8 @@ func TestDecoderCachedHybridDREDAPIRateSecondLossThenNextPacketMatchesLiveSequen
 			}
 
 			assertDecodedPCMExactAndQuality(t, nextPCM[:gotNext], want.next.pcm[:gotNext], dec.SampleRate(), dec.Channels(), "API-rate cached hybrid second-loss next packet live-sequence pcm")
-			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.next.state, "API-rate cached hybrid second-loss next packet live-sequence plc")
-			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.next.fargan, "API-rate cached hybrid second-loss next packet live-sequence fargan")
+			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.next.state, "API-rate cached hybrid second-loss next packet live-sequence plc")
+			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.next.fargan, "API-rate cached hybrid second-loss next packet live-sequence fargan")
 			assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.next.celt48k, "API-rate cached hybrid second-loss next packet live-sequence celt")
 		})
 	}
@@ -4327,7 +4329,7 @@ func TestDecoderCachedHybridDRED16kThenNextPacketMatchesLiveSequenceOracle(t *te
 
 			assertDecodedPCMExactAndQuality(t, pcm[:got], want.step0.pcm[:got], dec.SampleRate(), dec.Channels(), "16k cached hybrid live-sequence first-loss pcm")
 
-			nextPCM := make([]float32, dec.maxPacketSamples)
+			nextPCM := make([]float32, dec.dec.MaxPacketSamples())
 			gotNext, err := dec.Decode(nextPacket, nextPCM)
 			if err != nil {
 				t.Fatalf("Decode(next hybrid packet) error: %v", err)
@@ -4337,8 +4339,8 @@ func TestDecoderCachedHybridDRED16kThenNextPacketMatchesLiveSequenceOracle(t *te
 			}
 
 			assertDecodedPCMExactAndQuality(t, nextPCM[:gotNext], want.next.pcm[:gotNext], dec.SampleRate(), dec.Channels(), "16k cached hybrid next packet live-sequence pcm")
-			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.next.state, "16k cached hybrid next packet live-sequence plc")
-			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.next.fargan, "16k cached hybrid next packet live-sequence fargan")
+			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.next.state, "16k cached hybrid next packet live-sequence plc")
+			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.next.fargan, "16k cached hybrid next packet live-sequence fargan")
 			assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.next.celt48k, "16k cached hybrid next packet live-sequence celt")
 		})
 	}
@@ -4395,8 +4397,8 @@ func TestDecoderCachedHybridDRED16kSecondLossMatchesLiveSequenceOracle(t *testin
 				t.Fatalf("explicit DRED decode=%d want %d", got, n)
 			}
 			assertDecodedPCMExactAndQuality(t, pcm0[:got], want.step0.pcm[:got], dec.SampleRate(), dec.Channels(), "16k cached hybrid warmup live-sequence pcm")
-			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.step0.state, "16k cached hybrid warmup live-sequence plc")
-			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.step0.fargan, "16k cached hybrid warmup live-sequence fargan")
+			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.step0.state, "16k cached hybrid warmup live-sequence plc")
+			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.step0.fargan, "16k cached hybrid warmup live-sequence fargan")
 			assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.step0.celt48k, "16k cached hybrid warmup live-sequence celt")
 
 			pcm1 := make([]float32, n*dec.Channels())
@@ -4405,8 +4407,8 @@ func TestDecoderCachedHybridDRED16kSecondLossMatchesLiveSequenceOracle(t *testin
 				t.Fatalf("explicit DRED decode=%d want %d", got, n)
 			}
 			assertDecodedPCMExactAndQuality(t, pcm1[:got], want.step1.pcm[:got], dec.SampleRate(), dec.Channels(), "16k cached hybrid second-loss live-sequence pcm")
-			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.step1.state, "16k cached hybrid second-loss live-sequence plc")
-			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.step1.fargan, "16k cached hybrid second-loss live-sequence fargan")
+			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.step1.state, "16k cached hybrid second-loss live-sequence plc")
+			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.step1.fargan, "16k cached hybrid second-loss live-sequence fargan")
 			assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.step1.celt48k, "16k cached hybrid second-loss live-sequence celt")
 		})
 	}
@@ -4476,7 +4478,7 @@ func TestDecoderCachedHybridDRED16kSecondLossThenNextPacketMatchesLiveSequenceOr
 			}
 			assertDecodedPCMExactAndQuality(t, pcm1[:got], want.step1.pcm[:got], dec.SampleRate(), dec.Channels(), "16k cached hybrid live-sequence second-loss pcm")
 
-			nextPCM := make([]float32, dec.maxPacketSamples)
+			nextPCM := make([]float32, dec.dec.MaxPacketSamples())
 			gotNext, err := dec.Decode(nextPacket, nextPCM)
 			if err != nil {
 				t.Fatalf("Decode(next hybrid packet) error: %v", err)
@@ -4486,8 +4488,8 @@ func TestDecoderCachedHybridDRED16kSecondLossThenNextPacketMatchesLiveSequenceOr
 			}
 
 			assertDecodedPCMExactAndQuality(t, nextPCM[:gotNext], want.next.pcm[:gotNext], dec.SampleRate(), dec.Channels(), "16k cached hybrid second-loss next packet live-sequence pcm")
-			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.next.state, "16k cached hybrid second-loss next packet live-sequence plc")
-			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.next.fargan, "16k cached hybrid second-loss next packet live-sequence fargan")
+			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.next.state, "16k cached hybrid second-loss next packet live-sequence plc")
+			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.next.fargan, "16k cached hybrid second-loss next packet live-sequence fargan")
 			assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.next.celt48k, "16k cached hybrid second-loss next packet live-sequence celt")
 		})
 	}
@@ -4526,8 +4528,8 @@ func TestDecoderExplicitHybridDREDDecodeMatrixMatchesLibopus(t *testing.T) {
 				t.Fatalf("libopus hybrid decoder DRED decode ret=%d want %d", want.ret, n)
 			}
 
-			pcm := make([]float32, dec.maxPacketSamples)
-			got, err := dec.decodeExplicitDREDFloat(dred, n, pcm, n)
+			pcm := make([]float32, dec.dec.MaxPacketSamples())
+			got, err := dec.DecodeDRED(dred, n, pcm, n)
 			if err != nil {
 				t.Fatalf("decodeExplicitDREDFloat error: %v", err)
 			}
@@ -4536,8 +4538,8 @@ func TestDecoderExplicitHybridDREDDecodeMatrixMatchesLibopus(t *testing.T) {
 			}
 
 			assertDecodedPCMExactAndQuality(t, pcm[:got], want.pcm[:got], dec.SampleRate(), dec.Channels(), "hybrid explicit libopus pcm")
-			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.state, "hybrid explicit libopus plc")
-			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.fargan, "hybrid explicit libopus fargan")
+			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.state, "hybrid explicit libopus plc")
+			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.fargan, "hybrid explicit libopus fargan")
 			assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.celt48k, "hybrid explicit libopus celt")
 		})
 	}
@@ -4580,8 +4582,8 @@ func TestDecoderExplicitHybridDREDDecode16kMatrixMatchesLibopus(t *testing.T) {
 				t.Fatalf("libopus 16k hybrid decoder DRED decode ret=%d want %d", want.ret, n)
 			}
 
-			pcm := make([]float32, dec.maxPacketSamples)
-			got, err := dec.decodeExplicitDREDFloat(dred, n, pcm, n)
+			pcm := make([]float32, dec.dec.MaxPacketSamples())
+			got, err := dec.DecodeDRED(dred, n, pcm, n)
 			if err != nil {
 				t.Fatalf("decodeExplicitDREDFloat error: %v", err)
 			}
@@ -4590,8 +4592,8 @@ func TestDecoderExplicitHybridDREDDecode16kMatrixMatchesLibopus(t *testing.T) {
 			}
 
 			assertDecodedPCMExactAndQuality(t, pcm[:got], want.pcm[:got], dec.SampleRate(), dec.Channels(), "16k hybrid explicit libopus pcm")
-			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.state, "16k hybrid explicit libopus plc")
-			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.fargan, "16k hybrid explicit libopus fargan")
+			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.state, "16k hybrid explicit libopus plc")
+			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.fargan, "16k hybrid explicit libopus fargan")
 			assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.celt48k, "16k hybrid explicit libopus celt")
 		})
 	}
@@ -4623,8 +4625,8 @@ func TestDecoderExplicitHybridDREDDecodeAPIRateMatrixMatchesLibopus(t *testing.T
 				t.Fatalf("libopus %d Hz hybrid decoder DRED decode ret=%d want %d", tc.sampleRate, want.ret, n)
 			}
 
-			pcm := make([]float32, dec.maxPacketSamples)
-			got, err := dec.decodeExplicitDREDFloat(dred, n, pcm, n)
+			pcm := make([]float32, dec.dec.MaxPacketSamples())
+			got, err := dec.DecodeDRED(dred, n, pcm, n)
 			if err != nil {
 				t.Fatalf("decodeExplicitDREDFloat error: %v", err)
 			}
@@ -4633,8 +4635,8 @@ func TestDecoderExplicitHybridDREDDecodeAPIRateMatrixMatchesLibopus(t *testing.T
 			}
 
 			assertDecodedPCMExactAndQuality(t, pcm[:got], want.pcm[:got], dec.SampleRate(), dec.Channels(), "API-rate hybrid explicit libopus pcm")
-			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.state, "API-rate hybrid explicit libopus plc")
-			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.fargan, "API-rate hybrid explicit libopus fargan")
+			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.state, "API-rate hybrid explicit libopus plc")
+			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.fargan, "API-rate hybrid explicit libopus fargan")
 			assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.celt48k, "API-rate hybrid explicit libopus celt")
 		})
 	}
@@ -4651,8 +4653,8 @@ func TestDecoderExplicitHybridDREDDecodeThenNextPacketAPIRateMatchesLibopus(t *t
 			})
 			nextPacket := makeValidMonoHybridPacketForFrameSizeBandwidthForDREDTest(t, tc.frameSize, tc.bandwidth)
 
-			lossPCM := make([]float32, dec.maxPacketSamples)
-			if _, err := dec.decodeExplicitDREDFloat(dred, n, lossPCM, n); err != nil {
+			lossPCM := make([]float32, dec.dec.MaxPacketSamples())
+			if _, err := dec.DecodeDRED(dred, n, lossPCM, n); err != nil {
 				t.Fatalf("decodeExplicitDREDFloat(first) error: %v", err)
 			}
 
@@ -4668,7 +4670,7 @@ func TestDecoderExplicitHybridDREDDecodeThenNextPacketAPIRateMatchesLibopus(t *t
 				t.Fatalf("libopus %d Hz hybrid decoder follow-up ret=%d want >0", tc.sampleRate, want.nextRet)
 			}
 
-			nextPCM := make([]float32, dec.maxPacketSamples)
+			nextPCM := make([]float32, dec.dec.MaxPacketSamples())
 			gotNext, err := dec.Decode(nextPacket, nextPCM)
 			if err != nil {
 				t.Fatalf("Decode(next hybrid packet) error: %v", err)
@@ -4678,8 +4680,8 @@ func TestDecoderExplicitHybridDREDDecodeThenNextPacketAPIRateMatchesLibopus(t *t
 			}
 
 			assertDecodedPCMExactAndQuality(t, nextPCM[:gotNext], want.nextPCM[:gotNext], dec.SampleRate(), dec.Channels(), "API-rate hybrid explicit next packet pcm")
-			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.state, "API-rate hybrid explicit next packet plc")
-			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.fargan, "API-rate hybrid explicit next packet fargan")
+			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.state, "API-rate hybrid explicit next packet plc")
+			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.fargan, "API-rate hybrid explicit next packet fargan")
 			assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.celt48k, "API-rate hybrid explicit next packet celt")
 		})
 	}
@@ -4695,8 +4697,8 @@ func TestDecoderExplicitHybridDREDDecodeSecondLossAPIRateMatrixMatchesLibopus(t 
 				Bandwidth: tc.bandwidth,
 			})
 
-			pcm0 := make([]float32, dec.maxPacketSamples)
-			if _, err := dec.decodeExplicitDREDFloat(dred, n, pcm0, n); err != nil {
+			pcm0 := make([]float32, dec.dec.MaxPacketSamples())
+			if _, err := dec.DecodeDRED(dred, n, pcm0, n); err != nil {
 				t.Fatalf("decodeExplicitDREDFloat(first) error: %v", err)
 			}
 
@@ -4712,8 +4714,8 @@ func TestDecoderExplicitHybridDREDDecodeSecondLossAPIRateMatrixMatchesLibopus(t 
 				t.Fatalf("libopus %d Hz hybrid decoder DRED second ret=%d want %d", tc.sampleRate, want.ret, n)
 			}
 
-			pcm1 := make([]float32, dec.maxPacketSamples)
-			got, err := dec.decodeExplicitDREDFloat(dred, 2*n, pcm1, n)
+			pcm1 := make([]float32, dec.dec.MaxPacketSamples())
+			got, err := dec.DecodeDRED(dred, 2*n, pcm1, n)
 			if err != nil {
 				t.Fatalf("decodeExplicitDREDFloat(second) error: %v", err)
 			}
@@ -4722,8 +4724,8 @@ func TestDecoderExplicitHybridDREDDecodeSecondLossAPIRateMatrixMatchesLibopus(t 
 			}
 
 			assertDecodedPCMExactAndQuality(t, pcm1[:got], want.pcm[:got], dec.SampleRate(), dec.Channels(), "API-rate hybrid explicit second loss pcm")
-			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.state, "API-rate hybrid explicit second loss plc")
-			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.fargan, "API-rate hybrid explicit second loss fargan")
+			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.state, "API-rate hybrid explicit second loss plc")
+			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.fargan, "API-rate hybrid explicit second loss fargan")
 			assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.celt48k, "API-rate hybrid explicit second loss celt")
 		})
 	}
@@ -4740,12 +4742,12 @@ func TestDecoderExplicitHybridDREDDecodeSecondLossThenNextPacketAPIRateMatrixMat
 			})
 			nextPacket := makeValidMonoHybridPacketForFrameSizeBandwidthForDREDTest(t, tc.frameSize, tc.bandwidth)
 
-			pcm0 := make([]float32, dec.maxPacketSamples)
-			if _, err := dec.decodeExplicitDREDFloat(dred, n, pcm0, n); err != nil {
+			pcm0 := make([]float32, dec.dec.MaxPacketSamples())
+			if _, err := dec.DecodeDRED(dred, n, pcm0, n); err != nil {
 				t.Fatalf("decodeExplicitDREDFloat(first) error: %v", err)
 			}
-			pcm1 := make([]float32, dec.maxPacketSamples)
-			if _, err := dec.decodeExplicitDREDFloat(dred, 2*n, pcm1, n); err != nil {
+			pcm1 := make([]float32, dec.dec.MaxPacketSamples())
+			if _, err := dec.DecodeDRED(dred, 2*n, pcm1, n); err != nil {
 				t.Fatalf("decodeExplicitDREDFloat(second) error: %v", err)
 			}
 
@@ -4764,7 +4766,7 @@ func TestDecoderExplicitHybridDREDDecodeSecondLossThenNextPacketAPIRateMatrixMat
 				t.Fatalf("libopus %d Hz hybrid decoder second-loss follow-up ret=%d want >0", tc.sampleRate, want.nextRet)
 			}
 
-			nextPCM := make([]float32, dec.maxPacketSamples)
+			nextPCM := make([]float32, dec.dec.MaxPacketSamples())
 			gotNext, err := dec.Decode(nextPacket, nextPCM)
 			if err != nil {
 				t.Fatalf("Decode(next hybrid packet) after second loss error: %v", err)
@@ -4774,8 +4776,8 @@ func TestDecoderExplicitHybridDREDDecodeSecondLossThenNextPacketAPIRateMatrixMat
 			}
 
 			assertDecodedPCMExactAndQuality(t, nextPCM[:gotNext], want.nextPCM[:gotNext], dec.SampleRate(), dec.Channels(), "API-rate hybrid explicit second-loss follow-up pcm")
-			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.state, "API-rate hybrid explicit second-loss follow-up plc")
-			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.fargan, "API-rate hybrid explicit second-loss follow-up fargan")
+			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.state, "API-rate hybrid explicit second-loss follow-up plc")
+			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.fargan, "API-rate hybrid explicit second-loss follow-up fargan")
 			assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.celt48k, "API-rate hybrid explicit second-loss follow-up celt")
 		})
 	}
@@ -4803,8 +4805,8 @@ func TestDecoderExplicitHybridDREDDecodeThenNextPacketMatchesLibopus(t *testing.
 			})
 			nextPacket := makeValidMonoHybridPacketForFrameSizeBandwidthForDREDTest(t, tc.frameSize, tc.bandwidth)
 
-			lossPCM := make([]float32, dec.maxPacketSamples)
-			if _, err := dec.decodeExplicitDREDFloat(dred, n, lossPCM, n); err != nil {
+			lossPCM := make([]float32, dec.dec.MaxPacketSamples())
+			if _, err := dec.DecodeDRED(dred, n, lossPCM, n); err != nil {
 				t.Fatalf("decodeExplicitDREDFloat(first) error: %v", err)
 			}
 
@@ -4820,7 +4822,7 @@ func TestDecoderExplicitHybridDREDDecodeThenNextPacketMatchesLibopus(t *testing.
 				t.Fatalf("libopus hybrid decoder follow-up ret=%d want >0", want.nextRet)
 			}
 
-			nextPCM := make([]float32, dec.maxPacketSamples)
+			nextPCM := make([]float32, dec.dec.MaxPacketSamples())
 			gotNext, err := dec.Decode(nextPacket, nextPCM)
 			if err != nil {
 				t.Fatalf("Decode(next hybrid packet) error: %v", err)
@@ -4830,8 +4832,8 @@ func TestDecoderExplicitHybridDREDDecodeThenNextPacketMatchesLibopus(t *testing.
 			}
 
 			assertDecodedPCMExactAndQuality(t, nextPCM[:gotNext], want.nextPCM[:gotNext], dec.SampleRate(), dec.Channels(), "hybrid explicit next packet pcm")
-			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.state, "hybrid explicit next packet plc")
-			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.fargan, "hybrid explicit next packet fargan")
+			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.state, "hybrid explicit next packet plc")
+			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.fargan, "hybrid explicit next packet fargan")
 			assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.celt48k, "hybrid explicit next packet celt")
 		})
 	}
@@ -4859,8 +4861,8 @@ func TestDecoderExplicitHybridDREDDecodeThenNextPacket16kMatchesLibopus(t *testi
 			})
 			nextPacket := makeValidMonoHybridPacketForFrameSizeBandwidthForDREDTest(t, tc.frameSize, tc.bandwidth)
 
-			lossPCM := make([]float32, dec.maxPacketSamples)
-			if _, err := dec.decodeExplicitDREDFloat(dred, n, lossPCM, n); err != nil {
+			lossPCM := make([]float32, dec.dec.MaxPacketSamples())
+			if _, err := dec.DecodeDRED(dred, n, lossPCM, n); err != nil {
 				t.Fatalf("decodeExplicitDREDFloat(first) error: %v", err)
 			}
 
@@ -4876,7 +4878,7 @@ func TestDecoderExplicitHybridDREDDecodeThenNextPacket16kMatchesLibopus(t *testi
 				t.Fatalf("libopus 16k hybrid decoder follow-up ret=%d want >0", want.nextRet)
 			}
 
-			nextPCM := make([]float32, dec.maxPacketSamples)
+			nextPCM := make([]float32, dec.dec.MaxPacketSamples())
 			gotNext, err := dec.Decode(nextPacket, nextPCM)
 			if err != nil {
 				t.Fatalf("Decode(next hybrid packet) error: %v", err)
@@ -4886,8 +4888,8 @@ func TestDecoderExplicitHybridDREDDecodeThenNextPacket16kMatchesLibopus(t *testi
 			}
 
 			assertDecodedPCMExactAndQuality(t, nextPCM[:gotNext], want.nextPCM[:gotNext], dec.SampleRate(), dec.Channels(), "16k hybrid explicit next packet pcm")
-			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.state, "16k hybrid explicit next packet plc")
-			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.fargan, "16k hybrid explicit next packet fargan")
+			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.state, "16k hybrid explicit next packet plc")
+			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.fargan, "16k hybrid explicit next packet fargan")
 			assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.celt48k, "16k hybrid explicit next packet celt")
 		})
 	}
@@ -4914,8 +4916,8 @@ func TestDecoderExplicitHybridDREDDecodeSecondLossMatrixMatchesLibopus(t *testin
 				Bandwidth: tc.bandwidth,
 			})
 
-			pcm0 := make([]float32, dec.maxPacketSamples)
-			if _, err := dec.decodeExplicitDREDFloat(dred, n, pcm0, n); err != nil {
+			pcm0 := make([]float32, dec.dec.MaxPacketSamples())
+			if _, err := dec.DecodeDRED(dred, n, pcm0, n); err != nil {
 				t.Fatalf("decodeExplicitDREDFloat(first) error: %v", err)
 			}
 
@@ -4931,8 +4933,8 @@ func TestDecoderExplicitHybridDREDDecodeSecondLossMatrixMatchesLibopus(t *testin
 				t.Fatalf("libopus hybrid decoder DRED second ret=%d want %d", want.ret, n)
 			}
 
-			pcm1 := make([]float32, dec.maxPacketSamples)
-			got, err := dec.decodeExplicitDREDFloat(dred, 2*n, pcm1, n)
+			pcm1 := make([]float32, dec.dec.MaxPacketSamples())
+			got, err := dec.DecodeDRED(dred, 2*n, pcm1, n)
 			if err != nil {
 				t.Fatalf("decodeExplicitDREDFloat(second) error: %v", err)
 			}
@@ -4941,8 +4943,8 @@ func TestDecoderExplicitHybridDREDDecodeSecondLossMatrixMatchesLibopus(t *testin
 			}
 
 			assertDecodedPCMExactAndQuality(t, pcm1[:got], want.pcm[:got], dec.SampleRate(), dec.Channels(), "hybrid explicit second loss pcm")
-			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.state, "hybrid explicit second loss plc")
-			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.fargan, "hybrid explicit second loss fargan")
+			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.state, "hybrid explicit second loss plc")
+			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.fargan, "hybrid explicit second loss fargan")
 			assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.celt48k, "hybrid explicit second loss celt")
 		})
 	}
@@ -4969,8 +4971,8 @@ func TestDecoderExplicitHybridDREDDecodeSecondLoss16kMatrixMatchesLibopus(t *tes
 				Bandwidth: tc.bandwidth,
 			})
 
-			pcm0 := make([]float32, dec.maxPacketSamples)
-			if _, err := dec.decodeExplicitDREDFloat(dred, n, pcm0, n); err != nil {
+			pcm0 := make([]float32, dec.dec.MaxPacketSamples())
+			if _, err := dec.DecodeDRED(dred, n, pcm0, n); err != nil {
 				t.Fatalf("decodeExplicitDREDFloat(first) error: %v", err)
 			}
 
@@ -4986,8 +4988,8 @@ func TestDecoderExplicitHybridDREDDecodeSecondLoss16kMatrixMatchesLibopus(t *tes
 				t.Fatalf("libopus 16k hybrid decoder DRED second ret=%d want %d", want.ret, n)
 			}
 
-			pcm1 := make([]float32, dec.maxPacketSamples)
-			got, err := dec.decodeExplicitDREDFloat(dred, 2*n, pcm1, n)
+			pcm1 := make([]float32, dec.dec.MaxPacketSamples())
+			got, err := dec.DecodeDRED(dred, 2*n, pcm1, n)
 			if err != nil {
 				t.Fatalf("decodeExplicitDREDFloat(second) error: %v", err)
 			}
@@ -4996,8 +4998,8 @@ func TestDecoderExplicitHybridDREDDecodeSecondLoss16kMatrixMatchesLibopus(t *tes
 			}
 
 			assertDecodedPCMExactAndQuality(t, pcm1[:got], want.pcm[:got], dec.SampleRate(), dec.Channels(), "16k hybrid explicit second loss pcm")
-			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.state, "16k hybrid explicit second loss plc")
-			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.fargan, "16k hybrid explicit second loss fargan")
+			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.state, "16k hybrid explicit second loss plc")
+			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.fargan, "16k hybrid explicit second loss fargan")
 			assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.celt48k, "16k hybrid explicit second loss celt")
 		})
 	}
@@ -5025,12 +5027,12 @@ func TestDecoderExplicitHybridDREDDecodeSecondLossThenNextPacketMatrixMatchesLib
 			})
 			nextPacket := makeValidMonoHybridPacketForFrameSizeBandwidthForDREDTest(t, tc.frameSize, tc.bandwidth)
 
-			pcm0 := make([]float32, dec.maxPacketSamples)
-			if _, err := dec.decodeExplicitDREDFloat(dred, n, pcm0, n); err != nil {
+			pcm0 := make([]float32, dec.dec.MaxPacketSamples())
+			if _, err := dec.DecodeDRED(dred, n, pcm0, n); err != nil {
 				t.Fatalf("decodeExplicitDREDFloat(first) error: %v", err)
 			}
-			pcm1 := make([]float32, dec.maxPacketSamples)
-			if _, err := dec.decodeExplicitDREDFloat(dred, 2*n, pcm1, n); err != nil {
+			pcm1 := make([]float32, dec.dec.MaxPacketSamples())
+			if _, err := dec.DecodeDRED(dred, 2*n, pcm1, n); err != nil {
 				t.Fatalf("decodeExplicitDREDFloat(second) error: %v", err)
 			}
 
@@ -5049,7 +5051,7 @@ func TestDecoderExplicitHybridDREDDecodeSecondLossThenNextPacketMatrixMatchesLib
 				t.Fatalf("libopus hybrid decoder second-loss follow-up ret=%d want >0", want.nextRet)
 			}
 
-			nextPCM := make([]float32, dec.maxPacketSamples)
+			nextPCM := make([]float32, dec.dec.MaxPacketSamples())
 			gotNext, err := dec.Decode(nextPacket, nextPCM)
 			if err != nil {
 				t.Fatalf("Decode(next hybrid packet) after second loss error: %v", err)
@@ -5059,8 +5061,8 @@ func TestDecoderExplicitHybridDREDDecodeSecondLossThenNextPacketMatrixMatchesLib
 			}
 
 			assertDecodedPCMExactAndQuality(t, nextPCM[:gotNext], want.nextPCM[:gotNext], dec.SampleRate(), dec.Channels(), "hybrid explicit second-loss follow-up pcm")
-			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.state, "hybrid explicit second-loss follow-up plc")
-			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.fargan, "hybrid explicit second-loss follow-up fargan")
+			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.state, "hybrid explicit second-loss follow-up plc")
+			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.fargan, "hybrid explicit second-loss follow-up fargan")
 			assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.celt48k, "hybrid explicit second-loss follow-up celt")
 		})
 	}
@@ -5088,12 +5090,12 @@ func TestDecoderExplicitHybridDREDDecodeSecondLossThenNextPacket16kMatrixMatches
 			})
 			nextPacket := makeValidMonoHybridPacketForFrameSizeBandwidthForDREDTest(t, tc.frameSize, tc.bandwidth)
 
-			pcm0 := make([]float32, dec.maxPacketSamples)
-			if _, err := dec.decodeExplicitDREDFloat(dred, n, pcm0, n); err != nil {
+			pcm0 := make([]float32, dec.dec.MaxPacketSamples())
+			if _, err := dec.DecodeDRED(dred, n, pcm0, n); err != nil {
 				t.Fatalf("decodeExplicitDREDFloat(first) error: %v", err)
 			}
-			pcm1 := make([]float32, dec.maxPacketSamples)
-			if _, err := dec.decodeExplicitDREDFloat(dred, 2*n, pcm1, n); err != nil {
+			pcm1 := make([]float32, dec.dec.MaxPacketSamples())
+			if _, err := dec.DecodeDRED(dred, 2*n, pcm1, n); err != nil {
 				t.Fatalf("decodeExplicitDREDFloat(second) error: %v", err)
 			}
 
@@ -5112,7 +5114,7 @@ func TestDecoderExplicitHybridDREDDecodeSecondLossThenNextPacket16kMatrixMatches
 				t.Fatalf("libopus 16k hybrid decoder second-loss follow-up ret=%d want >0", want.nextRet)
 			}
 
-			nextPCM := make([]float32, dec.maxPacketSamples)
+			nextPCM := make([]float32, dec.dec.MaxPacketSamples())
 			gotNext, err := dec.Decode(nextPacket, nextPCM)
 			if err != nil {
 				t.Fatalf("Decode(next hybrid packet) after second loss error: %v", err)
@@ -5122,8 +5124,8 @@ func TestDecoderExplicitHybridDREDDecodeSecondLossThenNextPacket16kMatrixMatches
 			}
 
 			assertDecodedPCMExactAndQuality(t, nextPCM[:gotNext], want.nextPCM[:gotNext], dec.SampleRate(), dec.Channels(), "16k hybrid explicit second-loss follow-up pcm")
-			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.state, "16k hybrid explicit second-loss follow-up plc")
-			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.fargan, "16k hybrid explicit second-loss follow-up fargan")
+			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.state, "16k hybrid explicit second-loss follow-up plc")
+			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.fargan, "16k hybrid explicit second-loss follow-up fargan")
 			assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.celt48k, "16k hybrid explicit second-loss follow-up celt")
 		})
 	}
@@ -5174,8 +5176,8 @@ func TestDecoderExplicitStereoHybridDRED16kDecodeMatchesLibopus(t *testing.T) {
 		t.Fatalf("libopus decoder stereo Hybrid 16k DRED decode channels=%d want 2", want.channels)
 	}
 
-	pcm := make([]float32, dec.maxPacketSamples*int(dec.Channels()))
-	got, err := dec.decodeExplicitDREDFloat(dred, n, pcm, n)
+	pcm := make([]float32, dec.dec.MaxPacketSamples()*int(dec.Channels()))
+	got, err := dec.DecodeDRED(dred, n, pcm, n)
 	if err != nil {
 		t.Fatalf("decodeExplicitDREDFloat error: %v", err)
 	}
@@ -5193,8 +5195,8 @@ func TestDecoderExplicitStereoHybridDRED16kDecodeMatchesLibopus(t *testing.T) {
 		}
 	}
 
-	assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.state, "explicit stereo Hybrid 16k libopus plc")
-	assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.fargan, "explicit stereo Hybrid 16k libopus fargan")
+	assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.state, "explicit stereo Hybrid 16k libopus plc")
+	assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.fargan, "explicit stereo Hybrid 16k libopus fargan")
 	assertDecodedPCMExactAndQuality(t, pcm[:n*dec.Channels()], want.pcm[:n*dec.Channels()], dec.SampleRate(), dec.Channels(), "explicit stereo Hybrid 16k libopus pcm")
 }
 
@@ -5229,8 +5231,8 @@ func TestDecoderExplicit16kHybridDREDDecodeMatrixMatchesLibopus(t *testing.T) {
 				t.Fatalf("libopus 16k hybrid decoder DRED decode ret=%d want %d", want.ret, n)
 			}
 
-			pcm := make([]float32, dec.maxPacketSamples)
-			got, err := dec.decodeExplicitDREDFloat(dred, n, pcm, n)
+			pcm := make([]float32, dec.dec.MaxPacketSamples())
+			got, err := dec.DecodeDRED(dred, n, pcm, n)
 			if err != nil {
 				t.Fatalf("decodeExplicitDREDFloat error: %v", err)
 			}
@@ -5239,8 +5241,8 @@ func TestDecoderExplicit16kHybridDREDDecodeMatrixMatchesLibopus(t *testing.T) {
 			}
 
 			assertDecodedPCMExactAndQuality(t, pcm[:got], want.pcm[:got], dec.SampleRate(), dec.Channels(), "16k hybrid explicit libopus pcm")
-			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.state, "16k hybrid explicit libopus plc")
-			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.fargan, "16k hybrid explicit libopus fargan")
+			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.state, "16k hybrid explicit libopus plc")
+			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.fargan, "16k hybrid explicit libopus fargan")
 			assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.celt48k, "16k hybrid explicit libopus celt")
 		})
 	}
@@ -5320,8 +5322,8 @@ func TestDecoderPublicDecodeDREDHybridAPIRateMatchesLibopus(t *testing.T) {
 			gotPCM := pcm[:got*dec.Channels()]
 			wantPCM := want.pcm[:got*dec.Channels()]
 			assertDecodedPCMExactAndQuality(t, gotPCM, wantPCM, dec.SampleRate(), dec.Channels(), "public hybrid API-rate DecodeDRED pcm")
-			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.state, "public hybrid API-rate DecodeDRED plc")
-			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.fargan, "public hybrid API-rate DecodeDRED fargan")
+			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.state, "public hybrid API-rate DecodeDRED plc")
+			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.fargan, "public hybrid API-rate DecodeDRED fargan")
 			assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.celt48k, "public hybrid API-rate DecodeDRED celt")
 		})
 	}
@@ -5368,14 +5370,14 @@ func TestDecoderExplicitDREDDecodeOffsetMatrixHybridSuperwidebandMatchesLibopus(
 			if err := localDec.SetDNNBlob(decoderBlob); err != nil {
 				t.Fatalf("SetDNNBlob error: %v", err)
 			}
-			seedPCM := make([]float32, localDec.maxPacketSamples)
+			seedPCM := make([]float32, localDec.dec.MaxPacketSamples())
 			if _, err := localDec.Decode(seedPacket, seedPCM); err != nil {
 				t.Fatalf("Decode(seed packet) error: %v", err)
 			}
 			localDRED := NewDRED()
 			*localDRED = *dred
-			pcm := make([]float32, localDec.maxPacketSamples)
-			got, err := localDec.decodeExplicitDREDFloat(localDRED, tc.dredOffset, pcm, n)
+			pcm := make([]float32, localDec.dec.MaxPacketSamples())
+			got, err := localDec.DecodeDRED(localDRED, tc.dredOffset, pcm, n)
 			if err != nil {
 				t.Fatalf("decodeExplicitDREDFloat error: %v", err)
 			}
@@ -5384,8 +5386,8 @@ func TestDecoderExplicitDREDDecodeOffsetMatrixHybridSuperwidebandMatchesLibopus(
 			}
 
 			assertDecodedPCMExactAndQuality(t, pcm[:n], want.pcm[:n], localDec.SampleRate(), localDec.Channels(), "hybrid swb offset matrix pcm")
-			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, localDec).dredPLC.Snapshot(), want.state, "hybrid swb offset matrix plc")
-			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, localDec).dredFARGAN.Snapshot(), want.fargan, "hybrid swb offset matrix fargan")
+			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, localDec).PLC.Snapshot(), want.state, "hybrid swb offset matrix plc")
+			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, localDec).FARGAN.Snapshot(), want.fargan, "hybrid swb offset matrix fargan")
 		})
 	}
 }
@@ -5431,14 +5433,14 @@ func TestDecoderExplicitDREDDecodeOffsetMatrixHybridFullbandMatchesLibopus(t *te
 			if err := localDec.SetDNNBlob(decoderBlob); err != nil {
 				t.Fatalf("SetDNNBlob error: %v", err)
 			}
-			seedPCM := make([]float32, localDec.maxPacketSamples)
+			seedPCM := make([]float32, localDec.dec.MaxPacketSamples())
 			if _, err := localDec.Decode(seedPacket, seedPCM); err != nil {
 				t.Fatalf("Decode(seed packet) error: %v", err)
 			}
 			localDRED := NewDRED()
 			*localDRED = *dred
-			pcm := make([]float32, localDec.maxPacketSamples)
-			got, err := localDec.decodeExplicitDREDFloat(localDRED, tc.dredOffset, pcm, n)
+			pcm := make([]float32, localDec.dec.MaxPacketSamples())
+			got, err := localDec.DecodeDRED(localDRED, tc.dredOffset, pcm, n)
 			if err != nil {
 				t.Fatalf("decodeExplicitDREDFloat error: %v", err)
 			}
@@ -5447,8 +5449,8 @@ func TestDecoderExplicitDREDDecodeOffsetMatrixHybridFullbandMatchesLibopus(t *te
 			}
 
 			assertDecodedPCMExactAndQuality(t, pcm[:n], want.pcm[:n], localDec.SampleRate(), localDec.Channels(), "hybrid fb offset matrix pcm")
-			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, localDec).dredPLC.Snapshot(), want.state, "hybrid fb offset matrix plc")
-			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, localDec).dredFARGAN.Snapshot(), want.fargan, "hybrid fb offset matrix fargan")
+			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, localDec).PLC.Snapshot(), want.state, "hybrid fb offset matrix plc")
+			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, localDec).FARGAN.Snapshot(), want.fargan, "hybrid fb offset matrix fargan")
 		})
 	}
 }
@@ -5511,8 +5513,8 @@ func TestDecoderExplicitDREDDecodeOffsetMatrix16kHybridMatchesLibopus(t *testing
 						t.Fatalf("libopus decoder 16k hybrid DRED decode ret=%d want %d", want.ret, n)
 					}
 
-					pcm := make([]float32, localDec.maxPacketSamples)
-					got, err := localDec.decodeExplicitDREDFloat(localDRED, offset.dredOffset, pcm, n)
+					pcm := make([]float32, localDec.dec.MaxPacketSamples())
+					got, err := localDec.DecodeDRED(localDRED, offset.dredOffset, pcm, n)
 					if err != nil {
 						t.Fatalf("decodeExplicitDREDFloat error: %v", err)
 					}
@@ -5521,8 +5523,8 @@ func TestDecoderExplicitDREDDecodeOffsetMatrix16kHybridMatchesLibopus(t *testing
 					}
 
 					assertDecodedPCMExactAndQuality(t, pcm[:n], want.pcm[:n], localDec.SampleRate(), localDec.Channels(), "16k hybrid offset matrix pcm")
-					assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, localDec).dredPLC.Snapshot(), want.state, "16k hybrid offset matrix plc")
-					assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, localDec).dredFARGAN.Snapshot(), want.fargan, "16k hybrid offset matrix fargan")
+					assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, localDec).PLC.Snapshot(), want.state, "16k hybrid offset matrix plc")
+					assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, localDec).FARGAN.Snapshot(), want.fargan, "16k hybrid offset matrix fargan")
 				})
 			}
 		})
@@ -5868,15 +5870,15 @@ func assertDecoderDREDCELT48kBridgeBitsMatch(t *testing.T, dec *Decoder, want li
 	var plcPreemphasisMem float32
 	var lastNeural bool
 	var plcPCM [4 * lpcnetplc.FrameSize]float32
-	if dec.celtDecoder != nil {
-		plcState = dec.celtDecoder.SnapshotPLCState()
-		preemphMem = dec.celtDecoder.SnapshotPreemphasisState()
+	if dec.dec.CELT != nil {
+		plcState = dec.dec.CELT.SnapshotPLCState()
+		preemphMem = dec.dec.CELT.SnapshotPreemphasisState()
 	}
-	if bridge := dec.dred48kBridgeState(); bridge != nil {
-		plcFill = bridge.dredPLCFill
-		plcPreemphasisMem = bridge.dredPLCPreemphMem
-		lastNeural = bridge.dredLastNeural
-		copyDREDPLCPCMInt16ToFloat32(&plcPCM, &bridge.dredPLCPCM)
+	if bridge := dec.dec.DRED48kBridgeState(); bridge != nil {
+		plcFill = bridge.PLCFill
+		plcPreemphasisMem = bridge.PLCPreemphMem
+		lastNeural = bridge.LastNeural
+		copyDREDPLCPCMInt16ToFloat32(&plcPCM, &bridge.PLCPCM)
 	}
 	if plcState.LastFrameType != want.LastFrameType || plcState.PLCDuration != want.PLCDuration || plcState.SkipPLC != (want.SkipPLC != 0) {
 		t.Fatalf("%s celt plc state=%+v want {LastFrameType:%d PLCDuration:%d SkipPLC:%t}", label, plcState, want.LastFrameType, want.PLCDuration, want.SkipPLC != 0)
@@ -5897,10 +5899,10 @@ func assertDecoderDREDCELT48kBridgeBitsMatch(t *testing.T, dec *Decoder, want li
 
 func assertDecoderDREDSILKStateBitsMatch(t *testing.T, dec *Decoder, want libopusDecoderDREDSILKSnapshot, bandwidth silkpkg.Bandwidth, label string) {
 	t.Helper()
-	if dec == nil || dec.silkDecoder == nil {
+	if dec == nil || dec.dec.SILK == nil {
 		t.Fatalf("%s missing SILK decoder", label)
 	}
-	got := dec.silkDecoder.SnapshotDecoderState(bandwidth, 0)
+	got := dec.dec.SILK.SnapshotDecoderState(bandwidth, 0)
 	if got.LagPrev != want.LagPrev ||
 		got.LastGainIndex != want.LastGainIndex ||
 		got.LossCount != want.LossCount ||
@@ -5996,7 +5998,7 @@ func prepareExplicitDREDDecodeParityStateForDecoderRateAndPacketConfig(t *testin
 		t.Fatalf("SetDNNBlob error: %v", err)
 	}
 
-	seedPCM := make([]float32, dec.maxPacketSamples*channels)
+	seedPCM := make([]float32, dec.dec.MaxPacketSamples()*channels)
 	n, err := dec.Decode(seedPacket, seedPCM)
 	if err != nil {
 		t.Fatalf("Decode(seed packet) error: %v", err)
@@ -6066,9 +6068,9 @@ func prepareCachedDREDDecodeParityStateForDecoderRateAndPacketWithChannels(t *te
 	if err := blob.ValidateDREDDecoderControl(); err != nil {
 		t.Fatalf("ValidateDREDDecoderControl(real model) error: %v", err)
 	}
-	dec.setDREDDecoderBlob(blob)
+	dec.dec.SetDREDDecoderBlob(blob)
 
-	pcm := make([]float32, dec.maxPacketSamples*channels)
+	pcm := make([]float32, dec.dec.MaxPacketSamples()*channels)
 	n, err := dec.Decode(packetInfo.packet, pcm)
 	if err != nil {
 		t.Fatalf("Decode(DRED packet) error: %v", err)
@@ -6076,7 +6078,7 @@ func prepareCachedDREDDecodeParityStateForDecoderRateAndPacketWithChannels(t *te
 	if n <= 0 {
 		t.Fatal("Decode(DRED packet) returned no audio")
 	}
-	if state := requireDecoderDREDState(t, dec); state.dredCache.Empty() || state.dredDecoded.NbLatents <= 0 {
+	if state := requireDecoderDREDState(t, dec); state.Cache.Empty() || state.Decoded.NbLatents <= 0 {
 		t.Fatal("Decode(DRED packet) did not retain processed DRED state")
 	}
 	return dec, n
@@ -6121,7 +6123,7 @@ func parseCarrierDREDForExplicitDecode(t *testing.T, decoderSampleRate int, pack
 // SourceCarrierDRED oracle (opus_decoder_dred_decode_float).
 func decodeCachedCarrierDREDViaExplicit(t *testing.T, dec *Decoder, dred *DRED, dredOffsetSamples int, pcm []float32, frameSizeSamples int) int {
 	t.Helper()
-	got, err := dec.decodeExplicitDREDFloat(dred, dredOffsetSamples, pcm, frameSizeSamples)
+	got, err := dec.DecodeDRED(dred, dredOffsetSamples, pcm, frameSizeSamples)
 	if err != nil {
 		t.Fatalf("decodeExplicitDREDFloat error: %v", err)
 	}
@@ -6151,8 +6153,8 @@ func assertDecoderCachedDREDFirstLossMatchesLiveSequenceOracle(t *testing.T, lab
 	}
 
 	assertDecodedPCMExactAndQuality(t, pcm[:got*dec.Channels()], want.step0.pcm[:got*dec.Channels()], packetInfo.sampleRate, dec.Channels(), label+" first-loss live-sequence pcm")
-	assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.step0.state, label+" first-loss live-sequence plc")
-	assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.step0.fargan, label+" first-loss live-sequence fargan")
+	assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.step0.state, label+" first-loss live-sequence plc")
+	assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.step0.fargan, label+" first-loss live-sequence fargan")
 	assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.step0.celt48k, label+" first-loss live-sequence celt")
 }
 
@@ -6180,8 +6182,8 @@ func assertDecoderCachedDREDSecondLossMatchesLiveSequenceOracle(t *testing.T, la
 		t.Fatalf("%s explicit DRED decode(first)=%d want %d", label, got, n)
 	}
 	assertDecodedPCMExactAndQuality(t, pcm0[:got*dec.Channels()], want.step0.pcm[:got*dec.Channels()], packetInfo.sampleRate, dec.Channels(), label+" warmup live-sequence pcm")
-	assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.step0.state, label+" warmup live-sequence plc")
-	assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.step0.fargan, label+" warmup live-sequence fargan")
+	assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.step0.state, label+" warmup live-sequence plc")
+	assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.step0.fargan, label+" warmup live-sequence fargan")
 	assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.step0.celt48k, label+" warmup live-sequence celt")
 
 	pcm1 := make([]float32, n*dec.Channels())
@@ -6190,8 +6192,8 @@ func assertDecoderCachedDREDSecondLossMatchesLiveSequenceOracle(t *testing.T, la
 		t.Fatalf("%s explicit DRED decode(second)=%d want %d", label, got, n)
 	}
 	assertDecodedPCMExactAndQuality(t, pcm1[:got*dec.Channels()], want.step1.pcm[:got*dec.Channels()], packetInfo.sampleRate, dec.Channels(), label+" second-loss live-sequence pcm")
-	assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.step1.state, label+" second-loss live-sequence plc")
-	assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.step1.fargan, label+" second-loss live-sequence fargan")
+	assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.step1.state, label+" second-loss live-sequence plc")
+	assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.step1.fargan, label+" second-loss live-sequence fargan")
 	assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.step1.celt48k, label+" second-loss live-sequence celt")
 }
 
@@ -6326,7 +6328,7 @@ func assertDecoderCachedStereoDREDLiveSequenceMatchesLibopus(t *testing.T, label
 	}
 
 	if decodeNext {
-		nextPCM := make([]float32, dec.maxPacketSamples*int(dec.Channels()))
+		nextPCM := make([]float32, dec.dec.MaxPacketSamples()*int(dec.Channels()))
 		gotNext, err := dec.Decode(nextPacket, nextPCM)
 		if err != nil {
 			t.Fatalf("%s Decode(next packet) error: %v", label, err)
@@ -6341,8 +6343,8 @@ func assertDecoderCachedStereoDREDLiveSequenceMatchesLibopus(t *testing.T, label
 	}
 
 	assertDecodedPCMExactAndQuality(t, comparePCM, compareState.pcm[:compareSamples*dec.Channels()], packetInfo.sampleRate, dec.Channels(), compareLabel+" live-sequence pcm")
-	assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), compareState.state, compareLabel+" live-sequence plc")
-	assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), compareState.fargan, compareLabel+" live-sequence fargan")
+	assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), compareState.state, compareLabel+" live-sequence plc")
+	assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), compareState.fargan, compareLabel+" live-sequence fargan")
 	assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, compareState.celt48k, compareLabel+" live-sequence celt")
 }
 
@@ -6423,8 +6425,8 @@ func TestDecoderSILKDecodeNilWithCachedDREDLossesMatchLiveLostSequenceOracle(t *
 			}
 
 			assertDecodedPCMExactAndQuality(t, pcm[:got], want.step0.pcm[:got], tc.decoderSampleRate, dec.Channels(), "cached SILK live-sequence first-loss pcm")
-			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.step0.state, "cached SILK live-sequence first-loss plc")
-			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.step0.fargan, "cached SILK live-sequence first-loss fargan")
+			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.step0.state, "cached SILK live-sequence first-loss plc")
+			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.step0.fargan, "cached SILK live-sequence first-loss fargan")
 			assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.step0.celt48k, "cached SILK live-sequence first-loss celt")
 			assertDecoderDREDSILKStateBitsMatch(t, dec, want.step0.silk, silkpkg.BandwidthWideband, "cached SILK live-sequence first-loss silk")
 
@@ -6458,8 +6460,8 @@ func TestDecoderSILKDecodeNilWithCachedDREDLossesMatchLiveLostSequenceOracle(t *
 				t.Fatalf("Decode(nil, second)=%d want %d", got1, nSecond)
 			}
 			assertDecodedPCMExactAndQuality(t, pcm1[:got1], wantSecond.step1.pcm[:got1], tc.decoderSampleRate, decSecond.Channels(), "cached SILK live-sequence second-loss pcm")
-			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, decSecond).dredPLC.Snapshot(), wantSecond.step1.state, "cached SILK live-sequence second-loss plc")
-			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, decSecond).dredFARGAN.Snapshot(), wantSecond.step1.fargan, "cached SILK live-sequence second-loss fargan")
+			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, decSecond).PLC.Snapshot(), wantSecond.step1.state, "cached SILK live-sequence second-loss plc")
+			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, decSecond).FARGAN.Snapshot(), wantSecond.step1.fargan, "cached SILK live-sequence second-loss fargan")
 			assertDecoderDREDCELT48kBridgeBitsMatch(t, decSecond, wantSecond.step1.celt48k, "cached SILK live-sequence second-loss celt")
 			assertDecoderDREDSILKStateBitsMatch(t, decSecond, wantSecond.step1.silk, silkpkg.BandwidthWideband, "cached SILK live-sequence second-loss silk")
 		})
@@ -6517,19 +6519,19 @@ func TestDecoderSILKDecodeNilWithCachedDREDMatchesLiveLostOracle(t *testing.T) {
 			}
 
 			state := requireDecoderDREDState(t, dec)
-			if state.dredRecovery != 0 {
-				t.Fatalf("SILK public lost dredRecovery=%d want 0", state.dredRecovery)
+			if state.Recovery != 0 {
+				t.Fatalf("SILK public lost dredRecovery=%d want 0", state.Recovery)
 			}
-			if fill := state.dredPLC.FECFillPos(); fill != 0 {
+			if fill := state.PLC.FECFillPos(); fill != 0 {
 				t.Fatalf("SILK public lost FECFillPos=%d want 0", fill)
 			}
-			if skip := state.dredPLC.FECSkip(); skip != 0 {
+			if skip := state.PLC.FECSkip(); skip != 0 {
 				t.Fatalf("SILK public lost FECSkip=%d want 0", skip)
 			}
 
 			assertDecodedPCMExactAndQuality(t, pcm[:got*dec.Channels()], want.step0.pcm[:got*dec.Channels()], sampleRate, dec.Channels(), "SILK public lost pcm")
-			assertDecoderDREDPLCStateBitsMatch(t, state.dredPLC.Snapshot(), want.step0.state, "SILK public lost plc")
-			assertDecoderDREDFARGANStateBitsMatch(t, state.dredFARGAN.Snapshot(), want.step0.fargan, "SILK public lost fargan")
+			assertDecoderDREDPLCStateBitsMatch(t, state.PLC.Snapshot(), want.step0.state, "SILK public lost plc")
+			assertDecoderDREDFARGANStateBitsMatch(t, state.FARGAN.Snapshot(), want.step0.fargan, "SILK public lost fargan")
 			assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.step0.celt48k, "SILK public lost celt")
 			assertDecoderDREDSILKStateBitsMatch(t, dec, want.step0.silk, silkpkg.BandwidthWideband, "SILK public lost silk")
 		})
@@ -6592,8 +6594,8 @@ func TestDecoderSILKDecodeNilWithCachedDREDRequestedPLCDurationMatchesLiveLostSe
 						}
 
 						assertDecodedPCMExactAndQuality(t, pcm[:got*dec.Channels()], want.step0.pcm[:got*dec.Channels()], sampleRate, dec.Channels(), "cached SILK requested PLC live-sequence pcm")
-						assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.step0.state, "cached SILK requested PLC live-sequence plc")
-						assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.step0.fargan, "cached SILK requested PLC live-sequence fargan")
+						assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.step0.state, "cached SILK requested PLC live-sequence plc")
+						assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.step0.fargan, "cached SILK requested PLC live-sequence fargan")
 						assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.step0.celt48k, "cached SILK requested PLC live-sequence celt")
 						assertDecoderDREDSILKStateBitsMatch(t, dec, want.step0.silk, silkpkg.BandwidthWideband, "cached SILK requested PLC live-sequence silk")
 					})
@@ -6622,11 +6624,11 @@ func TestDecoderSILKDecodeWithFECNoLBRRWithCachedDREDRequestedDurationMatchesLiv
 		if toc.Mode != ModeSILK || toc.Bandwidth != BandwidthWideband || toc.Stereo != (channels == 2) {
 			t.Fatalf("cached SILK DRED FEC-fallback requested packet TOC=%+v, want channels=%d SILK WB", toc, channels)
 		}
-		firstFrameData, err := extractFirstFramePayload(packetInfo.packet, toc)
+		firstFrameData, err := opuspacket.FirstFrame(packetInfo.packet, opuspacket.TOC(toc))
 		if err != nil {
 			t.Fatalf("extractFirstFramePayload: %v", err)
 		}
-		if packetHasLBRR(firstFrameData, toc) {
+		if opuspacket.HasLBRR(firstFrameData, opuspacket.TOC(toc)) {
 			t.Fatal("cached SILK DRED FEC-fallback fixture unexpectedly carries LBRR")
 		}
 
@@ -6667,8 +6669,8 @@ func TestDecoderSILKDecodeWithFECNoLBRRWithCachedDREDRequestedDurationMatchesLiv
 						}
 
 						assertDecodedPCMExactAndQuality(t, pcm[:got*dec.Channels()], want.step0.pcm[:got*dec.Channels()], sampleRate, dec.Channels(), "cached SILK requested FEC-fallback live-sequence pcm")
-						assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.step0.state, "cached SILK requested FEC-fallback live-sequence plc")
-						assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.step0.fargan, "cached SILK requested FEC-fallback live-sequence fargan")
+						assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.step0.state, "cached SILK requested FEC-fallback live-sequence plc")
+						assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.step0.fargan, "cached SILK requested FEC-fallback live-sequence fargan")
 						assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.step0.celt48k, "cached SILK requested FEC-fallback live-sequence celt")
 						assertDecoderDREDSILKStateBitsMatch(t, dec, want.step0.silk, silkpkg.BandwidthWideband, "cached SILK requested FEC-fallback live-sequence silk")
 					})
@@ -6696,11 +6698,11 @@ func TestDecoderSILKDecodeWithFECNoLBRRWithCachedDREDLossesMatchLiveLostSequence
 			if toc.Mode != ModeSILK || toc.Bandwidth != BandwidthWideband {
 				t.Fatalf("cached SILK DRED FEC-fallback packet TOC=%+v, want SILK WB", toc)
 			}
-			firstFrameData, err := extractFirstFramePayload(packetInfo.packet, toc)
+			firstFrameData, err := opuspacket.FirstFrame(packetInfo.packet, opuspacket.TOC(toc))
 			if err != nil {
 				t.Fatalf("extractFirstFramePayload: %v", err)
 			}
-			if packetHasLBRR(firstFrameData, toc) {
+			if opuspacket.HasLBRR(firstFrameData, opuspacket.TOC(toc)) {
 				t.Fatal("cached SILK DRED FEC-fallback fixture unexpectedly carries LBRR")
 			}
 			dec, n := prepareCachedDREDDecodeParityStateForDecoderRateAndPacket(t, sampleRate, packetInfo)
@@ -6735,8 +6737,8 @@ func TestDecoderSILKDecodeWithFECNoLBRRWithCachedDREDLossesMatchLiveLostSequence
 			}
 
 			assertDecodedPCMExactAndQuality(t, pcm[:got], want.step0.pcm[:got], sampleRate, dec.Channels(), "cached SILK FEC-fallback live-sequence pcm")
-			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.step0.state, "cached SILK FEC-fallback live-sequence plc")
-			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.step0.fargan, "cached SILK FEC-fallback live-sequence fargan")
+			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.step0.state, "cached SILK FEC-fallback live-sequence plc")
+			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.step0.fargan, "cached SILK FEC-fallback live-sequence fargan")
 			assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.step0.celt48k, "cached SILK FEC-fallback live-sequence celt")
 			assertDecoderDREDSILKStateBitsMatch(t, dec, want.step0.silk, silkpkg.BandwidthWideband, "cached SILK FEC-fallback live-sequence silk")
 
@@ -6749,8 +6751,8 @@ func TestDecoderSILKDecodeWithFECNoLBRRWithCachedDREDLossesMatchLiveLostSequence
 				t.Fatalf("Decode(nil, second)=%d want %d", gotSecond, n)
 			}
 			assertDecodedPCMExactAndQuality(t, pcmSecond[:gotSecond], want.step1.pcm[:gotSecond], sampleRate, dec.Channels(), "cached SILK FEC-fallback second-loss live-sequence pcm")
-			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.step1.state, "cached SILK FEC-fallback second-loss live-sequence plc")
-			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.step1.fargan, "cached SILK FEC-fallback second-loss live-sequence fargan")
+			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.step1.state, "cached SILK FEC-fallback second-loss live-sequence plc")
+			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.step1.fargan, "cached SILK FEC-fallback second-loss live-sequence fargan")
 			assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.step1.celt48k, "cached SILK FEC-fallback second-loss live-sequence celt")
 			assertDecoderDREDSILKStateBitsMatch(t, dec, want.step1.silk, silkpkg.BandwidthWideband, "cached SILK FEC-fallback second-loss live-sequence silk")
 		})
@@ -6815,8 +6817,8 @@ func TestDecoderCachedStereoSILKDREDAPIRateMatchesLiveSequenceOracle(t *testing.
 			assertInterleavedStereoApproxDuplicated(t, pcm0[:got*dec.Channels()], got, "cached stereo SILK first loss", 1e-2)
 			assertInterleavedStereoApproxDuplicated(t, want.step0.pcm, got, "libopus cached stereo SILK first loss", 1e-2)
 			assertDecodedPCMExactAndQuality(t, pcm0[:got*dec.Channels()], want.step0.pcm[:got*dec.Channels()], sampleRate, dec.Channels(), "cached stereo SILK first-loss live-sequence pcm")
-			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.step0.state, "cached stereo SILK first-loss live-sequence plc")
-			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.step0.fargan, "cached stereo SILK first-loss live-sequence fargan")
+			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.step0.state, "cached stereo SILK first-loss live-sequence plc")
+			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.step0.fargan, "cached stereo SILK first-loss live-sequence fargan")
 			assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.step0.celt48k, "cached stereo SILK first-loss live-sequence celt")
 			assertDecoderDREDSILKStateBitsMatch(t, dec, want.step0.silk, silkpkg.BandwidthWideband, "cached stereo SILK first-loss live-sequence silk")
 
@@ -6831,8 +6833,8 @@ func TestDecoderCachedStereoSILKDREDAPIRateMatchesLiveSequenceOracle(t *testing.
 			assertInterleavedStereoApproxDuplicated(t, pcm1[:got*dec.Channels()], got, "cached stereo SILK second loss", 1e-2)
 			assertInterleavedStereoApproxDuplicated(t, want.step1.pcm, got, "libopus cached stereo SILK second loss", 1e-2)
 			assertDecodedPCMExactAndQuality(t, pcm1[:got*dec.Channels()], want.step1.pcm[:got*dec.Channels()], sampleRate, dec.Channels(), "cached stereo SILK second-loss live-sequence pcm")
-			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.step1.state, "cached stereo SILK second-loss live-sequence plc")
-			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.step1.fargan, "cached stereo SILK second-loss live-sequence fargan")
+			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.step1.state, "cached stereo SILK second-loss live-sequence plc")
+			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.step1.fargan, "cached stereo SILK second-loss live-sequence fargan")
 			assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.step1.celt48k, "cached stereo SILK second-loss live-sequence celt")
 			assertDecoderDREDSILKStateBitsMatch(t, dec, want.step1.silk, silkpkg.BandwidthWideband, "cached stereo SILK second-loss live-sequence silk")
 		})
@@ -6867,8 +6869,8 @@ func TestDecoderExplicitSILKDREDDecodeMatchesLibopus(t *testing.T) {
 		t.Fatalf("libopus decoder SILK DRED decode channels=%d want 1", want.channels)
 	}
 
-	pcm := make([]float32, dec.maxPacketSamples)
-	got, err := dec.decodeExplicitDREDFloat(dred, n, pcm, n)
+	pcm := make([]float32, dec.dec.MaxPacketSamples())
+	got, err := dec.DecodeDRED(dred, n, pcm, n)
 	if err != nil {
 		t.Fatalf("decodeExplicitDREDFloat error: %v", err)
 	}
@@ -6877,8 +6879,8 @@ func TestDecoderExplicitSILKDREDDecodeMatchesLibopus(t *testing.T) {
 	}
 
 	assertDecodedPCMExactAndQuality(t, pcm[:n], want.pcm[:n], dec.SampleRate(), dec.Channels(), "explicit silk libopus pcm")
-	assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.state, "explicit silk libopus plc")
-	assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.fargan, "explicit silk libopus fargan")
+	assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.state, "explicit silk libopus plc")
+	assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.fargan, "explicit silk libopus fargan")
 	assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.celt48k, "explicit silk libopus celt")
 	assertDecoderDREDSILKStateBitsMatch(t, dec, want.silk, silkpkg.BandwidthWideband, "explicit silk libopus silk")
 }
@@ -6910,8 +6912,8 @@ func TestDecoderExplicit16kSILKDREDDecodeMatchesLibopus(t *testing.T) {
 		t.Fatalf("libopus decoder 16k SILK DRED decode channels=%d want 1", want.channels)
 	}
 
-	pcm := make([]float32, dec.maxPacketSamples)
-	got, err := dec.decodeExplicitDREDFloat(dred, n, pcm, n)
+	pcm := make([]float32, dec.dec.MaxPacketSamples())
+	got, err := dec.DecodeDRED(dred, n, pcm, n)
 	if err != nil {
 		t.Fatalf("decodeExplicitDREDFloat error: %v", err)
 	}
@@ -6920,8 +6922,8 @@ func TestDecoderExplicit16kSILKDREDDecodeMatchesLibopus(t *testing.T) {
 	}
 
 	assertDecodedPCMExactAndQuality(t, pcm[:n], want.pcm[:n], dec.SampleRate(), dec.Channels(), "explicit 16k silk libopus pcm")
-	assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.state, "explicit 16k silk libopus plc")
-	assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.fargan, "explicit 16k silk libopus fargan")
+	assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.state, "explicit 16k silk libopus plc")
+	assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.fargan, "explicit 16k silk libopus fargan")
 	assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.celt48k, "explicit 16k silk libopus celt")
 	assertDecoderDREDSILKStateBitsMatch(t, dec, want.silk, silkpkg.BandwidthWideband, "explicit 16k silk libopus silk")
 }
@@ -6998,8 +7000,8 @@ func TestDecoderPublicSILKDREDAPIRateMatchesLibopus(t *testing.T) {
 			}
 
 			assertDecodedPCMExactAndQuality(t, pcm[:got*dec.Channels()], want.pcm[:got*dec.Channels()], dec.SampleRate(), dec.Channels(), "public SILK API-rate DecodeDRED pcm")
-			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.state, "public SILK API-rate DecodeDRED plc")
-			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.fargan, "public SILK API-rate DecodeDRED fargan")
+			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.state, "public SILK API-rate DecodeDRED plc")
+			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.fargan, "public SILK API-rate DecodeDRED fargan")
 			assertDecoderDREDSILKStateBitsMatch(t, dec, want.silk, silkpkg.BandwidthWideband, "public SILK API-rate DecodeDRED silk")
 		})
 	}
@@ -7049,8 +7051,8 @@ func TestDecoderExplicitSILKDREDDecodeStereoMatchesLibopus(t *testing.T) {
 		t.Fatalf("libopus decoder stereo SILK DRED decode channels=%d want 2", want.channels)
 	}
 
-	pcm := make([]float32, dec.maxPacketSamples*int(dec.Channels()))
-	got, err := dec.decodeExplicitDREDFloat(dred, n, pcm, n)
+	pcm := make([]float32, dec.dec.MaxPacketSamples()*int(dec.Channels()))
+	got, err := dec.DecodeDRED(dred, n, pcm, n)
 	if err != nil {
 		t.Fatalf("decodeExplicitDREDFloat error: %v", err)
 	}
@@ -7067,8 +7069,8 @@ func TestDecoderExplicitSILKDREDDecodeStereoMatchesLibopus(t *testing.T) {
 		}
 	}
 
-	assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.state, "explicit stereo SILK libopus plc")
-	assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.fargan, "explicit stereo SILK libopus fargan")
+	assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.state, "explicit stereo SILK libopus plc")
+	assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.fargan, "explicit stereo SILK libopus fargan")
 	assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.celt48k, "explicit stereo SILK libopus celt")
 	assertDecoderDREDSILKStateBitsMatch(t, dec, want.silk, silkpkg.BandwidthWideband, "explicit stereo SILK libopus silk")
 	assertDecodedPCMExactAndQuality(t, pcm[:n*dec.Channels()], want.pcm[:n*dec.Channels()], dec.SampleRate(), dec.Channels(), "explicit stereo SILK libopus pcm")
@@ -7388,7 +7390,7 @@ func TestDecodeDREDCarrierHistoryCodecStateMatchesLibopus(t *testing.T) {
 	if err != nil {
 		libopustest.HelperUnavailable(t, "DRED carrier history state", err)
 	}
-	pcm := make([]float32, dec.maxPacketSamples*dec.Channels())
+	pcm := make([]float32, dec.dec.MaxPacketSamples()*dec.Channels())
 	if _, err := dec.Decode(packetInfo.packet, pcm); err != nil {
 		t.Fatalf("Decode(carrier packet): %v", err)
 	}
@@ -7397,13 +7399,13 @@ func TestDecodeDREDCarrierHistoryCodecStateMatchesLibopus(t *testing.T) {
 	}
 	assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, before.step0.celt48k, "carrier pre-DRED CELT")
 	assertDecoderDREDSILKStateBitsMatch(t, dec, before.step0.silk, silkpkg.BandwidthWideband, "carrier pre-DRED SILK")
-	if !dec.dredNeuralConcealmentReady() {
+	if !dec.dec.DREDNeuralConcealmentReady() {
 		t.Fatal("DRED neural runtime did not initialize")
 	}
-	dec.primeExplicitSILKDREDEntryHistory()
+	dec.dec.PrimeExplicitSILKDREDEntryHistory()
 	primed := requireDecoderDREDState(t, dec)
-	assertDecoderDREDPLCStateBitsMatch(t, primed.dredPLC.Snapshot(), before.step0.state, "carrier primed pre-queue PLC")
-	assertDecoderDREDFARGANStateBitsMatch(t, primed.dredFARGAN.Snapshot(), before.step0.fargan, "carrier primed pre-queue FARGAN")
+	assertDecoderDREDPLCStateBitsMatch(t, primed.PLC.Snapshot(), before.step0.state, "carrier primed pre-queue PLC")
+	assertDecoderDREDFARGANStateBitsMatch(t, primed.FARGAN.Snapshot(), before.step0.fargan, "carrier primed pre-queue FARGAN")
 	queued, err := probeLibopusDecoderDREDSequenceWithSampleFormats(seedPacket, packetInfo.packet, nil,
 		maxDRED, oracleRate, n,
 		libopusDecoderDREDSequenceSourceQueueCarrierDRED, n,
@@ -7415,11 +7417,11 @@ func TestDecodeDREDCarrierHistoryCodecStateMatchesLibopus(t *testing.T) {
 	if err != nil {
 		libopustest.HelperUnavailable(t, "DRED queued carrier state", err)
 	}
-	dec.queueExplicitDREDRecovery(dred, n, n)
+	dec.dec.QueueExplicitDREDRecovery(dred.processed(), n, n)
 	queuedState := requireDecoderDREDState(t, dec)
-	gotQueued := queuedState.dredPLC.Snapshot()
+	gotQueued := queuedState.PLC.Snapshot()
 	assertDecoderDREDPLCStateBitsMatch(t, gotQueued, queued.step0.state, "carrier queued PLC")
-	assertDecoderDREDFARGANStateBitsMatch(t, queuedState.dredFARGAN.Snapshot(), queued.step0.fargan, "carrier queued FARGAN")
+	assertDecoderDREDFARGANStateBitsMatch(t, queuedState.FARGAN.Snapshot(), queued.step0.fargan, "carrier queued FARGAN")
 	if gotQueued.FECFillPos != queued.step0.state.FECFillPos || gotQueued.FECSkip != queued.step0.state.FECSkip {
 		t.Fatalf("carrier queued feature counts Go(fill=%d skip=%d) C(fill=%d skip=%d)", gotQueued.FECFillPos, gotQueued.FECSkip, queued.step0.state.FECFillPos, queued.step0.state.FECSkip)
 	}
@@ -7431,8 +7433,8 @@ func TestDecodeDREDCarrierHistoryCodecStateMatchesLibopus(t *testing.T) {
 		t.Fatalf("DecodeDREDInt24 after carrier: %v", err)
 	}
 	state := requireDecoderDREDState(t, dec)
-	assertDecoderDREDPLCStateBitsMatch(t, state.dredPLC.Snapshot(), want.step0.state, "carrier-history DRED PLC")
-	assertDecoderDREDFARGANStateBitsMatch(t, state.dredFARGAN.Snapshot(), want.step0.fargan, "carrier-history DRED FARGAN")
+	assertDecoderDREDPLCStateBitsMatch(t, state.PLC.Snapshot(), want.step0.state, "carrier-history DRED PLC")
+	assertDecoderDREDFARGANStateBitsMatch(t, state.FARGAN.Snapshot(), want.step0.fargan, "carrier-history DRED FARGAN")
 	assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.step0.celt48k, "carrier history CELT")
 	assertDecoderDREDSILKStateBitsMatch(t, dec, want.step0.silk, silkpkg.BandwidthWideband, "carrier history SILK")
 	if got := dec.FinalRange(); got != want.step0.finalRange {
@@ -7547,13 +7549,13 @@ func TestDecoderCoreDNNBlobDoesNotArmGoodPacketDREDWork(t *testing.T) {
 	if err := dec.SetDNNBlob(makeValidDecoderTestDNNBlob()); err != nil {
 		t.Fatalf("SetDNNBlob error: %v", err)
 	}
-	if !dec.dredNeuralModelsLoaded() {
+	if !dec.dec.DREDNeuralModelsLoaded() {
 		t.Fatal("decoder did not retain neural model readiness")
 	}
-	if dec.dredPayloadScannerActive() {
+	if dec.dec.DREDPayloadScannerActive() {
 		t.Fatal("core decoder SetDNNBlob armed standalone DRED payload scanning")
 	}
-	if dec.dredGoodPacketMarkerActive() {
+	if dec.dec.DREDGoodPacketMarkerActive() {
 		t.Fatal("core decoder SetDNNBlob armed good-packet DRED marker work")
 	}
 
@@ -7562,13 +7564,13 @@ func TestDecoderCoreDNNBlobDoesNotArmGoodPacketDREDWork(t *testing.T) {
 	if _, err := dec.Decode(packet, pcm); err != nil {
 		t.Fatalf("Decode(good packet) error: %v", err)
 	}
-	if dec.dredPayloadScannerActive() {
+	if dec.dec.DREDPayloadScannerActive() {
 		t.Fatal("good packet armed standalone DRED payload scanning")
 	}
-	if dec.dredGoodPacketMarkerActive() {
+	if dec.dec.DREDGoodPacketMarkerActive() {
 		t.Fatal("good packet armed DRED marker work without payload/recovery state")
 	}
-	if state := dec.dredState(); state != nil {
+	if state := dec.dec.DREDState(); state != nil {
 		t.Fatalf("good packet with core DNN blob woke DRED sidecar: %+v", state)
 	}
 }
@@ -7578,18 +7580,18 @@ func TestNewDecoderLeavesDREDPayloadBufferDormant(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewDecoder error: %v", err)
 	}
-	if s := dec.dredState(); s != nil && len(s.dredData) != 0 {
-		t.Fatalf("len(dredData)=%d want 0 before standalone DRED arm", len(s.dredData))
+	if s := dec.dec.DREDState(); s != nil && len(s.Data) != 0 {
+		t.Fatalf("len(dredData)=%d want 0 before standalone DRED arm", len(s.Data))
 	}
 
 	setValidDREDDecoderBlobForTest(t, dec)
-	if got := len(requireDecoderDREDState(t, dec).dredData); got != 0 {
+	if got := len(requireDecoderDREDState(t, dec).Data); got != 0 {
 		t.Fatalf("len(dredData)=%d want 0 after standalone DRED arm before any cached payload", got)
 	}
 
-	dec.setDREDDecoderBlob(nil)
-	if s := dec.dredState(); s != nil && len(s.dredData) != 0 {
-		t.Fatalf("len(dredData)=%d want 0 after standalone DRED clear", len(s.dredData))
+	dec.dec.SetDREDDecoderBlob(nil)
+	if s := dec.dec.DREDState(); s != nil && len(s.Data) != 0 {
+		t.Fatalf("len(dredData)=%d want 0 after standalone DRED clear", len(s.Data))
 	}
 }
 
@@ -7602,17 +7604,17 @@ func TestStandaloneDREDArmKeepsRecoveryNeuralAnd48kBridgeDormant(t *testing.T) {
 	setValidDREDDecoderBlobForTest(t, dec)
 
 	state := requireDecoderDREDState(t, dec)
-	if state.decoderDREDPayloadState == nil {
+	if state.DREDPayload == nil {
 		t.Fatal("standalone DRED arm did not retain payload state")
 	}
-	if state.decoderDREDRecoveryState != nil {
-		t.Fatalf("standalone DRED arm eagerly allocated recovery state: %+v", state.decoderDREDRecoveryState)
+	if state.DREDRecovery != nil {
+		t.Fatalf("standalone DRED arm eagerly allocated recovery state: %+v", state.DREDRecovery)
 	}
-	if state.decoderDREDNeuralState != nil {
-		t.Fatalf("standalone DRED arm eagerly allocated neural state: %+v", state.decoderDREDNeuralState)
+	if state.DREDNeural != nil {
+		t.Fatalf("standalone DRED arm eagerly allocated neural state: %+v", state.DREDNeural)
 	}
-	if state.decoderDRED48kBridgeState != nil {
-		t.Fatalf("standalone DRED arm eagerly allocated 48k bridge state: %+v", state.decoderDRED48kBridgeState)
+	if state.DREDBridge48k != nil {
+		t.Fatalf("standalone DRED arm eagerly allocated 48k bridge state: %+v", state.DREDBridge48k)
 	}
 }
 
@@ -7625,24 +7627,24 @@ func TestMainDecoderDNNBlobKeepsRecoveryAndPayloadDormant(t *testing.T) {
 		t.Fatalf("SetDNNBlob error: %v", err)
 	}
 
-	if !dec.dredNeuralModelsLoaded() {
+	if !dec.dec.DREDNeuralModelsLoaded() {
 		t.Fatal("main decoder DNN blob did not retain neural model readiness")
 	}
-	if dec.dredNeuralRuntimeLoaded() {
+	if dec.dec.DREDNeuralRuntimeLoaded() {
 		t.Fatal("main decoder DNN blob eagerly loaded neural runtime")
 	}
-	if state := dec.dredState(); state != nil {
-		if state.decoderDREDPayloadState != nil {
-			t.Fatalf("main decoder DNN blob eagerly allocated payload state: %+v", state.decoderDREDPayloadState)
+	if state := dec.dec.DREDState(); state != nil {
+		if state.DREDPayload != nil {
+			t.Fatalf("main decoder DNN blob eagerly allocated payload state: %+v", state.DREDPayload)
 		}
-		if state.decoderDREDRecoveryState != nil {
-			t.Fatalf("main decoder DNN blob eagerly allocated neural recovery state: %+v", state.decoderDREDRecoveryState)
+		if state.DREDRecovery != nil {
+			t.Fatalf("main decoder DNN blob eagerly allocated neural recovery state: %+v", state.DREDRecovery)
 		}
-		if state.decoderDREDNeuralState != nil {
-			t.Fatalf("main decoder DNN blob eagerly allocated neural runtime state: %+v", state.decoderDREDNeuralState)
+		if state.DREDNeural != nil {
+			t.Fatalf("main decoder DNN blob eagerly allocated neural runtime state: %+v", state.DREDNeural)
 		}
-		if state.decoderDRED48kBridgeState != nil {
-			t.Fatalf("16 kHz decoder eagerly allocated 48k bridge state: %+v", state.decoderDRED48kBridgeState)
+		if state.DREDBridge48k != nil {
+			t.Fatalf("16 kHz decoder eagerly allocated 48k bridge state: %+v", state.DREDBridge48k)
 		}
 	}
 }
@@ -7656,24 +7658,24 @@ func TestMainDecoder48kDNNBlobKeepsRecoveryAndBridgeDormant(t *testing.T) {
 		t.Fatalf("SetDNNBlob error: %v", err)
 	}
 
-	if !dec.dredNeuralModelsLoaded() {
+	if !dec.dec.DREDNeuralModelsLoaded() {
 		t.Fatal("48 kHz decoder DNN blob did not retain neural model readiness")
 	}
-	if dec.dredNeuralRuntimeLoaded() {
+	if dec.dec.DREDNeuralRuntimeLoaded() {
 		t.Fatal("48 kHz decoder DNN blob eagerly loaded neural runtime")
 	}
-	if state := dec.dredState(); state != nil {
-		if state.decoderDREDPayloadState != nil {
-			t.Fatalf("48 kHz decoder DNN blob eagerly allocated payload state: %+v", state.decoderDREDPayloadState)
+	if state := dec.dec.DREDState(); state != nil {
+		if state.DREDPayload != nil {
+			t.Fatalf("48 kHz decoder DNN blob eagerly allocated payload state: %+v", state.DREDPayload)
 		}
-		if state.decoderDREDRecoveryState != nil {
-			t.Fatalf("48 kHz decoder DNN blob eagerly allocated neural recovery state: %+v", state.decoderDREDRecoveryState)
+		if state.DREDRecovery != nil {
+			t.Fatalf("48 kHz decoder DNN blob eagerly allocated neural recovery state: %+v", state.DREDRecovery)
 		}
-		if state.decoderDREDNeuralState != nil {
-			t.Fatalf("48 kHz decoder DNN blob eagerly allocated neural runtime state: %+v", state.decoderDREDNeuralState)
+		if state.DREDNeural != nil {
+			t.Fatalf("48 kHz decoder DNN blob eagerly allocated neural runtime state: %+v", state.DREDNeural)
 		}
-		if state.decoderDRED48kBridgeState != nil {
-			t.Fatalf("48 kHz decoder DNN blob eagerly allocated bridge state: %+v", state.decoderDRED48kBridgeState)
+		if state.DREDBridge48k != nil {
+			t.Fatalf("48 kHz decoder DNN blob eagerly allocated bridge state: %+v", state.DREDBridge48k)
 		}
 	}
 }
@@ -7689,23 +7691,23 @@ func TestMainDecoder16kDNNBlobGoodDecodeKeepsRecoveryDormantUntilLoss(t *testing
 		t.Fatalf("SetDNNBlob error: %v", err)
 	}
 
-	pcm := make([]float32, dec.maxPacketSamples)
+	pcm := make([]float32, dec.dec.MaxPacketSamples())
 	if _, err := dec.Decode(packet, pcm); err != nil {
 		t.Fatalf("Decode error: %v", err)
 	}
 
-	if state := dec.dredState(); state != nil {
-		if state.decoderDREDPayloadState != nil {
-			t.Fatalf("good decode eagerly allocated payload state: %+v", state.decoderDREDPayloadState)
+	if state := dec.dec.DREDState(); state != nil {
+		if state.DREDPayload != nil {
+			t.Fatalf("good decode eagerly allocated payload state: %+v", state.DREDPayload)
 		}
-		if state.decoderDREDRecoveryState != nil {
-			t.Fatalf("good decode eagerly allocated recovery state: %+v", state.decoderDREDRecoveryState)
+		if state.DREDRecovery != nil {
+			t.Fatalf("good decode eagerly allocated recovery state: %+v", state.DREDRecovery)
 		}
-		if state.decoderDREDNeuralState != nil {
-			t.Fatalf("good decode eagerly allocated neural runtime state: %+v", state.decoderDREDNeuralState)
+		if state.DREDNeural != nil {
+			t.Fatalf("good decode eagerly allocated neural runtime state: %+v", state.DREDNeural)
 		}
-		if state.decoderDRED48kBridgeState != nil {
-			t.Fatalf("good decode eagerly allocated 48k bridge state: %+v", state.decoderDRED48kBridgeState)
+		if state.DREDBridge48k != nil {
+			t.Fatalf("good decode eagerly allocated 48k bridge state: %+v", state.DREDBridge48k)
 		}
 	}
 }
@@ -7721,23 +7723,23 @@ func TestMainDecoder48kDNNBlobGoodDecodeKeepsRecoveryDormantUntilLoss(t *testing
 		t.Fatalf("SetDNNBlob error: %v", err)
 	}
 
-	pcm := make([]float32, dec.maxPacketSamples)
+	pcm := make([]float32, dec.dec.MaxPacketSamples())
 	if _, err := dec.Decode(packet, pcm); err != nil {
 		t.Fatalf("Decode error: %v", err)
 	}
 
-	if state := dec.dredState(); state != nil {
-		if state.decoderDREDPayloadState != nil {
-			t.Fatalf("48 kHz good decode eagerly allocated payload state: %+v", state.decoderDREDPayloadState)
+	if state := dec.dec.DREDState(); state != nil {
+		if state.DREDPayload != nil {
+			t.Fatalf("48 kHz good decode eagerly allocated payload state: %+v", state.DREDPayload)
 		}
-		if state.decoderDREDRecoveryState != nil {
-			t.Fatalf("48 kHz good decode eagerly allocated recovery state: %+v", state.decoderDREDRecoveryState)
+		if state.DREDRecovery != nil {
+			t.Fatalf("48 kHz good decode eagerly allocated recovery state: %+v", state.DREDRecovery)
 		}
-		if state.decoderDREDNeuralState != nil {
-			t.Fatalf("48 kHz good decode eagerly allocated neural runtime state: %+v", state.decoderDREDNeuralState)
+		if state.DREDNeural != nil {
+			t.Fatalf("48 kHz good decode eagerly allocated neural runtime state: %+v", state.DREDNeural)
 		}
-		if state.decoderDRED48kBridgeState != nil {
-			t.Fatalf("48 kHz good decode eagerly allocated bridge state: %+v", state.decoderDRED48kBridgeState)
+		if state.DREDBridge48k != nil {
+			t.Fatalf("48 kHz good decode eagerly allocated bridge state: %+v", state.DREDBridge48k)
 		}
 	}
 }
@@ -7763,11 +7765,11 @@ func TestMainDecoder48kDNNBlobGoodSILKHybridDecodeKeepsRecoveryDormantUntilLoss(
 				t.Fatalf("SetDNNBlob error: %v", err)
 			}
 
-			pcm := make([]float32, dec.maxPacketSamples)
+			pcm := make([]float32, dec.dec.MaxPacketSamples())
 			if _, err := dec.Decode(tt.packet(t), pcm); err != nil {
 				t.Fatalf("Decode error: %v", err)
 			}
-			if state := dec.dredState(); state != nil {
+			if state := dec.dec.DREDState(); state != nil {
 				t.Fatalf("48 kHz %s good decode eagerly allocated DRED sidecar: %+v", tt.name, state)
 			}
 		})
@@ -7787,24 +7789,24 @@ func TestClearingStandaloneDREDPreservesMainNeuralState(t *testing.T) {
 	for i := range pcm {
 		pcm[i] = float32((i%23)-11) / 23
 	}
-	dec.ensureDREDRecoveryState()
-	dec.markDREDUpdatedPCM(pcm[:], len(pcm), ModeSILK)
-	before := requireDecoderDREDState(t, dec).dredPLC.Snapshot()
+	dec.dec.EnsureDREDRecoveryState()
+	dec.dec.MarkDREDUpdatedPCM(pcm[:], len(pcm), ModeSILK)
+	before := requireDecoderDREDState(t, dec).PLC.Snapshot()
 
 	setValidDREDDecoderBlobForTest(t, dec)
-	dec.setDREDDecoderBlob(nil)
+	dec.dec.SetDREDDecoderBlob(nil)
 
 	state := requireDecoderDREDState(t, dec)
-	if state.decoderDREDPayloadState != nil {
-		t.Fatalf("clearing standalone DRED left payload state behind: %+v", state.decoderDREDPayloadState)
+	if state.DREDPayload != nil {
+		t.Fatalf("clearing standalone DRED left payload state behind: %+v", state.DREDPayload)
 	}
-	if !dec.dredNeuralModelsLoaded() {
+	if !dec.dec.DREDNeuralModelsLoaded() {
 		t.Fatal("clearing standalone DRED dropped main neural model readiness")
 	}
-	if state.decoderDREDRecoveryState == nil {
+	if state.DREDRecovery == nil {
 		t.Fatalf("clearing standalone DRED dropped retained recovery state: %+v", state)
 	}
-	after := state.dredPLC.Snapshot()
+	after := state.PLC.Snapshot()
 	if after.AnalysisPos != before.AnalysisPos || after.PredictPos != before.PredictPos || after.Blend != before.Blend {
 		t.Fatalf("clearing standalone DRED reset neural PLC history: before=%+v after=%+v", before, after)
 	}
@@ -7820,33 +7822,33 @@ func TestDecoderResetDropsActivatedDREDRuntimeBackToDormant(t *testing.T) {
 	if err := dec.SetDNNBlob(makeValidDecoderTestDNNBlob()); err != nil {
 		t.Fatalf("SetDNNBlob error: %v", err)
 	}
-	if !dec.dredNeuralConcealmentReady() {
+	if !dec.dec.DREDNeuralConcealmentReady() {
 		t.Fatal("decoder failed to materialize neural concealment runtime")
 	}
-	if dec.dredRecoveryState() == nil || dec.dredNeuralState() == nil {
-		t.Fatalf("decoder runtime did not materialize fully: %+v", dec.dredState())
+	if dec.dec.DREDRecoveryState() == nil || dec.dec.DREDNeuralState() == nil {
+		t.Fatalf("decoder runtime did not materialize fully: %+v", dec.dec.DREDState())
 	}
 
 	dec.Reset()
-	if dec.dnnBlob == nil || !dec.dredNeuralModelsLoaded() {
+	if dec.dec.DNNBlob == nil || !dec.dec.DREDNeuralModelsLoaded() {
 		t.Fatal("Reset cleared retained decoder DNN control state")
 	}
-	if dec.dredRecoveryState() != nil {
-		t.Fatalf("Reset left DRED recovery runtime live: %+v", dec.dredState())
+	if dec.dec.DREDRecoveryState() != nil {
+		t.Fatalf("Reset left DRED recovery runtime live: %+v", dec.dec.DREDState())
 	}
-	if dec.dredNeuralState() != nil {
-		t.Fatalf("Reset left DRED neural runtime live: %+v", dec.dredState())
+	if dec.dec.DREDNeuralState() != nil {
+		t.Fatalf("Reset left DRED neural runtime live: %+v", dec.dec.DREDState())
 	}
-	if dec.dred48kBridgeState() != nil {
-		t.Fatalf("Reset left DRED 48k bridge runtime live: %+v", dec.dredState())
+	if dec.dec.DRED48kBridgeState() != nil {
+		t.Fatalf("Reset left DRED 48k bridge runtime live: %+v", dec.dec.DREDState())
 	}
 
-	pcm := make([]float32, dec.maxPacketSamples)
+	pcm := make([]float32, dec.dec.MaxPacketSamples())
 	if _, err := dec.Decode(packet, pcm); err != nil {
 		t.Fatalf("Decode(good packet) after Reset error: %v", err)
 	}
-	if dec.dredState() != nil {
-		t.Fatalf("good decode after Reset eagerly reawakened DRED sidecar: %+v", dec.dredState())
+	if dec.dec.DREDState() != nil {
+		t.Fatalf("good decode after Reset eagerly reawakened DRED sidecar: %+v", dec.dec.DREDState())
 	}
 }
 
@@ -7858,18 +7860,18 @@ func TestDecoderSetDNNBlobPreservesActive48kBridge(t *testing.T) {
 	if err := dec.SetDNNBlob(blob); err != nil {
 		t.Fatalf("SetDNNBlob error: %v", err)
 	}
-	if !dec.dredNeuralConcealmentReady() {
+	if !dec.dec.DREDNeuralConcealmentReady() {
 		t.Fatal("decoder failed to materialize neural concealment runtime")
 	}
-	bridge := dec.dred48kBridgeState()
+	bridge := dec.dec.DRED48kBridgeState()
 	if bridge == nil {
-		t.Fatalf("decoder did not materialize 48 kHz bridge: %+v", dec.dredState())
+		t.Fatalf("decoder did not materialize 48 kHz bridge: %+v", dec.dec.DREDState())
 	}
 
-	bridge.dredPLCPCM[0] = 4096
-	bridge.dredPLCFill = 37
-	bridge.dredPLCPreemphMem = 0.25
-	bridge.dredLastNeural = true
+	bridge.PLCPCM[0] = 4096
+	bridge.PLCFill = 37
+	bridge.PLCPreemphMem = 0.25
+	bridge.LastNeural = true
 
 	state := requireDecoderDREDState(t, dec)
 	var farganPCM [lpcnetplc.FARGANContSamples]float32
@@ -7880,27 +7882,27 @@ func TestDecoderSetDNNBlobPreservesActive48kBridge(t *testing.T) {
 	for i := range farganFeatures {
 		farganFeatures[i] = float32((i%17)-8) / 11
 	}
-	if n := state.dredFARGAN.PrimeContinuity(farganPCM[:], farganFeatures[:]); n != lpcnetplc.FARGANContSamples {
+	if n := state.FARGAN.PrimeContinuity(farganPCM[:], farganFeatures[:]); n != lpcnetplc.FARGANContSamples {
 		t.Fatalf("PrimeContinuity()=%d want %d", n, lpcnetplc.FARGANContSamples)
 	}
-	beforeFARGAN := state.dredFARGAN.Snapshot()
+	beforeFARGAN := state.FARGAN.Snapshot()
 
 	// libopus reloads the model in-place for OPUS_SET_DNN_BLOB; it does not
 	// reset active PLC/DRED bridge state on a successful reload.
 	if err := dec.SetDNNBlob(blob); err != nil {
 		t.Fatalf("SetDNNBlob(reload) error: %v", err)
 	}
-	got := dec.dred48kBridgeState()
+	got := dec.dec.DRED48kBridgeState()
 	if got != bridge {
 		t.Fatalf("SetDNNBlob(reload) replaced 48 kHz bridge: before=%p after=%p", bridge, got)
 	}
-	if got.dredPLCPCM[0] != 4096 ||
-		got.dredPLCFill != 37 ||
-		got.dredPLCPreemphMem != 0.25 ||
-		!got.dredLastNeural {
+	if got.PLCPCM[0] != 4096 ||
+		got.PLCFill != 37 ||
+		got.PLCPreemphMem != 0.25 ||
+		!got.LastNeural {
 		t.Fatalf("SetDNNBlob(reload) reset 48 kHz bridge: %+v", got)
 	}
-	if afterFARGAN := requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(); afterFARGAN != beforeFARGAN {
+	if afterFARGAN := requireDecoderDREDState(t, dec).FARGAN.Snapshot(); afterFARGAN != beforeFARGAN {
 		t.Fatalf("SetDNNBlob(reload) reset FARGAN state: before=%+v after=%+v", beforeFARGAN, afterFARGAN)
 	}
 }
@@ -7913,22 +7915,22 @@ func TestDecoderPrimeDREDCELTEntryHistoryStaysDormantWithoutNeuralConcealment(t 
 		t.Fatalf("NewDecoder error: %v", err)
 	}
 
-	pcm := make([]float32, dec.maxPacketSamples)
+	pcm := make([]float32, dec.dec.MaxPacketSamples())
 	if _, err := dec.Decode(packet, pcm); err != nil {
 		t.Fatalf("Decode error: %v", err)
 	}
-	if got := dec.primeDREDCELTEntryHistory(ModeCELT, false); got != 0 {
+	if got := dec.dec.PrimeDREDCELTEntryHistory(ModeCELT, false); got != 0 {
 		t.Fatalf("primeDREDCELTEntryHistory()=%d want 0", got)
 	}
-	if dec.dredState() != nil {
-		t.Fatalf("dred sidecar awakened without neural concealment readiness: %+v", dec.dredState())
+	if dec.dec.DREDState() != nil {
+		t.Fatalf("dred sidecar awakened without neural concealment readiness: %+v", dec.dec.DREDState())
 	}
 }
 
 func TestDecoderLeavesDREDPayloadDormantWithoutDREDModel(t *testing.T) {
 	base := makeValidCELTPacketForDREDTest(t)
 	body := makeExperimentalDREDPayloadBodyForTest(t, 0, 4)
-	extended := buildSingleFramePacketWithExtensionsForDREDTest(t, base, []packetExtensionData{
+	extended := buildSingleFramePacketWithExtensionsForDREDTest(t, base, []opuspacket.Extension{
 		{ID: internaldred.ExtensionID, Frame: 0, Data: append([]byte{'D', internaldred.ExperimentalVersion}, body...)},
 	})
 
@@ -7948,10 +7950,10 @@ func TestDecoderLeavesDREDPayloadDormantWithoutDREDModel(t *testing.T) {
 	if n == 0 {
 		t.Fatal("Decode returned zero samples")
 	}
-	if dec.dredState() != nil {
-		t.Fatalf("decoder cached dormant DRED sidecar=%+v want nil", dec.dredState())
+	if dec.dec.DREDState() != nil {
+		t.Fatalf("decoder cached dormant DRED sidecar=%+v want nil", dec.dec.DREDState())
 	}
-	if got := dec.cachedDREDMaxAvailableSamples(960); got != 0 {
+	if got := dec.dec.CachedDREDMaxAvailableSamples(960); got != 0 {
 		t.Fatalf("cachedDREDMaxAvailableSamples without model=%d want 0", got)
 	}
 }
@@ -7959,7 +7961,7 @@ func TestDecoderLeavesDREDPayloadDormantWithoutDREDModel(t *testing.T) {
 func TestDecoderLeavesDREDStateDormantWithoutAnySidecar(t *testing.T) {
 	base := makeValidCELTPacketForDREDTest(t)
 	body := makeExperimentalDREDPayloadBodyForTest(t, 0, 4)
-	extended := buildSingleFramePacketWithExtensionsForDREDTest(t, base, []packetExtensionData{
+	extended := buildSingleFramePacketWithExtensionsForDREDTest(t, base, []opuspacket.Extension{
 		{ID: internaldred.ExtensionID, Frame: 0, Data: append([]byte{'D', internaldred.ExperimentalVersion}, body...)},
 	})
 
@@ -7976,8 +7978,8 @@ func TestDecoderLeavesDREDStateDormantWithoutAnySidecar(t *testing.T) {
 	if n == 0 {
 		t.Fatal("Decode returned zero samples")
 	}
-	if dec.dredState() != nil {
-		t.Fatalf("decoder awakened dormant DRED sidecar=%+v want nil", dec.dredState())
+	if dec.dec.DREDState() != nil {
+		t.Fatalf("decoder awakened dormant DRED sidecar=%+v want nil", dec.dec.DREDState())
 	}
 
 	n, err = dec.Decode(nil, pcm)
@@ -7987,15 +7989,15 @@ func TestDecoderLeavesDREDStateDormantWithoutAnySidecar(t *testing.T) {
 	if n == 0 {
 		t.Fatal("Decode(nil) returned zero samples")
 	}
-	if dec.dredState() != nil {
-		t.Fatalf("decoder awakened dormant DRED sidecar after PLC=%+v want nil", dec.dredState())
+	if dec.dec.DREDState() != nil {
+		t.Fatalf("decoder awakened dormant DRED sidecar after PLC=%+v want nil", dec.dec.DREDState())
 	}
 }
 
 func TestPublicDecoderSetDNNBlobDoesNotArmDREDDecoderWhenBlobContainsModel(t *testing.T) {
 	base := makeValidCELTPacketForDREDTest(t)
 	body := makeExperimentalDREDPayloadBodyForTest(t, 0, 4)
-	extended := buildSingleFramePacketWithExtensionsForDREDTest(t, base, []packetExtensionData{
+	extended := buildSingleFramePacketWithExtensionsForDREDTest(t, base, []opuspacket.Extension{
 		{ID: internaldred.ExtensionID, Frame: 0, Data: append([]byte{'D', internaldred.ExperimentalVersion}, body...)},
 	})
 
@@ -8006,7 +8008,7 @@ func TestPublicDecoderSetDNNBlobDoesNotArmDREDDecoderWhenBlobContainsModel(t *te
 	if err := dec.SetDNNBlob(makeValidDecoderControlWithDREDDecoderTestDNNBlob()); err != nil {
 		t.Fatalf("SetDNNBlob error: %v", err)
 	}
-	if dec.dredPayloadScannerActive() {
+	if dec.dec.DREDPayloadScannerActive() {
 		t.Fatal("public decoder SetDNNBlob armed standalone DRED payload scanning")
 	}
 
@@ -8014,18 +8016,18 @@ func TestPublicDecoderSetDNNBlobDoesNotArmDREDDecoderWhenBlobContainsModel(t *te
 	if _, err := dec.Decode(extended, pcm); err != nil {
 		t.Fatalf("Decode error: %v", err)
 	}
-	if dec.dredCachedPayloadActive() {
+	if dec.dec.DREDCachedPayloadActive() {
 		t.Fatal("public decoder SetDNNBlob cached DRED payload without standalone decoder state")
 	}
-	if state := dec.dredState(); state != nil && state.decoderDREDPayloadState != nil {
-		t.Fatalf("public decoder SetDNNBlob woke DRED payload sidecar: %+v", state.decoderDREDPayloadState)
+	if state := dec.dec.DREDState(); state != nil && state.DREDPayload != nil {
+		t.Fatalf("public decoder SetDNNBlob woke DRED payload sidecar: %+v", state.DREDPayload)
 	}
 }
 
 func TestDecoderLeavesDREDPayloadDormantWhenIgnoringExtensions(t *testing.T) {
 	base := makeValidCELTPacketForDREDTest(t)
 	body := makeExperimentalDREDPayloadBodyForTest(t, 0, 4)
-	extended := buildSingleFramePacketWithExtensionsForDREDTest(t, base, []packetExtensionData{
+	extended := buildSingleFramePacketWithExtensionsForDREDTest(t, base, []opuspacket.Extension{
 		{ID: internaldred.ExtensionID, Frame: 0, Data: append([]byte{'D', internaldred.ExperimentalVersion}, body...)},
 	})
 
@@ -8044,10 +8046,10 @@ func TestDecoderLeavesDREDPayloadDormantWhenIgnoringExtensions(t *testing.T) {
 	if n == 0 {
 		t.Fatal("Decode returned zero samples")
 	}
-	if got := requireDecoderDREDState(t, dec).dredCache; got != (internaldred.Cache{}) {
+	if got := requireDecoderDREDState(t, dec).Cache; got != (internaldred.Cache{}) {
 		t.Fatalf("decoder cached ignored DRED cache=%+v want zero state", got)
 	}
-	if got := dec.cachedDREDMaxAvailableSamples(960); got != 0 {
+	if got := dec.dec.CachedDREDMaxAvailableSamples(960); got != 0 {
 		t.Fatalf("cachedDREDMaxAvailableSamples while ignoring=%d want 0", got)
 	}
 }
@@ -8095,8 +8097,8 @@ func TestDecoderCachedCELTDRED16kExplicitMatchesLiveSequenceOracle(t *testing.T)
 	}
 
 	assertDecodedPCMExactAndQuality(t, pcm[:got*dec.Channels()], want.step0.pcm[:got*dec.Channels()], decoderRate, dec.Channels(), "CELT 16k explicit live-sequence pcm")
-	assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.step0.state, "CELT 16k explicit live-sequence plc")
-	assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.step0.fargan, "CELT 16k explicit live-sequence fargan")
+	assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.step0.state, "CELT 16k explicit live-sequence plc")
+	assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.step0.fargan, "CELT 16k explicit live-sequence fargan")
 	assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.step0.celt48k, "CELT 16k explicit live-sequence celt")
 }
 
@@ -8154,8 +8156,8 @@ func TestDecoderCachedStereoCELTDRED16kExplicitMatchesLiveSequenceOracle(t *test
 	}
 
 	assertDecodedPCMExactAndQuality(t, pcm[:got*dec.Channels()], want.step0.pcm[:got*dec.Channels()], decoderRate, dec.Channels(), "stereo CELT 16k explicit live-sequence pcm")
-	assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.step0.state, "stereo CELT 16k explicit live-sequence plc")
-	assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.step0.fargan, "stereo CELT 16k explicit live-sequence fargan")
+	assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.step0.state, "stereo CELT 16k explicit live-sequence plc")
+	assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.step0.fargan, "stereo CELT 16k explicit live-sequence fargan")
 	assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.step0.celt48k, "stereo CELT 16k explicit live-sequence celt")
 }
 
@@ -8206,8 +8208,8 @@ func TestDecoderExplicitHybridDRED16kAPIRateFirstLossMatchesLibopus(t *testing.T
 				t.Fatalf("libopus 16k hybrid decoder DRED decode ret=%d want %d", want.ret, n)
 			}
 
-			pcm := make([]float32, dec.maxPacketSamples)
-			got, err := dec.decodeExplicitDREDFloat(dred, n, pcm, n)
+			pcm := make([]float32, dec.dec.MaxPacketSamples())
+			got, err := dec.DecodeDRED(dred, n, pcm, n)
 			if err != nil {
 				t.Fatalf("decodeExplicitDREDFloat error: %v", err)
 			}
@@ -8216,8 +8218,8 @@ func TestDecoderExplicitHybridDRED16kAPIRateFirstLossMatchesLibopus(t *testing.T
 			}
 
 			assertDecodedPCMExactAndQuality(t, pcm[:got], want.pcm[:got], dec.SampleRate(), dec.Channels(), "16k hybrid API-rate explicit first-loss pcm")
-			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.state, "16k hybrid API-rate explicit first-loss plc")
-			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.fargan, "16k hybrid API-rate explicit first-loss fargan")
+			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.state, "16k hybrid API-rate explicit first-loss plc")
+			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.fargan, "16k hybrid API-rate explicit first-loss fargan")
 			assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.celt48k, "16k hybrid API-rate explicit first-loss celt")
 		})
 	}
@@ -8237,8 +8239,8 @@ func TestDecoderExplicitHybridDRED16kAPIRateThenNextPacketMatchesLibopus(t *test
 			})
 			nextPacket := makeValidMonoHybridPacketForFrameSizeBandwidthForDREDTest(t, tc.frameSize, tc.bandwidth)
 
-			lossPCM := make([]float32, dec.maxPacketSamples)
-			if _, err := dec.decodeExplicitDREDFloat(dred, n, lossPCM, n); err != nil {
+			lossPCM := make([]float32, dec.dec.MaxPacketSamples())
+			if _, err := dec.DecodeDRED(dred, n, lossPCM, n); err != nil {
 				t.Fatalf("decodeExplicitDREDFloat(first) error: %v", err)
 			}
 
@@ -8254,7 +8256,7 @@ func TestDecoderExplicitHybridDRED16kAPIRateThenNextPacketMatchesLibopus(t *test
 				t.Fatalf("libopus 16k hybrid decoder follow-up ret=%d want >0", want.nextRet)
 			}
 
-			nextPCM := make([]float32, dec.maxPacketSamples)
+			nextPCM := make([]float32, dec.dec.MaxPacketSamples())
 			gotNext, err := dec.Decode(nextPacket, nextPCM)
 			if err != nil {
 				t.Fatalf("Decode(next hybrid packet) error: %v", err)
@@ -8264,8 +8266,8 @@ func TestDecoderExplicitHybridDRED16kAPIRateThenNextPacketMatchesLibopus(t *test
 			}
 
 			assertDecodedPCMExactAndQuality(t, nextPCM[:gotNext], want.nextPCM[:gotNext], dec.SampleRate(), dec.Channels(), "16k hybrid API-rate explicit next-packet pcm")
-			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.state, "16k hybrid API-rate explicit next-packet plc")
-			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.fargan, "16k hybrid API-rate explicit next-packet fargan")
+			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.state, "16k hybrid API-rate explicit next-packet plc")
+			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.fargan, "16k hybrid API-rate explicit next-packet fargan")
 			assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.celt48k, "16k hybrid API-rate explicit next-packet celt")
 		})
 	}
@@ -8284,8 +8286,8 @@ func TestDecoderExplicitHybridDRED16kAPIRateSecondLossMatchesLibopus(t *testing.
 				Bandwidth: tc.bandwidth,
 			})
 
-			pcm0 := make([]float32, dec.maxPacketSamples)
-			if _, err := dec.decodeExplicitDREDFloat(dred, n, pcm0, n); err != nil {
+			pcm0 := make([]float32, dec.dec.MaxPacketSamples())
+			if _, err := dec.DecodeDRED(dred, n, pcm0, n); err != nil {
 				t.Fatalf("decodeExplicitDREDFloat(first) error: %v", err)
 			}
 
@@ -8301,8 +8303,8 @@ func TestDecoderExplicitHybridDRED16kAPIRateSecondLossMatchesLibopus(t *testing.
 				t.Fatalf("libopus 16k hybrid decoder DRED second ret=%d want %d", want.ret, n)
 			}
 
-			pcm1 := make([]float32, dec.maxPacketSamples)
-			got, err := dec.decodeExplicitDREDFloat(dred, 2*n, pcm1, n)
+			pcm1 := make([]float32, dec.dec.MaxPacketSamples())
+			got, err := dec.DecodeDRED(dred, 2*n, pcm1, n)
 			if err != nil {
 				t.Fatalf("decodeExplicitDREDFloat(second) error: %v", err)
 			}
@@ -8311,8 +8313,8 @@ func TestDecoderExplicitHybridDRED16kAPIRateSecondLossMatchesLibopus(t *testing.
 			}
 
 			assertDecodedPCMExactAndQuality(t, pcm1[:got], want.pcm[:got], dec.SampleRate(), dec.Channels(), "16k hybrid API-rate explicit second-loss pcm")
-			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.state, "16k hybrid API-rate explicit second-loss plc")
-			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.fargan, "16k hybrid API-rate explicit second-loss fargan")
+			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.state, "16k hybrid API-rate explicit second-loss plc")
+			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.fargan, "16k hybrid API-rate explicit second-loss fargan")
 			assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.celt48k, "16k hybrid API-rate explicit second-loss celt")
 		})
 	}
@@ -8332,12 +8334,12 @@ func TestDecoderExplicitHybridDRED16kAPIRateSecondLossThenNextPacketMatchesLibop
 			})
 			nextPacket := makeValidMonoHybridPacketForFrameSizeBandwidthForDREDTest(t, tc.frameSize, tc.bandwidth)
 
-			pcm0 := make([]float32, dec.maxPacketSamples)
-			if _, err := dec.decodeExplicitDREDFloat(dred, n, pcm0, n); err != nil {
+			pcm0 := make([]float32, dec.dec.MaxPacketSamples())
+			if _, err := dec.DecodeDRED(dred, n, pcm0, n); err != nil {
 				t.Fatalf("decodeExplicitDREDFloat(first) error: %v", err)
 			}
-			pcm1 := make([]float32, dec.maxPacketSamples)
-			if _, err := dec.decodeExplicitDREDFloat(dred, 2*n, pcm1, n); err != nil {
+			pcm1 := make([]float32, dec.dec.MaxPacketSamples())
+			if _, err := dec.DecodeDRED(dred, 2*n, pcm1, n); err != nil {
 				t.Fatalf("decodeExplicitDREDFloat(second) error: %v", err)
 			}
 
@@ -8356,7 +8358,7 @@ func TestDecoderExplicitHybridDRED16kAPIRateSecondLossThenNextPacketMatchesLibop
 				t.Fatalf("libopus 16k hybrid decoder second-loss follow-up ret=%d want >0", want.nextRet)
 			}
 
-			nextPCM := make([]float32, dec.maxPacketSamples)
+			nextPCM := make([]float32, dec.dec.MaxPacketSamples())
 			gotNext, err := dec.Decode(nextPacket, nextPCM)
 			if err != nil {
 				t.Fatalf("Decode(next hybrid packet) after second loss error: %v", err)
@@ -8366,8 +8368,8 @@ func TestDecoderExplicitHybridDRED16kAPIRateSecondLossThenNextPacketMatchesLibop
 			}
 
 			assertDecodedPCMExactAndQuality(t, nextPCM[:gotNext], want.nextPCM[:gotNext], dec.SampleRate(), dec.Channels(), "16k hybrid API-rate explicit second-loss+next pcm")
-			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.state, "16k hybrid API-rate explicit second-loss+next plc")
-			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.fargan, "16k hybrid API-rate explicit second-loss+next fargan")
+			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.state, "16k hybrid API-rate explicit second-loss+next plc")
+			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.fargan, "16k hybrid API-rate explicit second-loss+next fargan")
 			assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.celt48k, "16k hybrid API-rate explicit second-loss+next celt")
 		})
 	}
@@ -8428,7 +8430,7 @@ func TestDecoderExplicitSILKDREDAPIRateFirstLossMatchesLibopus(t *testing.T) {
 			}
 
 			pcm := make([]float32, n*dec.Channels())
-			got, err := dec.decodeExplicitDREDFloat(dred, n, pcm, n)
+			got, err := dec.DecodeDRED(dred, n, pcm, n)
 			if err != nil {
 				t.Fatalf("decodeExplicitDREDFloat error: %v", err)
 			}
@@ -8437,8 +8439,8 @@ func TestDecoderExplicitSILKDREDAPIRateFirstLossMatchesLibopus(t *testing.T) {
 			}
 
 			assertDecodedPCMExactAndQuality(t, pcm[:got*dec.Channels()], want.pcm[:got*dec.Channels()], dec.SampleRate(), dec.Channels(), fmt.Sprintf("SILK %s explicit API-rate pcm", tc.name))
-			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.state, fmt.Sprintf("SILK %s explicit API-rate plc", tc.name))
-			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.fargan, fmt.Sprintf("SILK %s explicit API-rate fargan", tc.name))
+			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.state, fmt.Sprintf("SILK %s explicit API-rate plc", tc.name))
+			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.fargan, fmt.Sprintf("SILK %s explicit API-rate fargan", tc.name))
 			assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.celt48k, fmt.Sprintf("SILK %s explicit API-rate celt", tc.name))
 			assertDecoderDREDSILKStateBitsMatch(t, dec, want.silk, silkpkg.BandwidthWideband, fmt.Sprintf("SILK %s explicit API-rate silk", tc.name))
 		})
@@ -8486,7 +8488,7 @@ func TestDecoderExplicitSILKDREDAPIRateSecondLossMatchesLibopus(t *testing.T) {
 
 			// First loss (warmup).
 			pcm0 := make([]float32, n*dec.Channels())
-			if _, err := dec.decodeExplicitDREDFloat(dred, n, pcm0, n); err != nil {
+			if _, err := dec.DecodeDRED(dred, n, pcm0, n); err != nil {
 				t.Fatalf("decodeExplicitDREDFloat(first) error: %v", err)
 			}
 
@@ -8508,7 +8510,7 @@ func TestDecoderExplicitSILKDREDAPIRateSecondLossMatchesLibopus(t *testing.T) {
 
 			// Second loss.
 			pcm1 := make([]float32, n*dec.Channels())
-			got, err := dec.decodeExplicitDREDFloat(dred, 2*n, pcm1, n)
+			got, err := dec.DecodeDRED(dred, 2*n, pcm1, n)
 			if err != nil {
 				t.Fatalf("decodeExplicitDREDFloat(second) error: %v", err)
 			}
@@ -8517,8 +8519,8 @@ func TestDecoderExplicitSILKDREDAPIRateSecondLossMatchesLibopus(t *testing.T) {
 			}
 
 			assertDecodedPCMExactAndQuality(t, pcm1[:got*dec.Channels()], want.pcm[:got*dec.Channels()], dec.SampleRate(), dec.Channels(), fmt.Sprintf("SILK %s second-loss explicit pcm", tc.name))
-			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.state, fmt.Sprintf("SILK %s second-loss explicit plc", tc.name))
-			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.fargan, fmt.Sprintf("SILK %s second-loss explicit fargan", tc.name))
+			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.state, fmt.Sprintf("SILK %s second-loss explicit plc", tc.name))
+			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.fargan, fmt.Sprintf("SILK %s second-loss explicit fargan", tc.name))
 			assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.celt48k, fmt.Sprintf("SILK %s second-loss explicit celt", tc.name))
 			assertDecoderDREDSILKStateBitsMatch(t, dec, want.silk, silkpkg.BandwidthWideband, fmt.Sprintf("SILK %s second-loss explicit silk", tc.name))
 		})
@@ -8581,14 +8583,14 @@ func decodeDREDFECForHistory(t *testing.T, model, seed, fec []byte, requestSampl
 	if err := dec.SetDNNBlob(model); err != nil {
 		t.Fatalf("SetDNNBlob: %v", err)
 	}
-	if !dec.ensureDREDNeuralConcealmentRuntime() {
+	if !dec.dec.EnsureDREDNeuralConcealmentRuntime() {
 		t.Fatal("DRED PLC runtime did not load")
 	}
 	if err := dec.SetComplexity(0); err != nil {
 		t.Fatalf("SetComplexity(0): %v", err)
 	}
 
-	primePCM := make([]float32, dec.maxPacketSamples)
+	primePCM := make([]float32, dec.dec.MaxPacketSamples())
 	primeSamples, err := dec.Decode(seed, primePCM)
 	if err != nil {
 		t.Fatalf("Decode prime: %v", err)
@@ -8642,11 +8644,11 @@ func assertDecoderDREDFECHistoryMatchesLibopus(t *testing.T, name string, seed, 
 		}
 	}
 
-	state := dec.dredRecoveryState()
+	state := dec.dec.DREDRecoveryState()
 	if state == nil {
 		t.Fatalf("%s has no DRED recovery state", name)
 	}
-	gotHistory := state.dredPLC.Snapshot().PCM
+	gotHistory := state.PLC.Snapshot().PCM
 	for i := range wantHistory {
 		if gotBits, wantBits := math.Float32bits(gotHistory[i]), math.Float32bits(wantHistory[i]); gotBits != wantBits {
 			t.Fatalf("%s LPCNet history[%d]=%08x want C %08x", name, i, gotBits, wantBits)
@@ -8849,8 +8851,8 @@ func assertDREDHistoryInt24MatchesC(t *testing.T, dec *Decoder, dred *DRED, pack
 		t.Fatalf("%s DecodeDREDInt24=(%d,%v) C=%d", label, got, err, want.step0.ret)
 	}
 	state := requireDecoderDREDState(t, dec)
-	assertDecoderDREDPLCStateBitsMatch(t, state.dredPLC.Snapshot(), want.step0.state, label+" PLC")
-	assertDecoderDREDFARGANStateBitsMatch(t, state.dredFARGAN.Snapshot(), want.step0.fargan, label+" FARGAN")
+	assertDecoderDREDPLCStateBitsMatch(t, state.PLC.Snapshot(), want.step0.state, label+" PLC")
+	assertDecoderDREDFARGANStateBitsMatch(t, state.FARGAN.Snapshot(), want.step0.fargan, label+" FARGAN")
 	assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.step0.celt48k, label+" CELT")
 	if got := dec.FinalRange(); got != want.step0.finalRange {
 		t.Fatalf("%s final range=%08x C=%08x", label, got, want.step0.finalRange)
@@ -8895,7 +8897,7 @@ func TestDREDHistoryWrapResetAndLateModelLoadMatchLibopus(t *testing.T) {
 			}
 			want := probeDREDHistoryCarrier(t, seedPacket, packetInfo, options)
 			dec := newDREDHistoryDecoder(t, 10, !tc.loadModelAfterSeed)
-			seedPCM := make([]float32, dec.maxPacketSamples)
+			seedPCM := make([]float32, dec.dec.MaxPacketSamples())
 			for i := 0; i < seedRepeats; i++ {
 				if got, err := dec.Decode(seedPacket, seedPCM); err != nil || got != 960 {
 					t.Fatalf("Decode(seed %d)=(%d,%v) want (960,nil)", i, got, err)
@@ -8908,11 +8910,11 @@ func TestDREDHistoryWrapResetAndLateModelLoadMatchLibopus(t *testing.T) {
 			}
 			if tc.resetAfterSeed {
 				dec.Reset()
-				if dec.rawSILKHistoryFill != 0 || dec.rawSILKHistoryPos != 0 || dec.pcmHistorySynced {
-					t.Fatalf("Reset left retained history fill=%d pos=%d synced=%v", dec.rawSILKHistoryFill, dec.rawSILKHistoryPos, dec.pcmHistorySynced)
+				if dec.dec.RawSILKHistoryFill != 0 || dec.dec.RawSILKHistoryPos != 0 || dec.dec.PCMHistorySynced {
+					t.Fatalf("Reset left retained history fill=%d pos=%d synced=%v", dec.dec.RawSILKHistoryFill, dec.dec.RawSILKHistoryPos, dec.dec.PCMHistorySynced)
 				}
 			}
-			carrierPCM := make([]float32, dec.maxPacketSamples)
+			carrierPCM := make([]float32, dec.dec.MaxPacketSamples())
 			if got, err := dec.Decode(packetInfo.packet, carrierPCM); err != nil || got != carrierSamples {
 				t.Fatalf("Decode(carrier)=(%d,%v) want (%d,nil)", got, err, carrierSamples)
 			}
@@ -8938,15 +8940,15 @@ func TestDREDHistoryWrapResetAndLateModelLoadMatchLibopus(t *testing.T) {
 					t.Fatalf("post-carrier C probe: %v", err)
 				}
 				requireLibopusDREDSequenceParsed(t, postCarrier, "late-model post-carrier history")
-				if !dec.ensureDREDNeuralConcealmentRuntime() || !dec.refreshDREDHistoryFromSILKDecoder() {
+				if !dec.dec.EnsureDREDNeuralConcealmentRuntime() || !dec.dec.RefreshDREDHistoryFromSILKDecoder() {
 					t.Fatal("failed to replay retained SILK history after late model load")
 				}
 				state := requireDecoderDREDState(t, dec)
-				plcSnapshot := state.dredPLC.Snapshot()
+				plcSnapshot := state.PLC.Snapshot()
 				assertDecoderDREDPLCStateBitsMatch(t, plcSnapshot, postCarrier.step0.state, "late-model post-carrier PLC")
 			}
-			if dec.rawSILKHistoryFill != tc.wantHistoryFill || dec.rawSILKHistoryPos != tc.wantHistoryPos {
-				t.Fatalf("retained history fill/pos=%d/%d want %d/%d", dec.rawSILKHistoryFill, dec.rawSILKHistoryPos, tc.wantHistoryFill, tc.wantHistoryPos)
+			if dec.dec.RawSILKHistoryFill != tc.wantHistoryFill || dec.dec.RawSILKHistoryPos != tc.wantHistoryPos {
+				t.Fatalf("retained history fill/pos=%d/%d want %d/%d", dec.dec.RawSILKHistoryFill, dec.dec.RawSILKHistoryPos, tc.wantHistoryFill, tc.wantHistoryPos)
 			}
 			dred := parseCarrierDREDForExplicitDecode(t, 48000, packetInfo)
 			assertDREDHistoryInt24MatchesC(t, dec, dred, packetInfo, want, tc.name)
@@ -8976,7 +8978,7 @@ func TestDREDHistoryModeTransitionsMatchLibopus(t *testing.T) {
 			seedPacket := makeValidMonoPacketForModeBandwidthFrameSizeForDREDTest(t, tc.seedMode, tc.seedBW, 960)
 			want := probeDREDHistoryCarrier(t, seedPacket, packetInfo, libopusDecoderDREDSequenceOptions{seedRepeats: 1, complexity: 10})
 			dec := newDREDHistoryDecoder(t, 10, true)
-			pcm := make([]float32, dec.maxPacketSamples)
+			pcm := make([]float32, dec.dec.MaxPacketSamples())
 			if got, err := dec.Decode(seedPacket, pcm); err != nil || got != 960 {
 				t.Fatalf("Decode(seed)=(%d,%v) want (960,nil)", got, err)
 			}
@@ -9002,8 +9004,8 @@ func TestDREDHistoryModeTransitionsMatchLibopus(t *testing.T) {
 				t.Fatalf("post-carrier C return=%d want 960", postCarrier.carrierRet)
 			}
 			state := requireDecoderDREDState(t, dec)
-			assertDecoderDREDPLCStateBitsMatch(t, state.dredPLC.Snapshot(), postCarrier.step0.state, tc.name+" post-carrier PLC")
-			assertDecoderDREDFARGANStateBitsMatch(t, state.dredFARGAN.Snapshot(), postCarrier.step0.fargan, tc.name+" post-carrier FARGAN")
+			assertDecoderDREDPLCStateBitsMatch(t, state.PLC.Snapshot(), postCarrier.step0.state, tc.name+" post-carrier PLC")
+			assertDecoderDREDFARGANStateBitsMatch(t, state.FARGAN.Snapshot(), postCarrier.step0.fargan, tc.name+" post-carrier FARGAN")
 			assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, postCarrier.step0.celt48k, tc.name+" post-carrier CELT")
 			assertDecoderDREDSILKStateBitsMatch(t, dec, postCarrier.step0.silk, silkpkg.BandwidthWideband, tc.name+" post-carrier SILK")
 			if got := dec.FinalRange(); got != postCarrier.step0.finalRange {
@@ -9046,7 +9048,7 @@ func TestDREDHistoryClassicalLossCapturesPreCNGPCMMatchLibopus(t *testing.T) {
 	}
 
 	dec := newDREDHistoryDecoder(t, 0, true)
-	pcm := make([]float32, dec.maxPacketSamples)
+	pcm := make([]float32, dec.dec.MaxPacketSamples())
 	if got, err := dec.Decode(seedPacket, pcm); err != nil || got != n {
 		t.Fatalf("Decode(seed)=(%d,%v) want (%d,nil)", got, err, n)
 	}
@@ -9058,8 +9060,8 @@ func TestDREDHistoryClassicalLossCapturesPreCNGPCMMatchLibopus(t *testing.T) {
 		t.Fatalf("Decode(nil)=(%d,%v) want (%d,nil)", got, err, n)
 	}
 	assertFloat32BitsEqual(t, lostPCM, want.step0.pcm, "classical pre-CNG loss PCM")
-	if dec.rawSILKHistoryFill != 3*320 {
-		t.Fatalf("raw SILK history after seed/carrier/loss=%d want %d", dec.rawSILKHistoryFill, 3*320)
+	if dec.dec.RawSILKHistoryFill != 3*320 {
+		t.Fatalf("raw SILK history after seed/carrier/loss=%d want %d", dec.dec.RawSILKHistoryFill, 3*320)
 	}
 	dred := parseCarrierDREDForExplicitDecode(t, 48000, packetInfo)
 	recoveryPCM := make([]float32, n)
@@ -9068,8 +9070,8 @@ func TestDREDHistoryClassicalLossCapturesPreCNGPCMMatchLibopus(t *testing.T) {
 	}
 	assertFloat32BitsEqual(t, recoveryPCM, want.step1.pcm, "classical loss DRED recovery PCM")
 	state := requireDecoderDREDState(t, dec)
-	assertDecoderDREDPLCStateBitsMatch(t, state.dredPLC.Snapshot(), want.step1.state, "classical loss DRED PLC")
-	assertDecoderDREDFARGANStateBitsMatch(t, state.dredFARGAN.Snapshot(), want.step1.fargan, "classical loss DRED FARGAN")
+	assertDecoderDREDPLCStateBitsMatch(t, state.PLC.Snapshot(), want.step1.state, "classical loss DRED PLC")
+	assertDecoderDREDFARGANStateBitsMatch(t, state.FARGAN.Snapshot(), want.step1.fargan, "classical loss DRED FARGAN")
 	assertDecoderDREDSILKStateBitsMatch(t, dec, want.step1.silk, silkpkg.BandwidthWideband, "classical loss DRED SILK")
 	if got := dec.FinalRange(); got != want.step1.finalRange {
 		t.Fatalf("classical loss DRED final range=%08x C=%08x", got, want.step1.finalRange)
@@ -9114,7 +9116,7 @@ func TestDREDHistoryUnloadedClassicalLossIsExcludedAfterLateModelLoadMatchLibopu
 	}
 
 	dec := newDREDHistoryDecoder(t, 10, false)
-	pcm := make([]float32, dec.maxPacketSamples)
+	pcm := make([]float32, dec.dec.MaxPacketSamples())
 	if got, err := dec.Decode(seedPacket, pcm); err != nil || got != n {
 		t.Fatalf("Decode(seed)=(%d,%v) want (%d,nil)", got, err, n)
 	}
@@ -9122,8 +9124,8 @@ func TestDREDHistoryUnloadedClassicalLossIsExcludedAfterLateModelLoadMatchLibopu
 	if got, err := dec.Decode(nil, unloadedLoss); err != nil || got != n {
 		t.Fatalf("Decode(nil before model)=(%d,%v) want (%d,nil)", got, err, n)
 	}
-	if dec.rawSILKHistoryFill != 320 {
-		t.Fatalf("pre-model classical loss entered retained history: fill=%d want seed-only 320", dec.rawSILKHistoryFill)
+	if dec.dec.RawSILKHistoryFill != 320 {
+		t.Fatalf("pre-model classical loss entered retained history: fill=%d want seed-only 320", dec.dec.RawSILKHistoryFill)
 	}
 	if err := dec.SetDNNBlob(dredHistoryDecoderModelBlob(t)); err != nil {
 		t.Fatalf("SetDNNBlob after classical loss: %v", err)
@@ -9137,8 +9139,8 @@ func TestDREDHistoryUnloadedClassicalLossIsExcludedAfterLateModelLoadMatchLibopu
 	}
 	assertFloat32BitsEqual(t, neuralLoss, want.step0.pcm, "late-model neural loss PCM")
 	state := requireDecoderDREDState(t, dec)
-	assertDecoderDREDPLCStateBitsMatch(t, state.dredPLC.Snapshot(), want.step0.state, "late-model neural loss PLC")
-	assertDecoderDREDFARGANStateBitsMatch(t, state.dredFARGAN.Snapshot(), want.step0.fargan, "late-model neural loss FARGAN")
+	assertDecoderDREDPLCStateBitsMatch(t, state.PLC.Snapshot(), want.step0.state, "late-model neural loss PLC")
+	assertDecoderDREDFARGANStateBitsMatch(t, state.FARGAN.Snapshot(), want.step0.fargan, "late-model neural loss FARGAN")
 	assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.step0.celt48k, "late-model neural loss CELT")
 	assertDecoderDREDSILKStateBitsMatch(t, dec, want.step0.silk, silkpkg.BandwidthWideband, "late-model neural loss SILK")
 	if got := dec.FinalRange(); got != want.step0.finalRange {
@@ -9192,19 +9194,19 @@ func TestDecoderMarkDREDUpdatedPCMRefreshesNeuralHistory(t *testing.T) {
 	for i := range pcm {
 		pcm[i] = edge[i%len(edge)]
 	}
-	dec.ensureDREDRecoveryState()
+	dec.dec.EnsureDREDRecoveryState()
 	state := requireDecoderDREDState(t, dec)
-	if got := state.dredPLC.MarkUpdatedFrameFloat(pcm[:lpcnetplc.FrameSize]); got != lpcnetplc.FrameSize {
+	if got := state.PLC.MarkUpdatedFrameFloat(pcm[:lpcnetplc.FrameSize]); got != lpcnetplc.FrameSize {
 		t.Fatalf("MarkUpdatedFrameFloat()=%d want %d", got, lpcnetplc.FrameSize)
 	}
-	state.dredPLC.MarkConcealed()
+	state.PLC.MarkConcealed()
 	var beforeHistory [lpcnetplc.PLCBufSize]float32
-	if n := state.dredPLC.FillPCMHistory(beforeHistory[:]); n != lpcnetplc.PLCBufSize {
+	if n := state.PLC.FillPCMHistory(beforeHistory[:]); n != lpcnetplc.PLCBufSize {
 		t.Fatalf("FillPCMHistory(before)=%d want %d", n, lpcnetplc.PLCBufSize)
 	}
-	before := state.dredPLC.Snapshot()
-	dec.markDREDUpdatedPCM(pcm[:], len(pcm), ModeSILK)
-	after := state.dredPLC.Snapshot()
+	before := state.PLC.Snapshot()
+	dec.dec.MarkDREDUpdatedPCM(pcm[:], len(pcm), ModeSILK)
+	after := state.PLC.Snapshot()
 	if after.Blend != 0 {
 		t.Fatalf("Blend=%d want 0", after.Blend)
 	}
@@ -9220,7 +9222,7 @@ func TestDecoderMarkDREDUpdatedPCMRefreshesNeuralHistory(t *testing.T) {
 		t.Fatalf("LossCount=%d want 0", after.LossCount)
 	}
 	var history [lpcnetplc.PLCBufSize]float32
-	if n := state.dredPLC.FillPCMHistory(history[:]); n != lpcnetplc.PLCBufSize {
+	if n := state.PLC.FillPCMHistory(history[:]); n != lpcnetplc.PLCBufSize {
 		t.Fatalf("FillPCMHistory()=%d want %d", n, lpcnetplc.PLCBufSize)
 	}
 	for i := 0; i < len(pcm); i++ {
@@ -9243,27 +9245,27 @@ func TestDecoderMarkDREDUpdatedPCMSkipsPublicFallbackAfterRawHistory(t *testing.
 	if err := dec.SetDNNBlob(makeValidDecoderTestDNNBlob()); err != nil {
 		t.Fatalf("SetDNNBlob error: %v", err)
 	}
-	dec.ensureDREDRecoveryState()
+	dec.dec.EnsureDREDRecoveryState()
 	state := requireDecoderDREDState(t, dec)
 	var raw [lpcnetplc.FrameSize]int16
 	for i := range raw {
 		raw[i] = int16((i%17 - 8) * 321)
 	}
-	dec.primeDREDPCMHistoryInt16(raw[:])
-	before := state.dredPLC.Snapshot()
+	dec.dec.PrimeDREDPCMHistoryInt16(raw[:])
+	before := state.PLC.Snapshot()
 	var beforeHistory [lpcnetplc.PLCBufSize]float32
-	if n := state.dredPLC.FillPCMHistory(beforeHistory[:]); n != lpcnetplc.PLCBufSize {
+	if n := state.PLC.FillPCMHistory(beforeHistory[:]); n != lpcnetplc.PLCBufSize {
 		t.Fatalf("FillPCMHistory(before)=%d want %d", n, lpcnetplc.PLCBufSize)
 	}
-	state.dredPLC.MarkConcealed()
+	state.PLC.MarkConcealed()
 
 	public := make([]float32, 2*lpcnetplc.FrameSize)
 	for i := range public {
 		public[i] = float32((i%31)-15) / 7
 	}
-	dec.markDREDUpdatedPCM(public, lpcnetplc.FrameSize, ModeSILK)
+	dec.dec.MarkDREDUpdatedPCM(public, lpcnetplc.FrameSize, ModeSILK)
 
-	after := state.dredPLC.Snapshot()
+	after := state.PLC.Snapshot()
 	if after.Blend != 0 {
 		t.Fatalf("Blend=%d want 0", after.Blend)
 	}
@@ -9271,7 +9273,7 @@ func TestDecoderMarkDREDUpdatedPCMSkipsPublicFallbackAfterRawHistory(t *testing.
 		t.Fatalf("public fallback advanced raw-updated history: before=%+v after=%+v", before, after)
 	}
 	var afterHistory [lpcnetplc.PLCBufSize]float32
-	if n := state.dredPLC.FillPCMHistory(afterHistory[:]); n != lpcnetplc.PLCBufSize {
+	if n := state.PLC.FillPCMHistory(afterHistory[:]); n != lpcnetplc.PLCBufSize {
 		t.Fatalf("FillPCMHistory(after)=%d want %d", n, lpcnetplc.PLCBufSize)
 	}
 	if !slices.Equal(afterHistory[:], beforeHistory[:]) {
@@ -9291,21 +9293,21 @@ func TestDecoderMarkDREDUpdatedPCMCELTKeepsBridgeOwnedHistory(t *testing.T) {
 	for i := range pcm {
 		pcm[i] = float32((i%23)-11) / 23
 	}
-	dec.ensureDREDRecoveryState()
+	dec.dec.EnsureDREDRecoveryState()
 	state := requireDecoderDREDState(t, dec)
-	if got := state.dredPLC.MarkUpdatedFrameFloat(pcm[:lpcnetplc.FrameSize]); got != lpcnetplc.FrameSize {
+	if got := state.PLC.MarkUpdatedFrameFloat(pcm[:lpcnetplc.FrameSize]); got != lpcnetplc.FrameSize {
 		t.Fatalf("MarkUpdatedFrameFloat()=%d want %d", got, lpcnetplc.FrameSize)
 	}
-	state.dredPLC.MarkConcealed()
-	before := state.dredPLC.Snapshot()
+	state.PLC.MarkConcealed()
+	before := state.PLC.Snapshot()
 	var beforeHistory [lpcnetplc.PLCBufSize]float32
-	if n := state.dredPLC.FillPCMHistory(beforeHistory[:]); n != lpcnetplc.PLCBufSize {
+	if n := state.PLC.FillPCMHistory(beforeHistory[:]); n != lpcnetplc.PLCBufSize {
 		t.Fatalf("FillPCMHistory(before)=%d want %d", n, lpcnetplc.PLCBufSize)
 	}
 
-	dec.markDREDUpdatedPCM(pcm[:], len(pcm), ModeCELT)
+	dec.dec.MarkDREDUpdatedPCM(pcm[:], len(pcm), ModeCELT)
 
-	after := state.dredPLC.Snapshot()
+	after := state.PLC.Snapshot()
 	if after.Blend != 0 {
 		t.Fatalf("Blend=%d want 0", after.Blend)
 	}
@@ -9313,7 +9315,7 @@ func TestDecoderMarkDREDUpdatedPCMCELTKeepsBridgeOwnedHistory(t *testing.T) {
 		t.Fatalf("unexpected CELT history cursor update: before=%+v after=%+v", before, after)
 	}
 	var history [lpcnetplc.PLCBufSize]float32
-	if n := state.dredPLC.FillPCMHistory(history[:]); n != lpcnetplc.PLCBufSize {
+	if n := state.PLC.FillPCMHistory(history[:]); n != lpcnetplc.PLCBufSize {
 		t.Fatalf("FillPCMHistory(after)=%d want %d", n, lpcnetplc.PLCBufSize)
 	}
 	if !slices.Equal(history[:], beforeHistory[:]) {
@@ -9330,9 +9332,9 @@ func TestDecoderMarkDREDUpdatedPCMDormantWithoutSidecar(t *testing.T) {
 	for i := range pcm {
 		pcm[i] = float32((i%13)-6) / 13
 	}
-	dec.markDREDUpdatedPCM(pcm[:], len(pcm), ModeSILK)
-	if dec.dredState() != nil {
-		t.Fatalf("dred sidecar awakened without sidecar request: %+v", dec.dredState())
+	dec.dec.MarkDREDUpdatedPCM(pcm[:], len(pcm), ModeSILK)
+	if dec.dec.DREDState() != nil {
+		t.Fatalf("dred sidecar awakened without sidecar request: %+v", dec.dec.DREDState())
 	}
 }
 
@@ -9347,11 +9349,11 @@ func TestDecoderMarkDREDUpdatedPCMDoesNotTrackHistoryWithoutNeuralConcealment(t 
 	for i := range pcm {
 		pcm[i] = float32((i%17)-8) / 17
 	}
-	dec.markDREDUpdatedPCM(pcm[:], len(pcm), ModeSILK)
+	dec.dec.MarkDREDUpdatedPCM(pcm[:], len(pcm), ModeSILK)
 
 	state := requireDecoderDREDState(t, dec)
-	if state.decoderDREDRecoveryState != nil {
-		t.Fatalf("standalone DRED arm eagerly allocated recovery state after markDREDUpdatedPCM: %+v", state.decoderDREDRecoveryState)
+	if state.DREDRecovery != nil {
+		t.Fatalf("standalone DRED arm eagerly allocated recovery state after markDREDUpdatedPCM: %+v", state.DREDRecovery)
 	}
 }
 
@@ -9866,7 +9868,7 @@ func decodeDREDQualityPacketsWithTrailingPLC(t *testing.T, packets [][]byte, ref
 	dredState := NewDRED()
 
 	var run dredQualityRun
-	pcm := make([]float32, dec.maxPacketSamples*dredQualityChannels)
+	pcm := make([]float32, dec.dec.MaxPacketSamples()*dredQualityChannels)
 	expected := 0
 	haveExpected := false
 	for frame, packet := range packets {
@@ -9911,7 +9913,7 @@ func decodeDREDQualityPacketsWithTrailingPLC(t *testing.T, packets [][]byte, ref
 			t.Fatalf("Decode(frame=%d useDRED=%v) error: %v", frame, useDRED, err)
 		}
 		run.appendDecodedFrame(reference, frame, pcm[:n*dredQualityChannels], dec.FinalRange(), false, false)
-		if payload, _, ok, err := findDREDPayload(packet); err != nil {
+		if payload, _, ok, err := opuspacket.FindDREDPayload(packet); err != nil {
 			t.Fatalf("findDREDPayload(frame=%d): %v", frame, err)
 		} else if ok && len(payload) > 0 {
 			run.dredPackets++
@@ -10373,12 +10375,12 @@ func assertDecoderCachedDREDRecoveryMatchesLibopusLifecycle(t *testing.T, label 
 	if err := blob.ValidateDREDDecoderControl(); err != nil {
 		t.Fatalf("%s ValidateDREDDecoderControl(real model) error: %v", label, err)
 	}
-	dec.setDREDDecoderBlob(blob)
-	if !requireDecoderDREDState(t, dec).dredModelLoaded {
+	dec.dec.SetDREDDecoderBlob(blob)
+	if !requireDecoderDREDState(t, dec).ModelLoaded {
 		t.Fatalf("%s standalone DRED blob did not arm decoder retention path", label)
 	}
 
-	pcm := make([]float32, dec.maxPacketSamples*channels)
+	pcm := make([]float32, dec.dec.MaxPacketSamples()*channels)
 	n, err := dec.Decode(packetInfo.packet, pcm)
 	if err != nil {
 		t.Fatalf("%s Decode error: %v", label, err)
@@ -10386,13 +10388,13 @@ func assertDecoderCachedDREDRecoveryMatchesLibopusLifecycle(t *testing.T, label 
 	if n <= 0 {
 		t.Fatalf("%s Decode returned no audio", label)
 	}
-	if requireDecoderDREDState(t, dec).dredCache.Empty() {
+	if requireDecoderDREDState(t, dec).Cache.Empty() {
 		t.Fatalf("%s Decode did not retain DRED payload", label)
 	}
-	if requireDecoderDREDState(t, dec).dredDecoded.NbLatents <= 0 {
+	if requireDecoderDREDState(t, dec).Decoded.NbLatents <= 0 {
 		t.Fatalf("%s Decode did not retain processed DRED latents", label)
 	}
-	if got := requireDecoderDREDState(t, dec).dredPLC.Blend(); got != 0 {
+	if got := requireDecoderDREDState(t, dec).PLC.Blend(); got != 0 {
 		t.Fatalf("%s Blend after good decode=%d want 0", label, got)
 	}
 
@@ -10401,17 +10403,17 @@ func assertDecoderCachedDREDRecoveryMatchesLibopusLifecycle(t *testing.T, label 
 	if _, err := dec.Decode(nil, pcm); err != nil {
 		t.Fatalf("%s Decode(nil) error: %v", label, err)
 	}
-	if requireDecoderDREDState(t, dec).dredCache.Empty() {
+	if requireDecoderDREDState(t, dec).Cache.Empty() {
 		t.Fatalf("%s Decode(nil) dropped cached DRED payload before recovery scheduling", label)
 	}
-	if got := requireDecoderDREDState(t, dec).dredPLC.Blend(); got != 1 {
+	if got := requireDecoderDREDState(t, dec).PLC.Blend(); got != 1 {
 		t.Fatalf("%s Blend after PLC=%d want 1", label, got)
 	}
 
 	if _, err := dec.Decode(packetInfo.packet, pcm); err != nil {
 		t.Fatalf("%s Decode after PLC error: %v", label, err)
 	}
-	if requireDecoderDREDState(t, dec).dredCache.Empty() {
+	if requireDecoderDREDState(t, dec).Cache.Empty() {
 		t.Fatalf("%s Decode after PLC did not re-retain DRED payload", label)
 	}
 	assertDecoderCachedDREDRecoveryMatchesLibopus(t, dec, packetInfo, true)
@@ -10572,15 +10574,15 @@ func assertDecoderCachedDREDRecoveryCursorAcrossLosses(t *testing.T, label strin
 	if err := blob.ValidateDREDDecoderControl(); err != nil {
 		t.Fatalf("%s ValidateDREDDecoderControl(real model) error: %v", label, err)
 	}
-	dec.setDREDDecoderBlob(blob)
+	dec.dec.SetDREDDecoderBlob(blob)
 
-	pcm := make([]float32, dec.maxPacketSamples*channels)
+	pcm := make([]float32, dec.dec.MaxPacketSamples()*channels)
 	n, err := dec.Decode(packetInfo.packet, pcm)
 	if err != nil {
 		t.Fatalf("%s Decode error: %v", label, err)
 	}
-	if requireDecoderDREDState(t, dec).dredRecovery != 0 {
-		t.Fatalf("%s dredRecovery after good decode=%d want 0", label, requireDecoderDREDState(t, dec).dredRecovery)
+	if requireDecoderDREDState(t, dec).Recovery != 0 {
+		t.Fatalf("%s dredRecovery after good decode=%d want 0", label, requireDecoderDREDState(t, dec).Recovery)
 	}
 
 	lossPCM := pcm[:n*channels]
@@ -10588,10 +10590,10 @@ func assertDecoderCachedDREDRecoveryCursorAcrossLosses(t *testing.T, label strin
 		t.Fatalf("%s Decode(nil, first) error: %v", label, err)
 	}
 	// Public loss = plain PLC, no cached DRED applied: recovery cursor stays 0.
-	if requireDecoderDREDState(t, dec).dredRecovery != 0 {
-		t.Fatalf("%s dredRecovery after first loss=%d want 0", label, requireDecoderDREDState(t, dec).dredRecovery)
+	if requireDecoderDREDState(t, dec).Recovery != 0 {
+		t.Fatalf("%s dredRecovery after first loss=%d want 0", label, requireDecoderDREDState(t, dec).Recovery)
 	}
-	if skip := requireDecoderDREDState(t, dec).dredPLC.FECSkip(); skip != 0 {
+	if skip := requireDecoderDREDState(t, dec).PLC.FECSkip(); skip != 0 {
 		t.Fatalf("%s FECSkip after first loss=%d want 0", label, skip)
 	}
 	assertCachedDREDLossFECCursor(t, label, "first", dec, wantQueuedFEC)
@@ -10599,10 +10601,10 @@ func assertDecoderCachedDREDRecoveryCursorAcrossLosses(t *testing.T, label strin
 	if _, err := dec.Decode(nil, lossPCM); err != nil {
 		t.Fatalf("%s Decode(nil, second) error: %v", label, err)
 	}
-	if requireDecoderDREDState(t, dec).dredRecovery != 0 {
-		t.Fatalf("%s dredRecovery after second loss=%d want 0", label, requireDecoderDREDState(t, dec).dredRecovery)
+	if requireDecoderDREDState(t, dec).Recovery != 0 {
+		t.Fatalf("%s dredRecovery after second loss=%d want 0", label, requireDecoderDREDState(t, dec).Recovery)
 	}
-	if skip := requireDecoderDREDState(t, dec).dredPLC.FECSkip(); skip != 0 {
+	if skip := requireDecoderDREDState(t, dec).PLC.FECSkip(); skip != 0 {
 		t.Fatalf("%s FECSkip after second loss=%d want 0", label, skip)
 	}
 	assertCachedDREDLossFECCursor(t, label, "second", dec, wantQueuedFEC)
@@ -10610,15 +10612,15 @@ func assertDecoderCachedDREDRecoveryCursorAcrossLosses(t *testing.T, label strin
 	if _, err := dec.Decode(packetInfo.packet, pcm); err != nil {
 		t.Fatalf("%s Decode(after losses) error: %v", label, err)
 	}
-	if requireDecoderDREDState(t, dec).dredRecovery != 0 {
-		t.Fatalf("%s dredRecovery after re-decode=%d want 0", label, requireDecoderDREDState(t, dec).dredRecovery)
+	if requireDecoderDREDState(t, dec).Recovery != 0 {
+		t.Fatalf("%s dredRecovery after re-decode=%d want 0", label, requireDecoderDREDState(t, dec).Recovery)
 	}
 }
 
 func assertCachedDREDLossFECCursor(t *testing.T, label, loss string, dec *Decoder, wantQueued bool) {
 	t.Helper()
 	state := requireDecoderDREDState(t, dec)
-	fill := state.dredPLC.FECFillPos()
+	fill := state.PLC.FECFillPos()
 	if !wantQueued {
 		if fill != 0 {
 			t.Fatalf("%s FECFillPos after %s loss=%d want 0", label, loss, fill)
@@ -10659,7 +10661,7 @@ func assertDecoderCachedDREDRecoveryMatchesLibopus(t *testing.T, dec *Decoder, p
 				libopustest.HelperUnavailable(t, "dred recovery", err)
 			}
 
-			got := dec.cachedDREDRecoveryWindow(maxDREDSamples, decodeOffsetSamples, frameSizeSamples)
+			got := dec.dec.CachedDREDRecoveryWindow(maxDREDSamples, decodeOffsetSamples, frameSizeSamples)
 			if got.FeaturesPerFrame != want.featuresPerFrame ||
 				got.NeededFeatureFrames != want.neededFeatureFrames ||
 				got.FeatureOffsetBase != want.featureOffsetBase ||
@@ -10669,15 +10671,15 @@ func assertDecoderCachedDREDRecoveryMatchesLibopus(t *testing.T, dec *Decoder, p
 				t.Fatalf("cachedDREDRecoveryWindow=%+v want %+v", got, want)
 			}
 
-			queued := dec.queueCachedDREDRecovery(maxDREDSamples, decodeOffsetSamples, frameSizeSamples)
+			queued := dec.dec.QueueCachedDREDRecovery(maxDREDSamples, decodeOffsetSamples, frameSizeSamples)
 			if queued != got {
 				t.Fatalf("queueCachedDREDRecovery=%+v want %+v", queued, got)
 			}
-			if requireDecoderDREDState(t, dec).dredPLC.FECFillPos() != want.recoverableFeatureFrames {
-				t.Fatalf("FECFillPos()=%d want %d", requireDecoderDREDState(t, dec).dredPLC.FECFillPos(), want.recoverableFeatureFrames)
+			if requireDecoderDREDState(t, dec).PLC.FECFillPos() != want.recoverableFeatureFrames {
+				t.Fatalf("FECFillPos()=%d want %d", requireDecoderDREDState(t, dec).PLC.FECFillPos(), want.recoverableFeatureFrames)
 			}
-			if requireDecoderDREDState(t, dec).dredPLC.FECSkip() != want.missingPositiveFrames {
-				t.Fatalf("FECSkip()=%d want %d", requireDecoderDREDState(t, dec).dredPLC.FECSkip(), want.missingPositiveFrames)
+			if requireDecoderDREDState(t, dec).PLC.FECSkip() != want.missingPositiveFrames {
+				t.Fatalf("FECSkip()=%d want %d", requireDecoderDREDState(t, dec).PLC.FECSkip(), want.missingPositiveFrames)
 			}
 
 			queuedFeature := 0
@@ -10686,11 +10688,11 @@ func assertDecoderCachedDREDRecoveryMatchesLibopus(t *testing.T, dec *Decoder, p
 				if featureOffset < 0 || featureOffset > want.maxFeatureIndex {
 					continue
 				}
-				if n := requireDecoderDREDState(t, dec).dredPLC.FillQueuedFeatures(queuedFeature, gotFeatures[:]); n != lpcnetplc.NumFeatures {
+				if n := requireDecoderDREDState(t, dec).PLC.FillQueuedFeatures(queuedFeature, gotFeatures[:]); n != lpcnetplc.NumFeatures {
 					t.Fatalf("FillQueuedFeatures(%d) count=%d want %d", queuedFeature, n, lpcnetplc.NumFeatures)
 				}
 				start := featureOffset * lpcnetplc.NumFeatures
-				assertFloat32BitsEqual(t, gotFeatures[:], requireDecoderDREDState(t, dec).dredDecoded.Features[start:start+lpcnetplc.NumFeatures], "queued features")
+				assertFloat32BitsEqual(t, gotFeatures[:], requireDecoderDREDState(t, dec).Decoded.Features[start:start+lpcnetplc.NumFeatures], "queued features")
 				queuedFeature++
 			}
 		})
@@ -11120,7 +11122,7 @@ func prepareCachedDREDDecodeInt16ParityStateForDecoderRateAndPacketWithChannels(
 	}
 	setDREDDecoderBlobFromBytesForTest(t, dec, modelBlob)
 
-	pcm := make([]int16, dec.maxPacketSamples*channels)
+	pcm := make([]int16, dec.dec.MaxPacketSamples()*channels)
 	n, err := dec.DecodeInt16(packetInfo.packet, pcm)
 	if err != nil {
 		t.Fatalf("DecodeInt16(DRED packet) error: %v", err)
@@ -11128,7 +11130,7 @@ func prepareCachedDREDDecodeInt16ParityStateForDecoderRateAndPacketWithChannels(
 	if n <= 0 {
 		t.Fatal("DecodeInt16(DRED packet) returned no audio")
 	}
-	if state := requireDecoderDREDState(t, dec); state.dredCache.Empty() || state.dredDecoded.NbLatents <= 0 {
+	if state := requireDecoderDREDState(t, dec); state.Cache.Empty() || state.Decoded.NbLatents <= 0 {
 		t.Fatal("DecodeInt16(DRED packet) did not retain processed DRED state")
 	}
 	return dec, n
@@ -11225,13 +11227,13 @@ func assertDecoderCachedDREDDecodeInt16LossesMatchLiveSequenceOracle(t *testing.
 func assertDecoderPublicLossLeavesNoDREDRecovery(t *testing.T, dec *Decoder, label string) {
 	t.Helper()
 	state := requireDecoderDREDState(t, dec)
-	if state.dredRecovery != 0 {
-		t.Fatalf("%s dredRecovery=%d want 0", label, state.dredRecovery)
+	if state.Recovery != 0 {
+		t.Fatalf("%s dredRecovery=%d want 0", label, state.Recovery)
 	}
-	if fill := state.dredPLC.FECFillPos(); fill != 0 {
+	if fill := state.PLC.FECFillPos(); fill != 0 {
 		t.Fatalf("%s FECFillPos=%d want 0", label, fill)
 	}
-	if skip := state.dredPLC.FECSkip(); skip != 0 {
+	if skip := state.PLC.FECSkip(); skip != 0 {
 		t.Fatalf("%s FECSkip=%d want 0", label, skip)
 	}
 }
@@ -11244,7 +11246,7 @@ func decodeExplicitCachedDREDToInt16(t *testing.T, dec *Decoder, dred *DRED, dre
 	t.Helper()
 	channels := dec.Channels()
 	flo := make([]float32, frameSizeSamples*channels)
-	got, err := dec.decodeExplicitDREDFloat(dred, dredOffsetSamples, flo, frameSizeSamples)
+	got, err := dec.DecodeDRED(dred, dredOffsetSamples, flo, frameSizeSamples)
 	if err != nil {
 		t.Fatalf("%s explicit DRED decode error: %v", label, err)
 	}
@@ -11252,7 +11254,7 @@ func decodeExplicitCachedDREDToInt16(t *testing.T, dec *Decoder, dred *DRED, dre
 		t.Fatalf("%s explicit DRED decode=%d want %d", label, got, frameSizeSamples)
 	}
 	out := make([]int16, got*channels)
-	float32ToInt16NoSoftClip(out, flo, got, channels)
+	streamdec.Float32ToInt16NoSoftClip(out, flo, got, channels)
 	return out
 }
 
@@ -11437,8 +11439,8 @@ func TestDecoderFirstLossNeuralConcealmentMatchesLiveSequenceOracle(t *testing.T
 	// corr/RMS; opus_compare Q only valid at 48 kHz). Internal-state oracles below
 	// stay bit-exact.
 	assertConcealedAudioMatchesLibopus(t, pcm[:n], want.step0.pcm[:n], dec.Channels(), "concealed pcm live-sequence oracle")
-	assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.step0.state, "live 16k first-loss sequence oracle plc")
-	assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.step0.fargan, "live 16k first-loss sequence oracle fargan")
+	assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.step0.state, "live 16k first-loss sequence oracle plc")
+	assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.step0.fargan, "live 16k first-loss sequence oracle fargan")
 	assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.step0.celt48k, "live 16k first-loss sequence oracle celt")
 	assertDecoderDREDSILKStateBitsMatch(t, dec, want.step0.silk, silkpkg.BandwidthWideband, "live 16k first-loss sequence oracle silk")
 }
@@ -11472,8 +11474,8 @@ func TestDecoderSecondLossNeuralConcealmentMatchesLiveSequenceOracle(t *testing.
 	}
 
 	assertConcealedAudioMatchesLibopus(t, pcm[:n], want.step1.pcm[:n], dec.Channels(), "second concealed pcm live-sequence oracle")
-	assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.step1.state, "live 16k second-loss sequence oracle plc")
-	assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.step1.fargan, "live 16k second-loss sequence oracle fargan")
+	assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.step1.state, "live 16k second-loss sequence oracle plc")
+	assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.step1.fargan, "live 16k second-loss sequence oracle fargan")
 	assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.step1.celt48k, "live 16k second-loss sequence oracle celt")
 	assertDecoderDREDSILKStateBitsMatch(t, dec, want.step1.silk, silkpkg.BandwidthWideband, "live 16k second-loss sequence oracle silk")
 }
@@ -11503,8 +11505,8 @@ func TestDecoderFirstLossNeuralConcealment16kFrameSizeMatrixMatchesLiveSequenceO
 			}
 
 			assertConcealedAudioMatchesLibopus(t, pcm[:n], want.step0.pcm[:n], dec.Channels(), fmt.Sprintf("concealed frame-size %d pcm live-sequence oracle", frameSize))
-			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.step0.state, "live 16k first-loss frame-size sequence oracle plc")
-			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.step0.fargan, "live 16k first-loss frame-size sequence oracle fargan")
+			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.step0.state, "live 16k first-loss frame-size sequence oracle plc")
+			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.step0.fargan, "live 16k first-loss frame-size sequence oracle fargan")
 			assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.step0.celt48k, "live 16k first-loss frame-size sequence oracle celt")
 			assertDecoderDREDSILKStateBitsMatch(t, dec, want.step0.silk, silkpkg.BandwidthWideband, "live 16k first-loss frame-size sequence oracle silk")
 		})
@@ -11542,8 +11544,8 @@ func TestDecoderSecondLossNeuralConcealment16kFrameSizeMatrixMatchesLiveSequence
 			}
 
 			assertConcealedAudioMatchesLibopus(t, pcm[:n], want.step1.pcm[:n], dec.Channels(), fmt.Sprintf("second concealed frame-size %d pcm live-sequence oracle", frameSize))
-			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).dredPLC.Snapshot(), want.step1.state, "live 16k second-loss frame-size sequence oracle plc")
-			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).dredFARGAN.Snapshot(), want.step1.fargan, "live 16k second-loss frame-size sequence oracle fargan")
+			assertDecoderDREDPLCStateBitsMatch(t, requireDecoderDREDState(t, dec).PLC.Snapshot(), want.step1.state, "live 16k second-loss frame-size sequence oracle plc")
+			assertDecoderDREDFARGANStateBitsMatch(t, requireDecoderDREDState(t, dec).FARGAN.Snapshot(), want.step1.fargan, "live 16k second-loss frame-size sequence oracle fargan")
 			assertDecoderDREDCELT48kBridgeBitsMatch(t, dec, want.step1.celt48k, "live 16k second-loss frame-size sequence oracle celt")
 			assertDecoderDREDSILKStateBitsMatch(t, dec, want.step1.silk, silkpkg.BandwidthWideband, "live 16k second-loss frame-size sequence oracle silk")
 		})
@@ -11665,7 +11667,7 @@ func setValidDREDDecoderBlobForTest(t *testing.T, dec *Decoder) {
 	if err := blob.ValidateDREDDecoderControl(); err != nil {
 		t.Fatalf("ValidateDREDDecoderControl error: %v", err)
 	}
-	dec.setDREDDecoderBlob(blob)
+	dec.dec.SetDREDDecoderBlob(blob)
 }
 
 func makeValidCELTPacketForDREDTest(t *testing.T) []byte {
@@ -11941,7 +11943,7 @@ func makeValidMono48kSILKPacketForDREDTest(t *testing.T) []byte {
 	return packet
 }
 
-func buildSingleFramePacketWithExtensionsForDREDTest(t *testing.T, packet []byte, extensions []packetExtensionData) []byte {
+func buildSingleFramePacketWithExtensionsForDREDTest(t *testing.T, packet []byte, extensions []opuspacket.Extension) []byte {
 	t.Helper()
 
 	if len(packet) < 2 {
@@ -11960,7 +11962,7 @@ func TestDecoderCachesDREDPayloadWhenDREDModelLoaded(t *testing.T) {
 
 	base := makeValidCELTPacketForDREDTest(t)
 	body := makeExperimentalDREDPayloadBodyForTest(t, 0, 4)
-	extended := buildSingleFramePacketWithExtensionsForDREDTest(t, base, []packetExtensionData{
+	extended := buildSingleFramePacketWithExtensionsForDREDTest(t, base, []opuspacket.Extension{
 		{ID: internaldred.ExtensionID, Frame: 0, Data: append([]byte{'D', internaldred.ExperimentalVersion}, body...)},
 	})
 
@@ -11979,45 +11981,45 @@ func TestDecoderCachesDREDPayloadWhenDREDModelLoaded(t *testing.T) {
 		t.Fatal("Decode returned zero samples")
 	}
 	state := requireDecoderDREDState(t, dec)
-	if state.decoderDREDRecoveryState == nil {
+	if state.DREDRecovery == nil {
 		t.Fatal("Decode with cached DRED payload did not activate recovery state")
 	}
-	if state.dredCache.Len != len(body) {
-		t.Fatalf("dredCache.Len=%d want %d", state.dredCache.Len, len(body))
+	if state.Cache.Len != len(body) {
+		t.Fatalf("dredCache.Len=%d want %d", state.Cache.Len, len(body))
 	}
-	if state.dredCache.Parsed.Header.DredOffset != 4 {
-		t.Fatalf("dredCache.Parsed.Header.DredOffset=%d want 4", state.dredCache.Parsed.Header.DredOffset)
+	if state.Cache.Parsed.Header.DredOffset != 4 {
+		t.Fatalf("dredCache.Parsed.Header.DredOffset=%d want 4", state.Cache.Parsed.Header.DredOffset)
 	}
-	if state.dredCache.Parsed.Header.DredFrameOffset != 0 || state.dredCache.Parsed.Header.Q0 != 6 || state.dredCache.Parsed.Header.DQ != 3 || state.dredCache.Parsed.Header.QMax != 15 {
-		t.Fatalf("dredCache.Parsed.Header=(frame=%d q0=%d dq=%d qmax=%d) want (0,6,3,15)", state.dredCache.Parsed.Header.DredFrameOffset, state.dredCache.Parsed.Header.Q0, state.dredCache.Parsed.Header.DQ, state.dredCache.Parsed.Header.QMax)
+	if state.Cache.Parsed.Header.DredFrameOffset != 0 || state.Cache.Parsed.Header.Q0 != 6 || state.Cache.Parsed.Header.DQ != 3 || state.Cache.Parsed.Header.QMax != 15 {
+		t.Fatalf("dredCache.Parsed.Header=(frame=%d q0=%d dq=%d qmax=%d) want (0,6,3,15)", state.Cache.Parsed.Header.DredFrameOffset, state.Cache.Parsed.Header.Q0, state.Cache.Parsed.Header.DQ, state.Cache.Parsed.Header.QMax)
 	}
-	if !bytes.Equal(state.dredData[:state.dredCache.Len], body) {
-		t.Fatalf("cached dred payload=%x want %x", state.dredData[:state.dredCache.Len], body)
+	if !bytes.Equal(state.Data[:state.Cache.Len], body) {
+		t.Fatalf("cached dred payload=%x want %x", state.Data[:state.Cache.Len], body)
 	}
-	result := dec.cachedDREDResult(960)
+	result := dec.dec.CachedDREDResult(960)
 	if result.Availability.FeatureFrames != 4 || result.Availability.MaxLatents != 0 || result.Availability.OffsetSamples != 480 || result.Availability.EndSamples != 0 || result.Availability.AvailableSamples != 0 {
 		t.Fatalf("cachedDREDResult=%+v want availability {FeatureFrames:4 MaxLatents:0 OffsetSamples:480 EndSamples:0 AvailableSamples:0}", result)
 	}
-	if got := dec.cachedDREDMaxAvailableSamples(960); got != 0 {
+	if got := dec.dec.CachedDREDMaxAvailableSamples(960); got != 0 {
 		t.Fatalf("cachedDREDMaxAvailableSamples=%d want 0", got)
 	}
 	quant := make([]int32, 6)
-	if n := dec.cachedDREDResult(10080).FillQuantizerLevels(quant); n != 0 {
+	if n := dec.dec.CachedDREDResult(10080).FillQuantizerLevels(quant); n != 0 {
 		t.Fatalf("cachedDREDResult.FillQuantizerLevels count=%d want 0", n)
 	}
 	if want := []int32{0, 0, 0, 0, 0, 0}; !slices.Equal(quant, want) {
 		t.Fatalf("cachedDREDResult.FillQuantizerLevels=%v want %v", quant, want)
 	}
-	window := dec.cachedDREDFeatureWindow(960, 960, 960, 0)
+	window := dec.dec.CachedDREDFeatureWindow(960, 960, 960, 0)
 	if window.FeatureOffsetBase != 1 || window.RecoverableFeatureFrames != 0 || window.MissingPositiveFrames != 2 {
 		t.Fatalf("cachedDREDFeatureWindow=%+v want base=1 recoverable=0 missing=2", window)
 	}
 
 	dec.Reset()
-	if got := requireDecoderDREDState(t, dec).dredCache; got != (internaldred.Cache{}) {
+	if got := requireDecoderDREDState(t, dec).Cache; got != (internaldred.Cache{}) {
 		t.Fatalf("Reset left DRED cache=%+v want zero state", got)
 	}
-	if got := dec.cachedDREDMaxAvailableSamples(960); got != 0 {
+	if got := dec.dec.CachedDREDMaxAvailableSamples(960); got != 0 {
 		t.Fatalf("cachedDREDMaxAvailableSamples after Reset=%d want 0", got)
 	}
 }
@@ -12027,7 +12029,7 @@ func TestDecoderDREDRecoveryBlendFollowsLifecycle(t *testing.T) {
 
 	base := makeValidCELTPacketForDREDTest(t)
 	body := makeExperimentalDREDPayloadBodyForTest(t, 0, 4)
-	packet := buildSingleFramePacketWithExtensionsForDREDTest(t, base, []packetExtensionData{
+	packet := buildSingleFramePacketWithExtensionsForDREDTest(t, base, []opuspacket.Extension{
 		{ID: internaldred.ExtensionID, Frame: 0, Data: append([]byte{'D', internaldred.ExperimentalVersion}, body...)},
 	})
 
@@ -12042,22 +12044,22 @@ func TestDecoderDREDRecoveryBlendFollowsLifecycle(t *testing.T) {
 		t.Fatalf("Decode error: %v", err)
 	}
 	state := requireDecoderDREDState(t, dec)
-	if state.dredCache.Empty() {
+	if state.Cache.Empty() {
 		t.Fatal("expected cached DRED payload after successful decode")
 	}
-	if got := state.dredPLC.Blend(); got != 0 {
+	if got := state.PLC.Blend(); got != 0 {
 		t.Fatalf("Blend after good decode=%d want 0", got)
 	}
-	window := dec.cachedDREDRecoveryWindow(960, 960, 960)
+	window := dec.dec.CachedDREDRecoveryWindow(960, 960, 960)
 	if window.FeatureOffsetBase != 3 || window.RecoverableFeatureFrames != 0 || window.MissingPositiveFrames != 4 {
 		t.Fatalf("cachedDREDRecoveryWindow=%+v want base=3 recoverable=0 missing=4", window)
 	}
-	queued := dec.queueCachedDREDRecovery(960, 960, 960)
+	queued := dec.dec.QueueCachedDREDRecovery(960, 960, 960)
 	if queued != window {
 		t.Fatalf("queueCachedDREDRecovery=%+v want %+v", queued, window)
 	}
-	if state.dredPLC.FECFillPos() != 0 || state.dredPLC.FECSkip() != 4 {
-		t.Fatalf("queued plc state=(fill=%d skip=%d) want (0,4)", state.dredPLC.FECFillPos(), state.dredPLC.FECSkip())
+	if state.PLC.FECFillPos() != 0 || state.PLC.FECSkip() != 4 {
+		t.Fatalf("queued plc state=(fill=%d skip=%d) want (0,4)", state.PLC.FECFillPos(), state.PLC.FECSkip())
 	}
 
 	plcPCM := make([]float32, 960*2)
@@ -12065,10 +12067,10 @@ func TestDecoderDREDRecoveryBlendFollowsLifecycle(t *testing.T) {
 		t.Fatalf("Decode(nil) error: %v", err)
 	}
 	state = requireDecoderDREDState(t, dec)
-	if state.dredCache.Empty() {
+	if state.Cache.Empty() {
 		t.Fatal("Decode(nil) dropped cached DRED payload before recovery scheduling")
 	}
-	if got := state.dredPLC.Blend(); got != 1 {
+	if got := state.PLC.Blend(); got != 1 {
 		t.Fatalf("Blend after PLC=%d want 1", got)
 	}
 
@@ -12076,19 +12078,19 @@ func TestDecoderDREDRecoveryBlendFollowsLifecycle(t *testing.T) {
 		t.Fatalf("Decode after PLC error: %v", err)
 	}
 	state = requireDecoderDREDState(t, dec)
-	if state.dredCache.Empty() {
+	if state.Cache.Empty() {
 		t.Fatal("expected cached DRED payload after re-decoding packet")
 	}
-	window = dec.cachedDREDRecoveryWindow(960, 960, 960)
+	window = dec.dec.CachedDREDRecoveryWindow(960, 960, 960)
 	if window.FeatureOffsetBase != 1 || window.RecoverableFeatureFrames != 0 || window.MissingPositiveFrames != 2 {
 		t.Fatalf("cachedDREDRecoveryWindow after PLC and re-decode=%+v want base=1 recoverable=0 missing=2", window)
 	}
-	queued = dec.queueCachedDREDRecovery(960, 960, 960)
+	queued = dec.dec.QueueCachedDREDRecovery(960, 960, 960)
 	if queued != window {
 		t.Fatalf("queueCachedDREDRecovery after PLC and re-decode=%+v want %+v", queued, window)
 	}
-	if state.dredPLC.FECFillPos() != 0 || state.dredPLC.FECSkip() != 2 {
-		t.Fatalf("queued plc state after PLC and re-decode=(fill=%d skip=%d) want (0,2)", state.dredPLC.FECFillPos(), state.dredPLC.FECSkip())
+	if state.PLC.FECFillPos() != 0 || state.PLC.FECSkip() != 2 {
+		t.Fatalf("queued plc state after PLC and re-decode=(fill=%d skip=%d) want (0,2)", state.PLC.FECFillPos(), state.PLC.FECSkip())
 	}
 }
 
@@ -12103,7 +12105,7 @@ func TestDecoderPrimeDREDCELTEntryHistoryUsesCELTBridge(t *testing.T) {
 		t.Fatalf("SetDNNBlob error: %v", err)
 	}
 
-	pcm := make([]float32, dec.maxPacketSamples)
+	pcm := make([]float32, dec.dec.MaxPacketSamples())
 	n, err := dec.Decode(packet, pcm)
 	if err != nil {
 		t.Fatalf("Decode error: %v", err)
@@ -12113,29 +12115,29 @@ func TestDecoderPrimeDREDCELTEntryHistoryUsesCELTBridge(t *testing.T) {
 	}
 
 	var want [4 * lpcnetplc.FrameSize]float32
-	if got := dec.celtDecoder.FillPLCUpdate16kMono(want[:]); got != len(want) {
+	if got := dec.dec.CELT.FillPLCUpdate16kMono(want[:]); got != len(want) {
 		t.Fatalf("FillPLCUpdate16kMono()=%d want %d", got, len(want))
 	}
 
 	beforeAnalysis := lpcnetplc.PLCBufSize
 	beforePredict := lpcnetplc.PLCBufSize
-	if state := dec.dredState(); state != nil && state.decoderDREDRecoveryState != nil {
-		beforeAnalysis = state.dredPLC.AnalysisPos()
-		beforePredict = state.dredPLC.PredictPos()
+	if state := dec.dec.DREDState(); state != nil && state.DREDRecovery != nil {
+		beforeAnalysis = state.PLC.AnalysisPos()
+		beforePredict = state.PLC.PredictPos()
 	}
-	if got := dec.primeDREDCELTEntryHistory(ModeCELT, false); got != len(want) {
+	if got := dec.dec.PrimeDREDCELTEntryHistory(ModeCELT, false); got != len(want) {
 		t.Fatalf("primeDREDCELTEntryHistory()=%d want %d", got, len(want))
 	}
 	state := requireDecoderDREDState(t, dec)
-	if got := state.dredPLC.AnalysisPos(); got != max(0, beforeAnalysis-len(want)) {
+	if got := state.PLC.AnalysisPos(); got != max(0, beforeAnalysis-len(want)) {
 		t.Fatalf("AnalysisPos=%d want %d", got, max(0, beforeAnalysis-len(want)))
 	}
-	if got := state.dredPLC.PredictPos(); got != max(0, beforePredict-len(want)) {
+	if got := state.PLC.PredictPos(); got != max(0, beforePredict-len(want)) {
 		t.Fatalf("PredictPos=%d want %d", got, max(0, beforePredict-len(want)))
 	}
 
 	var history [lpcnetplc.PLCBufSize]float32
-	if n := state.dredPLC.FillPCMHistory(history[:]); n != lpcnetplc.PLCBufSize {
+	if n := state.PLC.FillPCMHistory(history[:]); n != lpcnetplc.PLCBufSize {
 		t.Fatalf("FillPCMHistory()=%d want %d", n, lpcnetplc.PLCBufSize)
 	}
 	for i := range want {
@@ -12170,12 +12172,12 @@ func TestDecoderDecodePLCAppliesNeuralConcealmentWhenReady(t *testing.T) {
 	if n != frameSize {
 		t.Fatalf("Decode()=%d want %d", n, frameSize)
 	}
-	if state := dec.dredState(); state != nil {
-		if state.decoderDREDRecoveryState != nil {
-			t.Fatalf("good decode eagerly allocated recovery state: %+v", state.decoderDREDRecoveryState)
+	if state := dec.dec.DREDState(); state != nil {
+		if state.DREDRecovery != nil {
+			t.Fatalf("good decode eagerly allocated recovery state: %+v", state.DREDRecovery)
 		}
-		if state.decoderDREDNeuralState != nil {
-			t.Fatalf("good decode eagerly allocated neural runtime state: %+v", state.decoderDREDNeuralState)
+		if state.DREDNeural != nil {
+			t.Fatalf("good decode eagerly allocated neural runtime state: %+v", state.DREDNeural)
 		}
 	}
 	setValidDREDDecoderBlobForTest(t, dec)
@@ -12188,10 +12190,10 @@ func TestDecoderDecodePLCAppliesNeuralConcealmentWhenReady(t *testing.T) {
 		t.Fatalf("Decode(nil)=%d want %d", n, frameSize)
 	}
 	state := requireDecoderDREDState(t, dec)
-	if got := state.dredPLC.Blend(); got != 1 {
+	if got := state.PLC.Blend(); got != 1 {
 		t.Fatalf("Blend after neural PLC=%d want 1", got)
 	}
-	if got := state.dredPLC.PredictPos(); got != lpcnetplc.PLCBufSize {
+	if got := state.PLC.PredictPos(); got != lpcnetplc.PLCBufSize {
 		t.Fatalf("PredictPos after neural PLC=%d want %d", got, lpcnetplc.PLCBufSize)
 	}
 }
@@ -12205,7 +12207,7 @@ func TestDecoderCachesDREDSampleTimingForLaterFrame(t *testing.T) {
 	}
 	body := makeExperimentalDREDPayloadBodyForTest(t, 8, -4)
 	packet := make([]byte, len(base)*2+16)
-	n, err := buildPacketWithOptions(base[0]&0xFC, [][]byte{base[1:], base[1:]}, packet, 0, false, []packetExtensionData{
+	n, err := buildPacketWithOptions(base[0]&0xFC, [][]byte{base[1:], base[1:]}, packet, 0, false, []opuspacket.Extension{
 		{ID: internaldred.ExtensionID, Frame: 1, Data: append([]byte{'D', internaldred.ExperimentalVersion}, body...)},
 	}, false)
 	if err != nil {
@@ -12227,24 +12229,24 @@ func TestDecoderCachesDREDSampleTimingForLaterFrame(t *testing.T) {
 		t.Fatalf("Decode samples=%d want 1920", got)
 	}
 	state := requireDecoderDREDState(t, dec)
-	if state.dredCache.Parsed.Header.DredOffset != -4 {
-		t.Fatalf("dredCache.Parsed.Header.DredOffset=%d want -4", state.dredCache.Parsed.Header.DredOffset)
+	if state.Cache.Parsed.Header.DredOffset != -4 {
+		t.Fatalf("dredCache.Parsed.Header.DredOffset=%d want -4", state.Cache.Parsed.Header.DredOffset)
 	}
-	if state.dredCache.Parsed.Header.DredFrameOffset != 8 {
-		t.Fatalf("dredCache.Parsed.Header.DredFrameOffset=%d want 8", state.dredCache.Parsed.Header.DredFrameOffset)
+	if state.Cache.Parsed.Header.DredFrameOffset != 8 {
+		t.Fatalf("dredCache.Parsed.Header.DredFrameOffset=%d want 8", state.Cache.Parsed.Header.DredFrameOffset)
 	}
-	if state.dredCache.Parsed.Header.QMax != 15 {
-		t.Fatalf("dredCache.Parsed.Header.QMax=%d want 15", state.dredCache.Parsed.Header.QMax)
+	if state.Cache.Parsed.Header.QMax != 15 {
+		t.Fatalf("dredCache.Parsed.Header.QMax=%d want 15", state.Cache.Parsed.Header.QMax)
 	}
-	result := dec.cachedDREDResult(960)
+	result := dec.dec.CachedDREDResult(960)
 	if result.Availability.FeatureFrames != 4 || result.Availability.MaxLatents != 0 || result.Availability.OffsetSamples != -480 || result.Availability.EndSamples != 480 || result.Availability.AvailableSamples != 480 {
 		t.Fatalf("cachedDREDResult=%+v want availability {FeatureFrames:4 MaxLatents:0 OffsetSamples:-480 EndSamples:480 AvailableSamples:480}", result)
 	}
-	window := dec.cachedDREDFeatureWindow(960, 3840, 960, 0)
+	window := dec.dec.CachedDREDFeatureWindow(960, 3840, 960, 0)
 	if window.FeatureOffsetBase != 5 || window.RecoverableFeatureFrames != 0 || window.MissingPositiveFrames != 2 {
 		t.Fatalf("cachedDREDFeatureWindow=%+v want base=5 recoverable=0 missing=2", window)
 	}
-	if got := dec.cachedDREDMaxAvailableSamples(960); got != 480 {
+	if got := dec.dec.CachedDREDMaxAvailableSamples(960); got != 480 {
 		t.Fatalf("cachedDREDMaxAvailableSamples=%d want 480", got)
 	}
 }
@@ -12254,7 +12256,7 @@ func TestDecoderDREDCacheFollowsStandaloneModelAndIgnoreExtensions(t *testing.T)
 
 	base := makeValidCELTPacketForDREDTest(t)
 	body := makeExperimentalDREDPayloadBodyForTest(t, 0, 4)
-	extended := buildSingleFramePacketWithExtensionsForDREDTest(t, base, []packetExtensionData{
+	extended := buildSingleFramePacketWithExtensionsForDREDTest(t, base, []opuspacket.Extension{
 		{ID: internaldred.ExtensionID, Frame: 0, Data: append([]byte{'D', internaldred.ExperimentalVersion}, body...)},
 	})
 
@@ -12269,7 +12271,7 @@ func TestDecoderDREDCacheFollowsStandaloneModelAndIgnoreExtensions(t *testing.T)
 		t.Fatalf("Decode error: %v", err)
 	}
 	state := requireDecoderDREDState(t, dec)
-	if state.dredCache.Empty() {
+	if state.Cache.Empty() {
 		t.Fatal("expected cached DRED payload before main blob change")
 	}
 
@@ -12277,17 +12279,17 @@ func TestDecoderDREDCacheFollowsStandaloneModelAndIgnoreExtensions(t *testing.T)
 		t.Fatalf("SetDNNBlob(non_dred) error: %v", err)
 	}
 	state = requireDecoderDREDState(t, dec)
-	if !state.dredModelLoaded {
+	if !state.ModelLoaded {
 		t.Fatal("main decoder SetDNNBlob cleared standalone DRED model state")
 	}
-	if state.dredCache.Empty() {
+	if state.Cache.Empty() {
 		t.Fatal("main decoder SetDNNBlob cleared cached DRED payload")
 	}
-	dec.setDREDDecoderBlob(nil)
-	if state := dec.dredState(); state != nil && state.decoderDREDPayloadState != nil {
-		t.Fatalf("clearing standalone DRED model left payload sidecar=%+v", state.decoderDREDPayloadState)
+	dec.dec.SetDREDDecoderBlob(nil)
+	if state := dec.dec.DREDState(); state != nil && state.DREDPayload != nil {
+		t.Fatalf("clearing standalone DRED model left payload sidecar=%+v", state.DREDPayload)
 	}
-	if dec.dredCachedPayloadActive() {
+	if dec.dec.DREDCachedPayloadActive() {
 		t.Fatal("clearing standalone DRED model left cached payload active")
 	}
 
@@ -12296,11 +12298,11 @@ func TestDecoderDREDCacheFollowsStandaloneModelAndIgnoreExtensions(t *testing.T)
 		t.Fatalf("Decode after standalone rearm error: %v", err)
 	}
 	state = requireDecoderDREDState(t, dec)
-	if state.dredCache.Empty() {
+	if state.Cache.Empty() {
 		t.Fatal("expected cached DRED payload before ignore toggle")
 	}
 	dec.SetIgnoreExtensions(true)
-	if got := requireDecoderDREDState(t, dec).dredCache; got != (internaldred.Cache{}) {
+	if got := requireDecoderDREDState(t, dec).Cache; got != (internaldred.Cache{}) {
 		t.Fatalf("SetIgnoreExtensions(true) left DRED cache=%+v want zero state", got)
 	}
 }
@@ -12309,12 +12311,12 @@ func TestDecoderDREDCacheFollowsStandaloneModelAndIgnoreExtensions(t *testing.T)
 // This is a manually constructed packet that produces valid decoder output.
 // The TOC byte (0x78) indicates: config=15 (Hybrid FB 20ms), mono, code 0 (single frame).
 
-func requireDecoderDREDState(t testing.TB, dec *Decoder) *decoderDREDState {
+func requireDecoderDREDState(t testing.TB, dec *Decoder) *streamdec.DREDRuntime {
 	t.Helper()
 	if dec == nil {
 		t.Fatal("decoder is nil")
 	}
-	s := dec.dredState()
+	s := dec.dec.DREDState()
 	if s == nil {
 		t.Fatal("decoder DRED sidecar is nil")
 	}
@@ -12324,7 +12326,7 @@ func requireDecoderDREDState(t testing.TB, dec *Decoder) *decoderDREDState {
 func assertDecoderDREDRuntimeLoadedForTest(t testing.TB, dec *Decoder, label string) {
 	t.Helper()
 	state := requireDecoderDREDState(t, dec)
-	if !state.dredAnalysis.Loaded() || !state.dredPredictor.Loaded() || !state.dredFARGAN.Loaded() {
+	if !state.Analysis.Loaded() || !state.Predictor.Loaded() || !state.FARGAN.Loaded() {
 		t.Fatalf("decoder runtime models not loaded after %s", label)
 	}
 }
@@ -12365,7 +12367,7 @@ func TestDecoderSetDNNBlobRejectsNameOnlyModelBlob(t *testing.T) {
 	if err := dec.SetDNNBlob(makeNameCompleteDecoderTestDNNBlob()); !errors.Is(err, ErrInvalidArgument) {
 		t.Fatalf("SetDNNBlob(name-only decoder blob) error=%v want %v", err, ErrInvalidArgument)
 	}
-	if dec.dnnBlob != nil || dec.pitchDNNLoaded || dec.plcModelLoaded || dec.farganModelLoaded {
+	if dec.dec.DNNBlob != nil || dec.dec.PitchDNNLoaded || dec.dec.PLCModelLoaded || dec.dec.FARGANModelLoaded {
 		t.Fatal("decoder retained name-only DNN blob")
 	}
 }
@@ -12378,13 +12380,13 @@ func TestDecoderSetDNNBlobIgnoresNameOnlyDREDDecoderFamily(t *testing.T) {
 	if err := dec.SetDNNBlob(blob); err != nil {
 		t.Fatalf("SetDNNBlob(core blob with name-only DRED decoder family) error=%v want nil", err)
 	}
-	if dec.dnnBlob == nil || !dec.pitchDNNLoaded || !dec.plcModelLoaded || !dec.farganModelLoaded {
+	if dec.dec.DNNBlob == nil || !dec.dec.PitchDNNLoaded || !dec.dec.PLCModelLoaded || !dec.dec.FARGANModelLoaded {
 		t.Fatal("decoder did not retain valid core DNN blob with ignored DRED decoder extras")
 	}
-	if dec.dredPayloadScannerActive() || dec.dredCachedPayloadActive() {
+	if dec.dec.DREDPayloadScannerActive() || dec.dec.DREDCachedPayloadActive() {
 		t.Fatal("decoder armed standalone DRED payload state from ignored DRED decoder extras")
 	}
-	if state := dec.dredState(); state != nil {
+	if state := dec.dec.DREDState(); state != nil {
 		t.Fatalf("decoder allocated DRED sidecar from ignored DRED decoder extras: %+v", state)
 	}
 }
@@ -12411,31 +12413,31 @@ func TestDecoderSetDNNBlobRetainedAcrossReset(t *testing.T) {
 	if err := dec.SetDNNBlob(makeValidDecoderTestDNNBlob()); err != nil {
 		t.Fatalf("SetDNNBlob error: %v", err)
 	}
-	if dec.dnnBlob == nil {
+	if dec.dec.DNNBlob == nil {
 		t.Fatal("wrapper dnnBlob=nil want non-nil")
 	}
-	if !dec.pitchDNNLoaded || !dec.plcModelLoaded || !dec.farganModelLoaded {
+	if !dec.dec.PitchDNNLoaded || !dec.dec.PLCModelLoaded || !dec.dec.FARGANModelLoaded {
 		t.Fatal("decoder retained DNN model flags not armed from validated blob")
 	}
-	if dec.dredState() != nil {
-		t.Fatalf("decoder eagerly allocated DRED sidecar on SetDNNBlob: %+v", dec.dredState())
+	if dec.dec.DREDState() != nil {
+		t.Fatalf("decoder eagerly allocated DRED sidecar on SetDNNBlob: %+v", dec.dec.DREDState())
 	}
 	if extsupport.DREDRuntime {
-		if !dec.dredNeuralConcealmentReady() {
+		if !dec.dec.DREDNeuralConcealmentReady() {
 			t.Fatal("decoder failed to lazily materialize neural concealment runtime")
 		}
 		assertDecoderDREDRuntimeLoadedForTest(t, dec, "lazy materialization")
 	}
 
 	dec.Reset()
-	if dec.dnnBlob == nil {
+	if dec.dec.DNNBlob == nil {
 		t.Fatal("wrapper dnnBlob cleared by Reset")
 	}
-	if !dec.pitchDNNLoaded || !dec.plcModelLoaded || !dec.farganModelLoaded {
+	if !dec.dec.PitchDNNLoaded || !dec.dec.PLCModelLoaded || !dec.dec.FARGANModelLoaded {
 		t.Fatal("decoder retained DNN model flags cleared by Reset")
 	}
 	if extsupport.DREDRuntime {
-		if !dec.dredNeuralConcealmentReady() {
+		if !dec.dec.DREDNeuralConcealmentReady() {
 			t.Fatal("decoder failed to rematerialize neural concealment runtime after Reset")
 		}
 		assertDecoderDREDRuntimeLoadedForTest(t, dec, "Reset rematerialization")
@@ -12448,31 +12450,31 @@ func TestDecoderSetDNNBlobStereoRuntimeRetainedAcrossReset(t *testing.T) {
 	if err := dec.SetDNNBlob(makeValidDecoderTestDNNBlob()); err != nil {
 		t.Fatalf("SetDNNBlob error: %v", err)
 	}
-	if dec.dnnBlob == nil {
+	if dec.dec.DNNBlob == nil {
 		t.Fatal("wrapper dnnBlob=nil want non-nil")
 	}
-	if !dec.pitchDNNLoaded || !dec.plcModelLoaded || !dec.farganModelLoaded {
+	if !dec.dec.PitchDNNLoaded || !dec.dec.PLCModelLoaded || !dec.dec.FARGANModelLoaded {
 		t.Fatal("decoder retained DNN model flags not armed from validated blob")
 	}
-	if dec.dredState() != nil {
-		t.Fatalf("stereo decoder eagerly allocated DRED sidecar on SetDNNBlob: %+v", dec.dredState())
+	if dec.dec.DREDState() != nil {
+		t.Fatalf("stereo decoder eagerly allocated DRED sidecar on SetDNNBlob: %+v", dec.dec.DREDState())
 	}
 	if extsupport.DREDRuntime {
-		if !dec.dredNeuralConcealmentReady() {
+		if !dec.dec.DREDNeuralConcealmentReady() {
 			t.Fatal("stereo decoder failed to lazily materialize neural concealment runtime")
 		}
 		assertDecoderDREDRuntimeLoadedForTest(t, dec, "stereo lazy materialization")
 	}
 
 	dec.Reset()
-	if dec.dnnBlob == nil {
+	if dec.dec.DNNBlob == nil {
 		t.Fatal("wrapper dnnBlob cleared by Reset")
 	}
-	if !dec.pitchDNNLoaded || !dec.plcModelLoaded || !dec.farganModelLoaded {
+	if !dec.dec.PitchDNNLoaded || !dec.dec.PLCModelLoaded || !dec.dec.FARGANModelLoaded {
 		t.Fatal("decoder retained DNN model flags cleared by Reset")
 	}
 	if extsupport.DREDRuntime {
-		if !dec.dredNeuralConcealmentReady() {
+		if !dec.dec.DREDNeuralConcealmentReady() {
 			t.Fatal("stereo decoder failed to rematerialize neural concealment runtime after Reset")
 		}
 		assertDecoderDREDRuntimeLoadedForTest(t, dec, "stereo Reset rematerialization")
@@ -12618,11 +12620,11 @@ func TestDNNBlobControlAcceptsLibopusModelBlobs(t *testing.T) {
 	if err := dec.SetDNNBlob(decoderBlob); err != nil {
 		t.Fatalf("Decoder.SetDNNBlob(libopus decoder blob) error: %v", err)
 	}
-	if dec.dnnBlob == nil || !dec.pitchDNNLoaded || !dec.plcModelLoaded || !dec.farganModelLoaded {
+	if dec.dec.DNNBlob == nil || !dec.dec.PitchDNNLoaded || !dec.dec.PLCModelLoaded || !dec.dec.FARGANModelLoaded {
 		t.Fatal("decoder did not retain libopus decoder DNN blob model state")
 	}
-	if dec.dredState() != nil {
-		t.Fatalf("default decoder SetDNNBlob allocated DRED sidecar: %+v", dec.dredState())
+	if dec.dec.DREDState() != nil {
+		t.Fatalf("default decoder SetDNNBlob allocated DRED sidecar: %+v", dec.dec.DREDState())
 	}
 	rejectDec := newMonoTestDecoder(t)
 	if err := rejectDec.SetDNNBlob(encoderBlob); !errors.Is(err, ErrInvalidArgument) {
@@ -12754,15 +12756,15 @@ func TestDecodeDREDInt24NoOverflowOrPrematureAlloc(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewDecoder: %v", err)
 	}
-	initialCap := cap(dec.scratchPCM)
+	initialCap := cap(dec.scratch.PCM)
 
 	// Overflowing frameSizeSamples * channels must return an error, never panic.
 	pcm24 := make([]int32, 960*2)
 	if _, err := dec.DecodeDREDInt24(NewDRED(), 0, pcm24, math.MaxInt/2+1); err == nil {
 		t.Fatal("DecodeDREDInt24 accepted overflowing frameSizeSamples")
 	}
-	if cap(dec.scratchPCM) != initialCap {
-		t.Fatalf("DecodeDREDInt24 grew scratchPCM cap from %d to %d on invalid call", initialCap, cap(dec.scratchPCM))
+	if cap(dec.scratch.PCM) != initialCap {
+		t.Fatalf("DecodeDREDInt24 grew scratchPCM cap from %d to %d on invalid call", initialCap, cap(dec.scratch.PCM))
 	}
 
 	pcmF32 := make([]float32, 960*2)
@@ -12897,14 +12899,14 @@ func TestStandaloneDREDParseMatchesLibopus(t *testing.T) {
 	}{
 		{
 			name: "valid_payload",
-			packet: buildSingleFramePacketWithExtensionsForDREDTest(t, base, []packetExtensionData{
+			packet: buildSingleFramePacketWithExtensionsForDREDTest(t, base, []opuspacket.Extension{
 				{ID: internaldred.ExtensionID, Frame: 0, Data: append([]byte{'D', internaldred.ExperimentalVersion}, makeExperimentalDREDPayloadBodyForTest(t, 0, 4)...)},
 			}),
 			maxDREDSamples: 960,
 		},
 		{
 			name: "first_extension_invalid_second_valid",
-			packet: buildSingleFramePacketWithExtensionsForDREDTest(t, base, []packetExtensionData{
+			packet: buildSingleFramePacketWithExtensionsForDREDTest(t, base, []opuspacket.Extension{
 				{ID: internaldred.ExtensionID, Frame: 0, Data: []byte{'X', internaldred.ExperimentalVersion, 0x10}},
 				{ID: internaldred.ExtensionID, Frame: 0, Data: append([]byte{'D', internaldred.ExperimentalVersion}, makeExperimentalDREDPayloadBodyForTest(t, 0, 4)...)},
 			}),
@@ -12912,7 +12914,7 @@ func TestStandaloneDREDParseMatchesLibopus(t *testing.T) {
 		},
 		{
 			name: "short_experimental_payload",
-			packet: buildSingleFramePacketWithExtensionsForDREDTest(t, base, []packetExtensionData{
+			packet: buildSingleFramePacketWithExtensionsForDREDTest(t, base, []opuspacket.Extension{
 				{ID: internaldred.ExtensionID, Frame: 0, Data: []byte{'D', internaldred.ExperimentalVersion, 0xaa, 0xbb}},
 			}),
 			maxDREDSamples: 960,
@@ -12986,7 +12988,7 @@ func makeTwoFramePacketWithDREDForStandaloneTest(t *testing.T, dredFrameOffset, 
 	}
 	body := makeExperimentalDREDPayloadBodyForTest(t, dredFrameOffset, dredOffset)
 	packet := make([]byte, len(base)*2+16)
-	n, err := buildPacketWithOptions(base[0]&0xFC, [][]byte{base[1:], base[1:]}, packet, 0, false, []packetExtensionData{
+	n, err := buildPacketWithOptions(base[0]&0xFC, [][]byte{base[1:], base[1:]}, packet, 0, false, []opuspacket.Extension{
 		{ID: internaldred.ExtensionID, Frame: 1, Data: append([]byte{'D', internaldred.ExperimentalVersion}, body...)},
 	}, false)
 	if err != nil {
@@ -13445,7 +13447,7 @@ func TestParsedDREDAvailabilityMatchesLibopus(t *testing.T) {
 	}
 
 	twoFramePacket := make([]byte, len(base)*2+16)
-	n, err := buildPacketWithOptions(base[0]&0xFC, [][]byte{base[1:], base[1:]}, twoFramePacket, 0, false, []packetExtensionData{
+	n, err := buildPacketWithOptions(base[0]&0xFC, [][]byte{base[1:], base[1:]}, twoFramePacket, 0, false, []opuspacket.Extension{
 		{ID: internaldred.ExtensionID, Frame: 1, Data: append([]byte{'D', internaldred.ExperimentalVersion}, makeExperimentalDREDPayloadBodyForTest(t, 8, -4)...)},
 	}, false)
 	if err != nil {
@@ -13460,14 +13462,14 @@ func TestParsedDREDAvailabilityMatchesLibopus(t *testing.T) {
 	}{
 		{
 			name: "single_frame_offset_positive",
-			packet: buildSingleFramePacketWithExtensionsForDREDTest(t, base, []packetExtensionData{
+			packet: buildSingleFramePacketWithExtensionsForDREDTest(t, base, []opuspacket.Extension{
 				{ID: internaldred.ExtensionID, Frame: 0, Data: append([]byte{'D', internaldred.ExperimentalVersion}, makeExperimentalDREDPayloadBodyForTest(t, 0, 4)...)},
 			}),
 			maxDREDSamples: 960,
 		},
 		{
 			name:           "single_frame_offset_positive_large_request",
-			packet:         buildSingleFramePacketWithExtensionsForDREDTest(t, base, []packetExtensionData{{ID: internaldred.ExtensionID, Frame: 0, Data: append([]byte{'D', internaldred.ExperimentalVersion}, makeExperimentalDREDPayloadBodyForTest(t, 0, 4)...)}}),
+			packet:         buildSingleFramePacketWithExtensionsForDREDTest(t, base, []opuspacket.Extension{{ID: internaldred.ExtensionID, Frame: 0, Data: append([]byte{'D', internaldred.ExperimentalVersion}, makeExperimentalDREDPayloadBodyForTest(t, 0, 4)...)}}),
 			maxDREDSamples: 10080,
 		},
 		{
@@ -13477,7 +13479,7 @@ func TestParsedDREDAvailabilityMatchesLibopus(t *testing.T) {
 		},
 		{
 			name: "first_dred_extension_invalid_second_valid",
-			packet: buildSingleFramePacketWithExtensionsForDREDTest(t, base, []packetExtensionData{
+			packet: buildSingleFramePacketWithExtensionsForDREDTest(t, base, []opuspacket.Extension{
 				{ID: internaldred.ExtensionID, Frame: 0, Data: []byte{'X', internaldred.ExperimentalVersion, 0x10}},
 				{ID: internaldred.ExtensionID, Frame: 0, Data: append([]byte{'D', internaldred.ExperimentalVersion}, makeExperimentalDREDPayloadBodyForTest(t, 0, 4)...)},
 			}),
@@ -13485,7 +13487,7 @@ func TestParsedDREDAvailabilityMatchesLibopus(t *testing.T) {
 		},
 		{
 			name: "short_experimental_payload",
-			packet: buildSingleFramePacketWithExtensionsForDREDTest(t, base, []packetExtensionData{
+			packet: buildSingleFramePacketWithExtensionsForDREDTest(t, base, []opuspacket.Extension{
 				{ID: internaldred.ExtensionID, Frame: 0, Data: []byte{'D', internaldred.ExperimentalVersion, 0xaa, 0xbb}},
 			}),
 			maxDREDSamples: 960,
@@ -13494,7 +13496,7 @@ func TestParsedDREDAvailabilityMatchesLibopus(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			payload, frameOffset, ok, err := findDREDPayload(tc.packet)
+			payload, frameOffset, ok, err := opuspacket.FindDREDPayload(tc.packet)
 			if err != nil {
 				t.Fatalf("findDREDPayload error: %v", err)
 			}
@@ -13876,7 +13878,7 @@ func TestDREDControlModelBlobsMatchPinnedLibopusDigests(t *testing.T) {
 	}
 }
 
-func addDREDPayloadFuzzSeed(f *testing.F, extensions []packetExtensionData) {
+func addDREDPayloadFuzzSeed(f *testing.F, extensions []opuspacket.Extension) {
 	frames := [][]byte{{0x11, 0x22, 0x33}, {0x44, 0x55}}
 	packet := make([]byte, 128)
 	n, err := buildPacketWithOptions(GenerateTOC(31, false, 0)&0xFC, frames, packet, 0, false, extensions, false)
@@ -13887,13 +13889,13 @@ func addDREDPayloadFuzzSeed(f *testing.F, extensions []packetExtensionData) {
 
 func FuzzFindDREDPayload_NoPanic(f *testing.F) {
 	validPayload := []byte{0xaa, 0xbb, 0xcc, 0xdd}
-	addDREDPayloadFuzzSeed(f, []packetExtensionData{
+	addDREDPayloadFuzzSeed(f, []opuspacket.Extension{
 		{ID: internaldred.ExtensionID, Frame: 1, Data: append([]byte{'D', internaldred.ExperimentalVersion}, validPayload...)},
 	})
-	addDREDPayloadFuzzSeed(f, []packetExtensionData{
+	addDREDPayloadFuzzSeed(f, []opuspacket.Extension{
 		{ID: internaldred.ExtensionID, Frame: 0, Data: []byte{'X', internaldred.ExperimentalVersion, 0xaa}},
 	})
-	addDREDPayloadFuzzSeed(f, []packetExtensionData{
+	addDREDPayloadFuzzSeed(f, []opuspacket.Extension{
 		{ID: internaldred.ExtensionID, Frame: 0, Data: []byte{'X', internaldred.ExperimentalVersion, 0x10}},
 		{ID: internaldred.ExtensionID, Frame: 0, Data: append([]byte{'D', internaldred.ExperimentalVersion}, validPayload...)},
 	})
@@ -13905,7 +13907,7 @@ func FuzzFindDREDPayload_NoPanic(f *testing.F) {
 		if len(packet) > 4096 {
 			packet = packet[:4096]
 		}
-		payload, frameOffset, ok, err := findDREDPayload(packet)
+		payload, frameOffset, ok, err := opuspacket.FindDREDPayload(packet)
 		if err != nil {
 			return
 		}
@@ -13930,7 +13932,7 @@ func TestFindDREDPayload(t *testing.T) {
 		{0x44, 0x55, 0x66},
 	}
 	wantPayload := []byte{0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xf0, 0x12, 0x34}
-	extensions := []packetExtensionData{
+	extensions := []opuspacket.Extension{
 		{ID: internaldred.ExtensionID, Frame: 1, Data: append([]byte{'D', internaldred.ExperimentalVersion}, wantPayload...)},
 	}
 	packet := make([]byte, 64)
@@ -13939,7 +13941,7 @@ func TestFindDREDPayload(t *testing.T) {
 		t.Fatalf("buildPacketWithOptions error: %v", err)
 	}
 
-	payload, frameOffset, ok, err := findDREDPayload(packet[:n])
+	payload, frameOffset, ok, err := opuspacket.FindDREDPayload(packet[:n])
 	if err != nil {
 		t.Fatalf("findDREDPayload error: %v", err)
 	}
@@ -13956,7 +13958,7 @@ func TestFindDREDPayload(t *testing.T) {
 
 func TestFindDREDPayloadSkipsWrongExperimentalHeader(t *testing.T) {
 	frames := [][]byte{{0x11, 0x22, 0x33}}
-	extensions := []packetExtensionData{
+	extensions := []opuspacket.Extension{
 		{ID: internaldred.ExtensionID, Frame: 0, Data: []byte{'X', internaldred.ExperimentalVersion, 0xaa}},
 	}
 	packet := make([]byte, 64)
@@ -13965,7 +13967,7 @@ func TestFindDREDPayloadSkipsWrongExperimentalHeader(t *testing.T) {
 		t.Fatalf("buildPacketWithOptions error: %v", err)
 	}
 
-	payload, frameOffset, ok, err := findDREDPayload(packet[:n])
+	payload, frameOffset, ok, err := opuspacket.FindDREDPayload(packet[:n])
 	if err != nil {
 		t.Fatalf("findDREDPayload error: %v", err)
 	}
@@ -13977,7 +13979,7 @@ func TestFindDREDPayloadSkipsWrongExperimentalHeader(t *testing.T) {
 func TestFindDREDPayloadSkipsEarlierInvalidDREDExtension(t *testing.T) {
 	frames := [][]byte{{0x11, 0x22, 0x33}}
 	wantPayload := []byte{0xaa, 0xbb, 0xcc}
-	extensions := []packetExtensionData{
+	extensions := []opuspacket.Extension{
 		{ID: internaldred.ExtensionID, Frame: 0, Data: []byte{'X', internaldred.ExperimentalVersion, 0x10}},
 		{ID: internaldred.ExtensionID, Frame: 0, Data: append([]byte{'D', internaldred.ExperimentalVersion}, wantPayload...)},
 	}
@@ -13987,7 +13989,7 @@ func TestFindDREDPayloadSkipsEarlierInvalidDREDExtension(t *testing.T) {
 		t.Fatalf("buildPacketWithOptions error: %v", err)
 	}
 
-	payload, frameOffset, ok, err := findDREDPayload(packet[:n])
+	payload, frameOffset, ok, err := opuspacket.FindDREDPayload(packet[:n])
 	if err != nil {
 		t.Fatalf("findDREDPayload error: %v", err)
 	}
@@ -13999,7 +14001,7 @@ func TestFindDREDPayloadSkipsEarlierInvalidDREDExtension(t *testing.T) {
 func TestFindDREDPayloadKeepsShortExperimentalPayload(t *testing.T) {
 	frames := [][]byte{{0x11, 0x22, 0x33}}
 	wantPayload := []byte{0xaa, 0xbb}
-	extensions := []packetExtensionData{
+	extensions := []opuspacket.Extension{
 		{ID: internaldred.ExtensionID, Frame: 0, Data: append([]byte{'D', internaldred.ExperimentalVersion}, wantPayload...)},
 	}
 	packet := make([]byte, 64)
@@ -14008,7 +14010,7 @@ func TestFindDREDPayloadKeepsShortExperimentalPayload(t *testing.T) {
 		t.Fatalf("buildPacketWithOptions error: %v", err)
 	}
 
-	payload, frameOffset, ok, err := findDREDPayload(packet[:n])
+	payload, frameOffset, ok, err := opuspacket.FindDREDPayload(packet[:n])
 	if err != nil {
 		t.Fatalf("findDREDPayload error: %v", err)
 	}
@@ -14657,7 +14659,7 @@ func TestEncoderDREDDurationDifferentialFuzz(t *testing.T) {
 						absentOK++
 						return
 					}
-					wantPayload, wantOffset, ok, err := findDREDPayload(packetInfo.packet)
+					wantPayload, wantOffset, ok, err := opuspacket.FindDREDPayload(packetInfo.packet)
 					if err != nil {
 						t.Fatalf("findDREDPayload(libopus) error: %v", err)
 					}
@@ -14736,15 +14738,15 @@ func TestDREDLowDelayFullSequenceEncoderMatchesLibopus(t *testing.T) {
 					for diff < limit && got[frame].packet[diff] == want[frame].packet[diff] {
 						diff++
 					}
-					gotDRED, gotOffset, gotOK, gotErr := findDREDPayload(got[frame].packet)
-					wantDRED, wantOffset, wantOK, wantErr := findDREDPayload(want[frame].packet)
+					gotDRED, gotOffset, gotOK, gotErr := opuspacket.FindDREDPayload(got[frame].packet)
+					wantDRED, wantOffset, wantOK, wantErr := opuspacket.FindDREDPayload(want[frame].packet)
 					t.Fatalf("frame %d packet mismatch at byte %d: Go len=%d C len=%d Go=%x C=%x; DRED Go=(%t,%d,%x,%v) C=(%t,%d,%x,%v)",
 						frame, diff, len(got[frame].packet), len(want[frame].packet),
 						got[frame].packet[:min(len(got[frame].packet), 32)],
 						want[frame].packet[:min(len(want[frame].packet), 32)],
 						gotOK, gotOffset, gotDRED, gotErr, wantOK, wantOffset, wantDRED, wantErr)
 				}
-				_, _, ok, err := findDREDPayload(got[frame].packet)
+				_, _, ok, err := opuspacket.FindDREDPayload(got[frame].packet)
 				if err != nil {
 					t.Fatalf("frame %d findDREDPayload: %v", frame, err)
 				}
@@ -14955,7 +14957,7 @@ func TestEncoderCarriedDREDPayloadMatchesLibopusCELTFullband20msStereo(t *testin
 	if err != nil {
 		libopustest.HelperUnavailable(t, "stereo CELT DRED packet", err)
 	}
-	wantPayload, wantOffset, ok, err := findDREDPayload(packetInfo.packet)
+	wantPayload, wantOffset, ok, err := opuspacket.FindDREDPayload(packetInfo.packet)
 	if err != nil {
 		t.Fatalf("findDREDPayload(libopus) error: %v", err)
 	}
@@ -14996,7 +14998,7 @@ func TestEncoderCarriedDREDPayloadMatchesLibopusHybridFullband20ms(t *testing.T)
 	if err != nil {
 		libopustest.HelperUnavailable(t, "hybrid DRED packet", err)
 	}
-	wantPayload, wantOffset, ok, err := findDREDPayload(packetInfo.packet)
+	wantPayload, wantOffset, ok, err := opuspacket.FindDREDPayload(packetInfo.packet)
 	if err != nil {
 		t.Fatalf("findDREDPayload(libopus) error: %v", err)
 	}
@@ -15026,7 +15028,7 @@ func TestEncoderCarriedDREDPayloadMatchesLibopusHybridFullband40ms(t *testing.T)
 	if err != nil {
 		libopustest.HelperUnavailable(t, "40 ms hybrid DRED packet", err)
 	}
-	wantPayload, wantOffset, ok, err := findDREDPayload(packetInfo.packet)
+	wantPayload, wantOffset, ok, err := opuspacket.FindDREDPayload(packetInfo.packet)
 	if err != nil {
 		t.Fatalf("findDREDPayload(libopus) error: %v", err)
 	}
@@ -15058,7 +15060,7 @@ func TestEncoderCarriedDREDPayloadMatchesLibopusHybridFullband20msStereo(t *test
 	if err != nil {
 		libopustest.HelperUnavailable(t, "stereo hybrid DRED packet", err)
 	}
-	wantPayload, wantOffset, ok, err := findDREDPayload(packetInfo.packet)
+	wantPayload, wantOffset, ok, err := opuspacket.FindDREDPayload(packetInfo.packet)
 	if err != nil {
 		t.Fatalf("findDREDPayload(libopus) error: %v", err)
 	}
@@ -15091,7 +15093,7 @@ func TestEncoderCarriedDREDPayloadMatchesLibopusHybridFullband40msStereo(t *test
 	if err != nil {
 		libopustest.HelperUnavailable(t, "40 ms stereo hybrid DRED packet", err)
 	}
-	wantPayload, wantOffset, ok, err := findDREDPayload(packetInfo.packet)
+	wantPayload, wantOffset, ok, err := opuspacket.FindDREDPayload(packetInfo.packet)
 	if err != nil {
 		t.Fatalf("findDREDPayload(libopus) error: %v", err)
 	}
@@ -15454,7 +15456,7 @@ func scanDREDEmissionWithSettings(t *testing.T, settings encoderDREDPacketSettin
 		if toc.Mode != wantMode || toc.Bandwidth != settings.bandwidth || packetDuration != settings.frameSize {
 			continue
 		}
-		payload, frameOffset, ok, err := findDREDPayload(gotPacket)
+		payload, frameOffset, ok, err := opuspacket.FindDREDPayload(gotPacket)
 		if err != nil {
 			t.Fatalf("findDREDPayload(frame=%d) error: %v", frameIdx, err)
 		}
@@ -15553,7 +15555,7 @@ func TestEncoderCarriedDREDPayloadMatchesLibopusSilkWideband20ms(t *testing.T) {
 	if err != nil {
 		libopustest.HelperUnavailable(t, "DRED packet", err)
 	}
-	wantPayload, wantOffset, ok, err := findDREDPayload(packetInfo.packet)
+	wantPayload, wantOffset, ok, err := opuspacket.FindDREDPayload(packetInfo.packet)
 	if err != nil {
 		t.Fatalf("findDREDPayload(libopus) error: %v", err)
 	}
@@ -15589,7 +15591,7 @@ func TestEncoderCarriedDREDPayloadMatchesLibopusSilkWideband20msCBR(t *testing.T
 	if err != nil {
 		libopustest.HelperUnavailable(t, "CBR DRED packet", err)
 	}
-	wantPayload, wantOffset, ok, err := findDREDPayload(packetInfo.packet)
+	wantPayload, wantOffset, ok, err := opuspacket.FindDREDPayload(packetInfo.packet)
 	if err != nil {
 		t.Fatalf("findDREDPayload(libopus) error: %v", err)
 	}
@@ -15632,7 +15634,7 @@ func TestEncoderCarriedDREDPayloadMatchesLibopusSilkWideband40ms(t *testing.T) {
 	if err != nil {
 		libopustest.HelperUnavailable(t, "40 ms DRED packet", err)
 	}
-	wantPayload, wantOffset, ok, err := findDREDPayload(packetInfo.packet)
+	wantPayload, wantOffset, ok, err := opuspacket.FindDREDPayload(packetInfo.packet)
 	if err != nil {
 		t.Fatalf("findDREDPayload(libopus) error: %v", err)
 	}
@@ -15666,7 +15668,7 @@ func TestEncoderCarriedDREDPayloadMatchesLibopusSilkWideband60ms(t *testing.T) {
 	if err != nil {
 		libopustest.HelperUnavailable(t, "60 ms DRED packet", err)
 	}
-	wantPayload, wantOffset, ok, err := findDREDPayload(packetInfo.packet)
+	wantPayload, wantOffset, ok, err := opuspacket.FindDREDPayload(packetInfo.packet)
 	if err != nil {
 		t.Fatalf("findDREDPayload(libopus) error: %v", err)
 	}
@@ -15702,7 +15704,7 @@ func TestEncoderCarriedDREDPayloadMatchesLibopusSilkWidebandLongFrames(t *testin
 			if err != nil {
 				libopustest.HelperUnavailable(t, "long SILK DRED packet", err)
 			}
-			wantPayload, wantOffset, ok, err := findDREDPayload(packetInfo.packet)
+			wantPayload, wantOffset, ok, err := opuspacket.FindDREDPayload(packetInfo.packet)
 			if err != nil {
 				t.Fatalf("findDREDPayload(libopus) error: %v", err)
 			}
@@ -15741,7 +15743,7 @@ func TestEncoderCarriedDREDPayloadMatchesLibopusHybridFullband20msPayloadOnly(t 
 	if err != nil {
 		libopustest.HelperUnavailable(t, "hybrid DRED packet", err)
 	}
-	wantPayload, wantOffset, ok, err := findDREDPayload(packetInfo.packet)
+	wantPayload, wantOffset, ok, err := opuspacket.FindDREDPayload(packetInfo.packet)
 	if err != nil {
 		t.Fatalf("findDREDPayload(libopus) error: %v", err)
 	}
@@ -15771,7 +15773,7 @@ func TestEncoderCarriedDREDPayloadMatchesLibopusHybridFullband40msPayloadOnly(t 
 	if err != nil {
 		libopustest.HelperUnavailable(t, "40 ms hybrid DRED packet", err)
 	}
-	wantPayload, wantOffset, ok, err := findDREDPayload(packetInfo.packet)
+	wantPayload, wantOffset, ok, err := opuspacket.FindDREDPayload(packetInfo.packet)
 	if err != nil {
 		t.Fatalf("findDREDPayload(libopus) error: %v", err)
 	}
@@ -15802,7 +15804,7 @@ func TestEncoderCarriedDREDPayloadMatchesLibopusHybridFullband40msStereoPayloadO
 	if err != nil {
 		libopustest.HelperUnavailable(t, "40 ms stereo hybrid DRED packet", err)
 	}
-	wantPayload, wantOffset, ok, err := findDREDPayload(packetInfo.packet)
+	wantPayload, wantOffset, ok, err := opuspacket.FindDREDPayload(packetInfo.packet)
 	if err != nil {
 		t.Fatalf("findDREDPayload(libopus) error: %v", err)
 	}
@@ -15833,7 +15835,7 @@ func TestEncoderCarriedDREDPayloadMatchesLibopusCELTFullband20ms(t *testing.T) {
 	if err != nil {
 		libopustest.HelperUnavailable(t, "CELT DRED packet", err)
 	}
-	wantPayload, wantOffset, ok, err := findDREDPayload(packetInfo.packet)
+	wantPayload, wantOffset, ok, err := opuspacket.FindDREDPayload(packetInfo.packet)
 	if err != nil {
 		t.Fatalf("findDREDPayload(libopus) error: %v", err)
 	}
@@ -15874,7 +15876,7 @@ func TestEncoderCarriedDREDPayloadMatchesLibopusCELTFullbandLongFrames(t *testin
 			if err != nil {
 				libopustest.HelperUnavailable(t, "CELT DRED packet", err)
 			}
-			wantPayload, wantOffset, ok, err := findDREDPayload(packetInfo.packet)
+			wantPayload, wantOffset, ok, err := opuspacket.FindDREDPayload(packetInfo.packet)
 			if err != nil {
 				t.Fatalf("findDREDPayload(libopus) error: %v", err)
 			}
@@ -15951,7 +15953,7 @@ func TestEncoderCarriedDREDPayloadMatchesLibopusSilkWideband20msStereo(t *testin
 	if err != nil {
 		libopustest.HelperUnavailable(t, "stereo silk DRED packet", err)
 	}
-	wantPayload, wantOffset, ok, err := findDREDPayload(packetInfo.packet)
+	wantPayload, wantOffset, ok, err := opuspacket.FindDREDPayload(packetInfo.packet)
 	if err != nil {
 		t.Fatalf("findDREDPayload(libopus) error: %v", err)
 	}
@@ -15987,7 +15989,7 @@ func TestEncoderCarriedDREDPayloadMatchesLibopusSilkWideband40msStereo(t *testin
 	if err != nil {
 		libopustest.HelperUnavailable(t, "stereo 40 ms silk DRED packet", err)
 	}
-	wantPayload, wantOffset, ok, err := findDREDPayload(packetInfo.packet)
+	wantPayload, wantOffset, ok, err := opuspacket.FindDREDPayload(packetInfo.packet)
 	if err != nil {
 		t.Fatalf("findDREDPayload(libopus) error: %v", err)
 	}
@@ -16023,7 +16025,7 @@ func TestEncoderCarriedDREDPayloadMatchesLibopusSilkWideband60msStereo(t *testin
 	if err != nil {
 		libopustest.HelperUnavailable(t, "stereo 60 ms silk DRED packet", err)
 	}
-	wantPayload, wantOffset, ok, err := findDREDPayload(packetInfo.packet)
+	wantPayload, wantOffset, ok, err := opuspacket.FindDREDPayload(packetInfo.packet)
 	if err != nil {
 		t.Fatalf("findDREDPayload(libopus) error: %v", err)
 	}
@@ -16106,7 +16108,7 @@ func encodeUntilMultistreamDREDPacket(t *testing.T, mode encpkg.Mode, bandwidth 
 		if toc.Mode != wantMode || toc.Bandwidth != bandwidth || packetDuration != frameSize {
 			continue
 		}
-		payload, frameOffset, ok, err := findDREDPayload(gotPacket)
+		payload, frameOffset, ok, err := opuspacket.FindDREDPayload(gotPacket)
 		if err != nil {
 			t.Fatalf("findDREDPayload(frame=%d) error: %v", frameIdx, err)
 		}
@@ -16130,7 +16132,7 @@ func TestMultistreamEncoderCarriedDREDPayloadMatchesLibopusSilkWideband20msStere
 	if err != nil {
 		libopustest.HelperUnavailable(t, "stereo silk DRED packet", err)
 	}
-	wantPayload, wantOffset, ok, err := findDREDPayload(packetInfo.packet)
+	wantPayload, wantOffset, ok, err := opuspacket.FindDREDPayload(packetInfo.packet)
 	if err != nil {
 		t.Fatalf("findDREDPayload(libopus) error: %v", err)
 	}
@@ -16172,7 +16174,7 @@ func TestMultistreamEncoderCarriedDREDPayloadMatchesLibopusCELTFullband20msStere
 	if err != nil {
 		libopustest.HelperUnavailable(t, "stereo CELT DRED packet", err)
 	}
-	wantPayload, wantOffset, ok, err := findDREDPayload(packetInfo.packet)
+	wantPayload, wantOffset, ok, err := opuspacket.FindDREDPayload(packetInfo.packet)
 	if err != nil {
 		t.Fatalf("findDREDPayload(libopus) error: %v", err)
 	}
@@ -16212,7 +16214,7 @@ func TestMultistreamEncoderCarriedDREDPayloadMatchesLibopusHybridFullband20msSte
 	if err != nil {
 		libopustest.HelperUnavailable(t, "stereo hybrid DRED packet", err)
 	}
-	wantPayload, wantOffset, ok, err := findDREDPayload(packetInfo.packet)
+	wantPayload, wantOffset, ok, err := opuspacket.FindDREDPayload(packetInfo.packet)
 	if err != nil {
 		t.Fatalf("findDREDPayload(libopus) error: %v", err)
 	}
@@ -16252,7 +16254,7 @@ func TestMultistreamEncoderCarriedDREDPayloadMatchesLibopusSilkWideband40msStere
 	if err != nil {
 		libopustest.HelperUnavailable(t, "stereo 40 ms silk DRED packet", err)
 	}
-	wantPayload, wantOffset, ok, err := findDREDPayload(packetInfo.packet)
+	wantPayload, wantOffset, ok, err := opuspacket.FindDREDPayload(packetInfo.packet)
 	if err != nil {
 		t.Fatalf("findDREDPayload(libopus) error: %v", err)
 	}
@@ -16292,7 +16294,7 @@ func TestMultistreamEncoderCarriedDREDPayloadMatchesLibopusSilkWideband60msStere
 	if err != nil {
 		libopustest.HelperUnavailable(t, "stereo 60 ms silk DRED packet", err)
 	}
-	wantPayload, wantOffset, ok, err := findDREDPayload(packetInfo.packet)
+	wantPayload, wantOffset, ok, err := opuspacket.FindDREDPayload(packetInfo.packet)
 	if err != nil {
 		t.Fatalf("findDREDPayload(libopus) error: %v", err)
 	}
@@ -16332,7 +16334,7 @@ func TestMultistreamEncoderCarriedDREDPayloadMatchesLibopusHybridFullband40msSte
 	if err != nil {
 		libopustest.HelperUnavailable(t, "stereo 40 ms hybrid DRED packet", err)
 	}
-	wantPayload, wantOffset, ok, err := findDREDPayload(packetInfo.packet)
+	wantPayload, wantOffset, ok, err := opuspacket.FindDREDPayload(packetInfo.packet)
 	if err != nil {
 		t.Fatalf("findDREDPayload(libopus) error: %v", err)
 	}
@@ -16372,7 +16374,7 @@ func TestMultistreamEncoderCarriedDREDPayloadMatchesLibopusCELTFullband40msStere
 	if err != nil {
 		libopustest.HelperUnavailable(t, "stereo 40 ms CELT DRED packet", err)
 	}
-	wantPayload, wantOffset, ok, err := findDREDPayload(packetInfo.packet)
+	wantPayload, wantOffset, ok, err := opuspacket.FindDREDPayload(packetInfo.packet)
 	if err != nil {
 		t.Fatalf("findDREDPayload(libopus) error: %v", err)
 	}
@@ -16467,13 +16469,13 @@ func TestPublicDREDDecoderDecodeWithCoreModelsStaysZeroAlloc(t *testing.T) {
 	if err := dec.SetComplexity(5); err != nil {
 		t.Fatalf("SetComplexity(5): %v", err)
 	}
-	if !dec.dredNeuralModelsLoaded() {
+	if !dec.dec.DREDNeuralModelsLoaded() {
 		t.Fatal("decoder did not retain neural model readiness")
 	}
-	if dec.dredPayloadScannerActive() {
+	if dec.dec.DREDPayloadScannerActive() {
 		t.Fatal("core decoder DNN blob armed standalone DRED payload scanning")
 	}
-	if dec.dredGoodPacketMarkerActive() {
+	if dec.dec.DREDGoodPacketMarkerActive() {
 		t.Fatal("core decoder DNN blob armed good-packet DRED marker work")
 	}
 
@@ -16482,7 +16484,7 @@ func TestPublicDREDDecoderDecodeWithCoreModelsStaysZeroAlloc(t *testing.T) {
 	if _, err := dec.Decode(packet, pcm); err != nil {
 		t.Fatalf("warmup Decode: %v", err)
 	}
-	if state := dec.dredState(); state != nil {
+	if state := dec.dec.DREDState(); state != nil {
 		t.Fatalf("warmup Decode woke DRED sidecar: %+v", state)
 	}
 	// celt_decode_lost selects FRAME_PLC_NEURAL for a lost CELT frame once the
@@ -16491,11 +16493,11 @@ func TestPublicDREDDecoderDecodeWithCoreModelsStaysZeroAlloc(t *testing.T) {
 	if _, err := dec.Decode(nil, pcm); err != nil {
 		t.Fatalf("warmup Decode(nil): %v", err)
 	}
-	state := dec.dredState()
-	if state == nil || state.decoderDREDNeuralState == nil {
+	state := dec.dec.DREDState()
+	if state == nil || state.DREDNeural == nil {
 		t.Fatalf("warmup Decode(nil) did not run neural concealment: %+v", state)
 	}
-	if state.decoderDREDPayloadState != nil {
+	if state.DREDPayload != nil {
 		t.Fatalf("warmup Decode(nil) woke DRED payload state without a DRED payload: %+v", state)
 	}
 	if _, err := dec.Decode(packet, pcm); err != nil {
@@ -16513,7 +16515,7 @@ func TestPublicDREDDecoderDecodeWithCoreModelsStaysZeroAlloc(t *testing.T) {
 	if allocs != 0 {
 		t.Fatalf("public Decode and loss concealment with core DNN models allocs/op = %.2f, want 0", allocs)
 	}
-	if state := dec.dredState(); state == nil || state.decoderDREDPayloadState != nil {
+	if state := dec.dec.DREDState(); state == nil || state.DREDPayload != nil {
 		t.Fatalf("allocation guard woke DRED payload state: %+v", state)
 	}
 }

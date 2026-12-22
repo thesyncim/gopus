@@ -50,7 +50,7 @@ func TestDecoderPitchUsesPreviousFrameMode(t *testing.T) {
 		if _, err := dec.Decode([]byte{toc}, out); err != nil {
 			t.Fatal(err)
 		}
-		silkLag := dec.silkDecoder.GetLagPrev() * 3
+		silkLag := dec.dec.SILK.GetLagPrev() * 3
 		if got := dec.Pitch(); got == 0 || got != silkLag {
 			t.Fatalf("config %d DTX: Pitch()=%d, want wideband SILK lag %d", toc>>3, got, silkLag)
 		}
