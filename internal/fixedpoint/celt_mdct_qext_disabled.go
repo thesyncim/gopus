@@ -7,3 +7,9 @@ type qextMDCTScratch struct{}
 func (e *CELTEncoder) mdctForward(in, out []int32, overlap, shift, stride int, scratch *celtEncodeScratch) {
 	e.mdct.MDCTForward(in, out, e.window, overlap, shift, stride, scratch)
 }
+
+// reserveMDCT sizes the transform buffers for up to n coefficients.
+func (s *celtEncodeScratch) reserveMDCT(n int) {
+	ensureInt32(&s.mdctF, n)
+	ensureFFTCpx(&s.mdctF2, n/2)
+}

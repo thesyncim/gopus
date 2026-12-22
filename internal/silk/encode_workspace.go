@@ -226,9 +226,13 @@ var silkInternalRatesHz = [...]int{8000, 12000, 16000}
 func (s *PacketEncoder) Reserve(apiFsHz, frameSize, maxPayloadBytes int) {
 	s.ws.Reserve(apiFsHz, frameSize, maxPayloadBytes)
 	for _, enc := range s.state {
+		if enc == nil {
+			continue
+		}
+		enc.reserveFixed(maxPayloadBytes)
 		// setupResamplers initializes the resampler of an encoder that has no
 		// internal rate yet, so its state is free to size buffers with.
-		if enc == nil || enc.fsKHz != 0 {
+		if enc.fsKHz != 0 {
 			continue
 		}
 		for _, fsHz := range silkInternalRatesHz {

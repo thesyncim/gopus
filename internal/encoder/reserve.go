@@ -27,6 +27,7 @@ func (e *Encoder) Reserve(frameSize int, celtOnly bool) {
 	e.ensureCELTPrefill(fs / 400 * channels)
 	e.ensureFramePayload(maxPacketBytes)
 	e.analyzer.reserve()
+	e.reserveFixedInput(frameSize)
 	if frameSize > fs/50 {
 		e.resetPacketFrameScratch()
 		// A repacketized packet adds a code 3 header, the frame lengths and the

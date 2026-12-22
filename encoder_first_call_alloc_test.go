@@ -1,5 +1,3 @@
-//go:build !gopus_fixed_point
-
 package gopus_test
 
 import (

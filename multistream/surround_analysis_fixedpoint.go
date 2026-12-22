@@ -78,6 +78,9 @@ func (s *surroundAnalysisState) applyEnergyMasks(e *Encoder, frameSize int, inpu
 // reserve sizes the buffers for an analysis of size samples per channel.
 func (s *surroundAnalysisState) reserve(size int) {
 	s.ensureInputScratch(surroundOverlap + size)
+	if freqSize, ok := surroundAnalysisFreqSize(size); ok {
+		s.bandAnalyzer.Reserve(freqSize)
+	}
 }
 
 func (s *surroundAnalysisState) ensureInputScratch(size int) []int32 {

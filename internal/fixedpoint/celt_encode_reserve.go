@@ -2,9 +2,9 @@
 
 package fixedpoint
 
-// ReserveFrameScratch sizes the fixed CELT working buffers used when a child
-// Opus encoder changes from SILK to CELT at the same caller frame size. It
-// preserves all CELT predictor and range-coder state.
+// ReserveFrameScratch sizes every working buffer for frames of frameSize samples
+// per channel and payloads of up to maxPayloadBytes, so that encoding such frames
+// never allocates. It preserves all CELT predictor and range-coder state.
 func (e *CELTEncoder) ReserveFrameScratch(frameSize, maxPayloadBytes int) {
 	if frameSize <= 0 || maxPayloadBytes <= 0 {
 		return
@@ -43,6 +43,41 @@ func (e *CELTEncoder) ReserveFrameScratch(frameSize, maxPayloadBytes int) {
 	ensureInt32(&s.qXSave2, n)
 	ensureInt32(&s.qYSave2, n)
 	ensureInt32(&s.qNormSave2, n)
+	overlap := e.overlap
+	bandN := channels * bands
+	for _, buf := range []*[]int32{&s.bandE, &s.bandLogE, &s.bandLogE2, &s.surroundDynalloc, &s.energyErr,
+		&s.daFollower, &s.daNoise, &s.qceOldIntra, &s.qceErrIntra} {
+		ensureInt32(buf, bandN)
+	}
+	for _, buf := range []*[]int32{&s.tfRes, &s.offsets32, &s.caps, &s.fineQuant, &s.finePriority, &s.pulses,
+		&s.daBandLogE3, &s.daMask, &s.daSig} {
+		ensureInt32(buf, bands)
+	}
+	ensureInt32(&s.in, channels*(n+overlap))
+	ensureInt32(&s.freq, channels*n)
+	ensureInt32(&s.bandX, channels*n)
+	s.reserveMDCT(n)
+	s.allocScratch.Reserve(bands)
+	ensureInt32(&s.prefBefore, channels)
+	ensureInt32(&s.prefAfter, channels)
+	ensureByteScratch(&s.qCollapse, bandN)
+	ensureInt32(&s.toneLPC, 2)
+	ensureInt16(&s.toneX, n+overlap)
+	ensureInt16(&s.transientTmp, n+overlap)
+
+	// The widest band bounds the PVQ and Hadamard buffers.
+	widest := 0
+	for i := range bands {
+		widest = max(widest, int(e.eBands[i+1]-e.eBands[i]))
+	}
+	widest *= max(n/e.shortMdctSize, 1)
+	ensureInt32(&s.pvqIy, widest+3)
+	ensureInt32(&s.pvqY, widest)
+	ensureBool(&s.pvqSignx, widest)
+	ensureInt32(&s.hadamardTmp, widest)
+
+	s.qceEncStart.ReserveBufferCapacity(maxPayloadBytes)
+	s.qceEncIntra.ReserveBufferCapacity(maxPayloadBytes)
 	s.rdoSnapPre.ReserveBufferCapacity(maxPayloadBytes)
 	s.rdoSnap2.ReserveBufferCapacity(maxPayloadBytes)
 	s.qextRDOSnapPre.ReserveBufferCapacity(maxPayloadBytes)
