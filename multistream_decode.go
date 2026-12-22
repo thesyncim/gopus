@@ -51,92 +51,16 @@ func (d *MultistreamDecoder) decodeScratchFor(n int) []float32 {
 	return d.decodeScratch[:n]
 }
 
-func (d *MultistreamDecoder) nextPLCChunkSamples(remaining int) int {
-	chunk := int(d.sampleRate) / 50
-	if chunk <= 0 || remaining < chunk {
-		return remaining
+// decodePLC conceals frameSize samples per channel into pcm. The whole request
+// goes to the stream decoders in one call: opus_decode_native splits it into
+// frames and reports the full count as OPUS_GET_LAST_PACKET_DURATION.
+func (d *MultistreamDecoder) decodePLC(pcm []float32, frameSize int) error {
+	n, err := d.dec.DecodeIntoFloat32(nil, pcm, frameSize)
+	if err != nil {
+		return err
 	}
-	return chunk
-}
-
-func (d *MultistreamDecoder) decodePLCFloat32Into(pcm []float32, frameSize int) error {
-	channels := int(d.channels)
-	remaining := frameSize
-	offset := 0
-	for remaining > 0 {
-		chunk := d.nextPLCChunkSamples(remaining)
-		if chunk <= 0 {
-			return ErrInvalidFrameSize
-		}
-		total := chunk * channels
-		if offset+total > len(pcm) {
-			return ErrBufferTooSmall
-		}
-		n, err := d.dec.DecodeIntoFloat32(nil, pcm[offset:offset+total], chunk)
-		if err != nil {
-			return err
-		}
-		if n != chunk {
-			return ErrBufferTooSmall
-		}
-		offset += total
-		remaining -= chunk
-	}
-	return nil
-}
-
-func (d *MultistreamDecoder) decodePLCInt16Into(pcm []int16, frameSize int) error {
-	channels := int(d.channels)
-	remaining := frameSize
-	offset := 0
-	for remaining > 0 {
-		chunk := d.nextPLCChunkSamples(remaining)
-		if chunk <= 0 {
-			return ErrInvalidFrameSize
-		}
-		total := chunk * channels
-		if offset+total > len(pcm) {
-			return ErrBufferTooSmall
-		}
-		samples := d.decodeScratchFor(total)
-		n, err := d.dec.DecodeIntoFloat32(nil, samples, chunk)
-		if err != nil {
-			return err
-		}
-		if n != chunk {
-			return ErrBufferTooSmall
-		}
-		float32ToInt16NoSoftClipScalar(pcm[offset:offset+total], samples, chunk, channels)
-		offset += total
-		remaining -= chunk
-	}
-	return nil
-}
-
-func (d *MultistreamDecoder) decodePLCInt24Into(pcm []int32, frameSize int) error {
-	channels := int(d.channels)
-	remaining := frameSize
-	offset := 0
-	for remaining > 0 {
-		chunk := d.nextPLCChunkSamples(remaining)
-		if chunk <= 0 {
-			return ErrInvalidFrameSize
-		}
-		total := chunk * channels
-		if offset+total > len(pcm) {
-			return ErrBufferTooSmall
-		}
-		samples := d.decodeScratchFor(total)
-		n, err := d.dec.DecodeIntoFloat32(nil, samples, chunk)
-		if err != nil {
-			return err
-		}
-		if n != chunk {
-			return ErrBufferTooSmall
-		}
-		float32ToInt24Slice(pcm[offset:offset+total], samples, chunk, channels)
-		offset += total
-		remaining -= chunk
+	if n != frameSize {
+		return ErrBufferTooSmall
 	}
 	return nil
 }
@@ -183,7 +107,7 @@ func (d *MultistreamDecoder) Decode(data []byte, pcm []float32) (int, error) {
 	} else if handled {
 		return frameSize, nil
 	}
-	if err := d.decodePLCFloat32Into(pcm[:needed], frameSize); err != nil {
+	if err := d.decodePLC(pcm[:needed], frameSize); err != nil {
 		return 0, err
 	}
 	return frameSize, nil
@@ -211,9 +135,11 @@ func (d *MultistreamDecoder) DecodeInt16(data []byte, pcm []int16) (int, error) 
 		} else if handled {
 			return frameSize, nil
 		}
-		if err := d.decodePLCInt16Into(pcm[:needed], frameSize); err != nil {
+		samples := d.decodeScratchFor(needed)
+		if err := d.decodePLC(samples, frameSize); err != nil {
 			return 0, err
 		}
+		float32ToInt16NoSoftClipScalar(pcm[:needed], samples, frameSize, channels)
 		return frameSize, nil
 	}
 
@@ -264,9 +190,11 @@ func (d *MultistreamDecoder) DecodeInt24(data []byte, pcm []int32) (int, error) 
 		} else if handled {
 			return frameSize, nil
 		}
-		if err := d.decodePLCInt24Into(pcm[:needed], frameSize); err != nil {
+		samples := d.decodeScratchFor(needed)
+		if err := d.decodePLC(samples, frameSize); err != nil {
 			return 0, err
 		}
+		float32ToInt24Slice(pcm[:needed], samples, frameSize, channels)
 		return frameSize, nil
 	}
 
