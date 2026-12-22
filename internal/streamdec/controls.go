@@ -3,6 +3,7 @@ package streamdec
 // Reset clears codec, packet, concealment, FEC, soft-clip and optional recovery
 // history (OPUS_RESET_STATE). It keeps the configuration, controls and models.
 func (d *Decoder) Reset() {
+	d.pitchLagBeforeReset = int32(d.silkPitchLag())
 	d.SILK.Reset()
 	d.CELT.Reset()
 	d.resetFixedCELT()
@@ -120,7 +121,19 @@ func (d *Decoder) Pitch() int {
 		}
 		return d.CELT.PostfilterPeriod()
 	}
-	if d.SILK == nil || d.SILK.GetLastSignalType() != 2 {
+	return d.silkPitchLag()
+}
+
+// silkPitchLag returns silk_DecControlStruct.prevPitchLag, which silk_Decode
+// writes and OPUS_RESET_STATE keeps.
+func (d *Decoder) silkPitchLag() int {
+	if d.SILK == nil {
+		return 0
+	}
+	if !d.SILK.HasDecoded() {
+		return int(d.pitchLagBeforeReset)
+	}
+	if d.SILK.GetLastSignalType() != 2 {
 		return 0
 	}
 	return d.SILK.GetLagPrev() * SilkPitchScale(d.SILK.GetSampleRateKHz())

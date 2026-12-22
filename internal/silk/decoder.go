@@ -597,6 +597,11 @@ func (d *Decoder) IsFirstFrameAfterReset() bool {
 	return d.state[0].firstFrameAfterReset
 }
 
+// HasDecoded reports whether SILK has decoded a frame since the last Reset.
+func (d *Decoder) HasDecoded() bool {
+	return d.state[0].fsKHz != 0
+}
+
 // GetLagPrev returns the previous pitch lag tracked by SILK decode state.
 func (d *Decoder) GetLagPrev() int {
 	return int(d.state[0].lagPrev)
