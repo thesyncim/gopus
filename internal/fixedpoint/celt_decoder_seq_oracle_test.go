@@ -87,12 +87,12 @@ func TestCELTDecoderSequenceOracle(t *testing.T) {
 
 			dec := NewCELTDecoder(c.channels)
 			for p, packet := range packets {
-				out := make([]int16, c.channels*c.frameSize)
-				dec.DecodeWithEC(packet, c.frameSize, out)
+				out := make([]int32, c.channels*c.frameSize)
+				dec.DecodeWithECChannels(packet, c.frameSize, c.channels, out)
 				for i := range out {
-					if out[i] != ref[p][i] {
+					if Res2Int16(out[i]) != ref[p][i] {
 						t.Fatalf("packet %d (%d bytes): pcm[%d] = %d, libopus = %d",
-							p, len(packet), i, out[i], ref[p][i])
+							p, len(packet), i, Res2Int16(out[i]), ref[p][i])
 					}
 				}
 			}
@@ -149,8 +149,8 @@ func TestCELTDecoderDownsampleOracle(t *testing.T) {
 				dec := NewCELTDecoderRate(c.channels, r.rate)
 				outLen := c.channels * (c.frameSize / r.downsample)
 				for p, packet := range packets {
-					out := make([]int16, outLen)
-					got := dec.DecodeWithEC(packet, c.frameSize, out)
+					out := make([]int32, outLen)
+					got := dec.DecodeWithECChannels(packet, c.frameSize, c.channels, out)
 					if got != c.frameSize/r.downsample {
 						t.Fatalf("packet %d: returned %d output samples, want %d",
 							p, got, c.frameSize/r.downsample)
@@ -159,9 +159,9 @@ func TestCELTDecoderDownsampleOracle(t *testing.T) {
 						t.Fatalf("packet %d: ref len %d, want %d", p, len(ref[p]), outLen)
 					}
 					for i := 0; i < outLen; i++ {
-						if out[i] != ref[p][i] {
+						if Res2Int16(out[i]) != ref[p][i] {
 							t.Fatalf("rate %d packet %d: pcm[%d] = %d, libopus = %d",
-								r.rate, p, i, out[i], ref[p][i])
+								r.rate, p, i, Res2Int16(out[i]), ref[p][i])
 						}
 					}
 				}

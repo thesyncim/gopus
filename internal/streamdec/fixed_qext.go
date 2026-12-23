@@ -13,13 +13,7 @@ func (d *Decoder) prepareFixedQEXTHybrid(data []byte, celtBW celt.CELTBandwidth,
 	if !d.fixedPacketActive || len(data) <= 1 || d.fixedQEXT.invalid {
 		return false
 	}
-	if d.fixedQEXT.decoder == nil {
-		decoder, err := fixedpoint.NewQEXTCELTDecoder(int(d.channels), int(d.sampleRate))
-		if err != nil {
-			return false
-		}
-		d.fixedQEXT.decoder = decoder
-	}
+	d.fixedQEXT.decoder = d.fixedQEXT.core
 	d.fixedQEXT.hybridActive = true
 	d.fixedQEXT.hybridPayload = qextPayload
 	d.fixedQEXT.hybridChannels = 1
@@ -33,7 +27,7 @@ func (d *Decoder) prepareFixedQEXTHybrid(data []byte, celtBW celt.CELTBandwidth,
 	d.fixedRedundantValid = false
 	d.fixedTransitionValid = false
 	d.fixedHybridFrameActive = true
-	d.Hybrid.SetFixedHighband((*fixedHybridHighbandHook)(d))
+	d.Hybrid.SetFixedHighband((*fixedHybridHighbandHook)(d), d.scratch.fixedSILK)
 	return true
 }
 
@@ -43,18 +37,6 @@ func (d *Decoder) decodeFixedQEXTHybridHighband(silkInt16 []int16, filled int, m
 	}
 	channels := int(d.channels)
 	needed := frameSizeAPI * channels
-	if cap(d.fixedHybridRes) < needed {
-		d.fixedHybridRes = make([]int32, needed)
-	}
-	res := d.fixedHybridRes[:needed]
-	for i := 0; i < needed; i++ {
-		var sample int16
-		if i < filled && i < len(silkInt16) {
-			sample = silkInt16[i]
-		}
-		res[i] = int32(sample) << 8
-	}
-
 	if d.fixedHybridReset {
 		d.fixedQEXT.decoder.Reset()
 	}
@@ -78,20 +60,21 @@ func (d *Decoder) decodeFixedQEXTHybridHighband(silkInt16 []int16, filled int, m
 	if packetStereo {
 		codedChannels = 2
 	}
+	res := d.extendFixedRes(needed)
+	for i := range res {
+		var sample int16
+		if i < filled && i < len(silkInt16) {
+			sample = silkInt16[i]
+		}
+		res[i] = int32(sample) << 8
+	}
 	decoded := d.fixedQEXT.decoder.DecodeHybridAccumWithEC(main, dataLen, coreFrameSize,
 		codedChannels, d.fixedQEXT.hybridPayload, res)
 	if decoded != frameSizeAPI {
+		d.dropFixedRes(needed)
 		d.fixedHybridErr = opuspacket.ErrInvalidPacket
 		return true
 	}
-	if cap(d.fixedHybridInt16) < needed {
-		d.fixedHybridInt16 = make([]int16, needed)
-	}
-	int16Out := d.fixedHybridInt16[:needed]
-	for i := range res {
-		int16Out[i] = fixedpoint.Res2Int16(res[i])
-	}
-	d.appendFixedOutput(int16Out, res)
 	d.MainRange = d.fixedQEXT.decoder.FinalRange()
 	return true
 }
@@ -102,10 +85,7 @@ func (d *Decoder) decodeFixedQEXTTransitionPLC(transSizeAPI int) bool {
 	}
 	channels := int(d.channels)
 	needed := transSizeAPI * channels
-	if cap(d.fixedTransitionRes) < needed {
-		d.fixedTransitionRes = make([]int32, needed)
-	}
-	res := d.fixedTransitionRes[:needed]
+	res := d.scratch.fixedTransition[:needed]
 	downsample := 48000 / int(d.sampleRate)
 	if downsample <= 0 {
 		downsample = 1
@@ -117,7 +97,6 @@ func (d *Decoder) decodeFixedQEXTTransitionPLC(transSizeAPI int) bool {
 	if d.decodeGainQ8 != 0 {
 		fixedpoint.ApplyDecodeGainRes(res, fixedpoint.DecodeGainQ16(int(d.decodeGainQ8)))
 	}
-	d.fixedTransitionRes = res
 	d.fixedTransitionValid = true
 	return true
 }
@@ -132,8 +111,8 @@ func (d *Decoder) fixedAccumulateQEXTFECHybridToSILKFade(frameSizeAPI, fadeSampl
 	channels := int(d.channels)
 	needed := frameSizeAPI * channels
 	fadeNeeded := fadeSamplesAPI * channels
-	offset := len(d.fixedRes) - needed
-	if offset < 0 || len(d.fixedInt16) != len(d.fixedRes) {
+	res := d.fixedLastFrameRes(needed)
+	if res == nil {
 		return false
 	}
 
@@ -149,38 +128,24 @@ func (d *Decoder) fixedAccumulateQEXTFECHybridToSILKFade(frameSizeAPI, fadeSampl
 	}
 	rd := &d.scratch.rangeDecoder
 	rd.Init(celtSilenceFrame2B[:])
-	if decoded := d.fixedQEXT.decoder.DecodeHybridAccumWithEC(
-		rd, len(celtSilenceFrame2B), fadeSamplesAPI*downsample, codedChannels, nil, d.fixedRes[offset:offset+fadeNeeded],
-	); decoded != fadeSamplesAPI {
-		return false
-	}
-	for i := range fadeNeeded {
-		d.fixedInt16[offset+i] = fixedpoint.Res2Int16(d.fixedRes[offset+i])
-	}
-	return true
+	decoded := d.fixedQEXT.decoder.DecodeHybridAccumWithEC(
+		rd, len(celtSilenceFrame2B), fadeSamplesAPI*downsample, codedChannels, nil, res[:fadeNeeded],
+	)
+	return decoded == fadeSamplesAPI
 }
 
 func (d *Decoder) decodeFixedQEXTRedundantCELTWithChannels(redundantData []byte, celtBW celt.CELTBandwidth, reset bool, codedChannels int) bool {
 	if !d.fixedPacketActive || d.fixedQEXT.invalid || codedChannels < 1 || codedChannels > 2 {
 		return false
 	}
-	if d.fixedQEXT.decoder == nil {
-		decoder, err := fixedpoint.NewQEXTCELTDecoder(int(d.channels), int(d.sampleRate))
-		if err != nil {
-			return false
-		}
-		d.fixedQEXT.decoder = decoder
-	}
+	d.fixedQEXT.decoder = d.fixedQEXT.core
 	downsample := 48000 / int(d.sampleRate)
 	if downsample <= 0 {
 		downsample = 1
 	}
 	frameSizeAPI := int(d.sampleRate) / 200
 	needed := frameSizeAPI * int(d.channels)
-	if cap(d.fixedRedundantRes) < needed {
-		d.fixedRedundantRes = make([]int32, needed)
-	}
-	res := d.fixedRedundantRes[:needed]
+	res := d.scratch.fixedRedundant[:needed]
 	if reset {
 		d.fixedQEXT.decoder.Reset()
 	}
@@ -208,11 +173,7 @@ func (d *Decoder) armFixedQEXTHybridLost(frameSizeAPI int, silkStereo bool) bool
 	if silkStereo {
 		capLen *= 2
 	}
-	if cap(d.fixedHybridPLCSilk) < capLen {
-		d.fixedHybridPLCSilk = make([]int16, capLen)
-	}
-	d.fixedHybridPLCSilk = d.fixedHybridPLCSilk[:capLen]
-	d.SILK.ArmPLCLowbandCapture(d.fixedHybridPLCSilk)
+	d.SILK.ArmPLCLowbandCapture(d.scratch.fixedSILK[:capLen])
 	d.fixedHybridPLCStereo = silkStereo
 	d.fixedHybridPLCChannels = int(d.channels)
 	d.fixedQEXT.hybridActive = true
@@ -227,11 +188,8 @@ func (d *Decoder) finishFixedQEXTHybridLost(frameSizeAPI, filled int) bool {
 	}
 	channels := d.fixedHybridPLCChannels
 	needed := frameSizeAPI * channels
-	if cap(d.fixedHybridPLCRes) < needed {
-		d.fixedHybridPLCRes = make([]int32, needed)
-	}
-	res := d.fixedHybridPLCRes[:needed]
-	src := d.fixedHybridPLCSilk
+	res := d.extendFixedRes(needed)
+	src := d.scratch.fixedSILK
 	switch {
 	case channels == 2 && d.fixedHybridPLCStereo:
 		for i := 0; i < needed; i++ {
@@ -265,18 +223,11 @@ func (d *Decoder) finishFixedQEXTHybridLost(frameSizeAPI, filled int) bool {
 	}
 	d.fixedQEXT.decoder.SetStartBand(celt.HybridCELTStartBand)
 	if decoded := d.fixedQEXT.decoder.DecodeLostAccum(frameSizeAPI*downsample, res); decoded != frameSizeAPI {
+		d.dropFixedRes(needed)
 		d.clearFixedQEXTHybrid()
 		d.fixedHybridFrameActive = false
 		return false
 	}
-	if cap(d.fixedHybridPLCInt16) < needed {
-		d.fixedHybridPLCInt16 = make([]int16, needed)
-	}
-	int16Out := d.fixedHybridPLCInt16[:needed]
-	for i := range res {
-		int16Out[i] = fixedpoint.Res2Int16(res[i])
-	}
-	d.appendFixedOutput(int16Out, res)
 	d.clearFixedQEXTHybrid()
 	d.fixedHybridFrameActive = false
 	return true
@@ -292,13 +243,7 @@ func (d *Decoder) decodeFixedQEXTHybridFEC(pcm []float32, frameSizeAPI, celtFram
 	if !d.fixedPacketActive || d.fixedQEXT.invalid || frameSizeAPI <= 0 || celtFrameSize <= 0 {
 		return false
 	}
-	if d.fixedQEXT.decoder == nil {
-		decoder, err := fixedpoint.NewQEXTCELTDecoder(int(d.channels), int(d.sampleRate))
-		if err != nil {
-			return false
-		}
-		d.fixedQEXT.decoder = decoder
-	}
+	d.fixedQEXT.decoder = d.fixedQEXT.core
 	channels := int(d.channels)
 	needed := frameSizeAPI * channels
 	if len(pcm) < needed {
@@ -307,10 +252,7 @@ func (d *Decoder) decodeFixedQEXTHybridFEC(pcm []float32, frameSizeAPI, celtFram
 	if d.HaveDecoded && d.PrevMode != ModeHybrid && !d.PrevRedundancy {
 		d.fixedQEXT.decoder.Reset()
 	}
-	if cap(d.fixedHybridPLCRes) < needed {
-		d.fixedHybridPLCRes = make([]int32, needed)
-	}
-	res := d.fixedHybridPLCRes[:needed]
+	res := d.extendFixedRes(needed)
 	for i, sample := range pcm[:needed] {
 		res[i] = int32(int16(sample*32768)) << 8
 	}
@@ -326,16 +268,9 @@ func (d *Decoder) decodeFixedQEXTHybridFEC(pcm []float32, frameSizeAPI, celtFram
 	}
 	concealedSamples := min(frameSizeAPI, coreFrameSize/downsample)
 	if concealedSamples <= 0 || d.fixedQEXT.decoder.DecodeLostAccum(coreFrameSize, res[:concealedSamples*channels]) != concealedSamples {
+		d.dropFixedRes(needed)
 		return false
 	}
-	if cap(d.fixedHybridPLCInt16) < needed {
-		d.fixedHybridPLCInt16 = make([]int16, needed)
-	}
-	int16Out := d.fixedHybridPLCInt16[:needed]
-	for i := range res {
-		int16Out[i] = fixedpoint.Res2Int16(res[i])
-	}
-	d.appendFixedOutput(int16Out, res)
 	return true
 }
 
@@ -378,13 +313,7 @@ func (d *Decoder) decodeFixedQEXTCELTFrame(main *rangecoding.Decoder, dataLen, f
 	if d.fixedQEXT.invalid {
 		return false, nil
 	}
-	if d.fixedQEXT.decoder == nil {
-		decoder, err := fixedpoint.NewQEXTCELTDecoder(int(d.channels), int(d.sampleRate))
-		if err != nil {
-			return false, err
-		}
-		d.fixedQEXT.decoder = decoder
-	}
+	d.fixedQEXT.decoder = d.fixedQEXT.core
 	core := d.fixedQEXT.decoder
 	core.SetPhaseInversionDisabled(d.CELT.PhaseInversionDisabled())
 	core.SetBandRange(0, bandwidth.EffectiveBands())
@@ -395,26 +324,16 @@ func (d *Decoder) decodeFixedQEXTCELTFrame(main *rangecoding.Decoder, dataLen, f
 	}
 	coreFrameSize := frameSize * downsample
 	needed := frameSize * int(d.channels)
-	if cap(d.fixedQEXT.res) < needed {
-		d.fixedQEXT.res = make([]int32, needed)
-	}
-	res := d.fixedQEXT.res[:needed]
+	res := d.extendFixedRes(needed)
 	codedChannels := 1
 	if packetStereo {
 		codedChannels = 2
 	}
 	decoded := core.DecodeFrameWithEC(main, dataLen, coreFrameSize, codedChannels, qextPayload, res)
-	if decoded < 0 {
-		return false, opuspacket.ErrInvalidPacket
-	}
 	if decoded != frameSize {
+		d.dropFixedRes(needed)
 		return false, opuspacket.ErrInvalidPacket
 	}
-	int16Out := d.fixedCELTScratch(needed)
-	for i, sample := range res {
-		int16Out[i] = fixedpoint.Res2Int16(sample)
-	}
-	d.appendFixedOutput(int16Out, res)
 	d.MainRange = core.FinalRange()
 	return true, nil
 }
@@ -429,19 +348,12 @@ func (d *Decoder) decodeFixedQEXTCELTLostFrame(frameSize int) bool {
 	}
 	coreFrameSize := frameSize * downsample
 	needed := frameSize * int(d.channels)
-	if cap(d.fixedQEXT.res) < needed {
-		d.fixedQEXT.res = make([]int32, needed)
-	}
-	res := d.fixedQEXT.res[:needed]
+	res := d.extendFixedRes(needed)
 	if decoded := d.fixedQEXT.decoder.DecodeLost(coreFrameSize, res); decoded != frameSize {
+		d.dropFixedRes(needed)
 		d.invalidateFixedQEXTCELT()
 		return false
 	}
-	int16Out := d.fixedCELTScratch(needed)
-	for i, sample := range res {
-		int16Out[i] = fixedpoint.Res2Int16(sample)
-	}
-	d.appendFixedOutput(int16Out, res)
 	d.MainRange = d.fixedQEXT.decoder.FinalRange()
 	return true
 }
@@ -469,10 +381,18 @@ func (d *Decoder) setFixedQEXTPhaseInversionDisabled(disabled bool) {
 	}
 }
 
+func (d *Decoder) initFixedQEXT(sampleRate int) (err error) {
+	d.fixedQEXT.core, err = fixedpoint.NewQEXTCELTDecoderWithWorkspace(int(d.channels), sampleRate, &d.scratch.fixedCELT)
+	return err
+}
+
 type decoderFixedQEXTFields struct {
+	// core is the integer CELT decoder. decoder is nil until the first received
+	// frame selects it, and concealment before that frame declines the integer
+	// path.
+	core                *fixedpoint.QEXTCELTDecoder
 	decoder             *fixedpoint.QEXTCELTDecoder
 	redundantDec        rangecoding.Decoder
-	res                 []int32
 	invalid             bool
 	hybridActive        bool
 	hybridPayload       []byte

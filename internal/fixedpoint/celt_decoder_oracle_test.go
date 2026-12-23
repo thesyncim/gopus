@@ -94,13 +94,13 @@ func TestCELTDecoderFullFrameOracle(t *testing.T) {
 				}
 
 				dec := NewCELTDecoder(channels)
-				out := make([]int16, channels*c.frameSize)
-				dec.DecodeWithEC(packet, c.frameSize, out)
+				out := make([]int32, channels*c.frameSize)
+				dec.DecodeWithECChannels(packet, c.frameSize, channels, out)
 
 				for i := range out {
-					if out[i] != ref[i] {
+					if Res2Int16(out[i]) != ref[i] {
 						t.Fatalf("frame %d: pcm[%d] = %d, libopus = %d (packet %d bytes)",
-							frame, i, out[i], ref[i], len(packet))
+							frame, i, Res2Int16(out[i]), ref[i], len(packet))
 					}
 				}
 				compared++

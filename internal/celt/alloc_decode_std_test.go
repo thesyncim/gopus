@@ -83,7 +83,7 @@ func TestDecodeBandAllocationStdMatchesReference(t *testing.T) {
 			got.DecodeBit(1)
 		}
 		ref := decodeBandAllocationRef(&want, totalBits, start, end, lm, transient, channels)
-		d := &Decoder{}
+		d := &Decoder{DecodeWorkspace: new(DecodeWorkspace)}
 		res := d.decodeBandAllocationStd(&got, totalBits, start, end, lm, transient, channels)
 
 		wr, wv := want.State()
@@ -118,7 +118,7 @@ func TestDecodeBandAllocationStdAllocs(t *testing.T) {
 	for i := range buf {
 		buf[i] = byte(i*37 + 11)
 	}
-	d := &Decoder{}
+	d := &Decoder{DecodeWorkspace: new(DecodeWorkspace)}
 	var rd rangecoding.Decoder
 	run := func() {
 		rd.Init(buf)

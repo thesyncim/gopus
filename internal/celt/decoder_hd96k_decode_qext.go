@@ -32,6 +32,7 @@ func (d *Decoder) EnableHD96kMode() {
 	d.deemphCoef1 = m.Preemph[1]
 	d.deemphCoef3 = m.Preemph[3]
 	d.ensureDecodeMem()
+	d.reserveWorkspace()
 }
 
 // HD96kEnabled reports whether the decoder is in the native 96 kHz HD mode.

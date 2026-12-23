@@ -31,4 +31,5 @@ func (d *Decoder) EnableScaledCustomMode(fs, overlap, shortMdctSize, frameSize, 
 	d.customEffBands = effEBands
 	d.scratchIMDCTF32.customTransforms = transforms
 	d.ensureDecodeMem()
+	d.reserveWorkspace()
 }

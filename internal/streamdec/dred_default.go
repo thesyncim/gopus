@@ -100,6 +100,8 @@ func (d *Decoder) clearDREDBlendAfterCELTPacket() {}
 
 func (d *Decoder) endHybridDREDLowbandHook() {}
 
+func (d *Decoder) initDREDCaptureHooks() {}
+
 func (d *Decoder) beginDREDRawMonoFrameCapture(_ Mode) bool { return false }
 
 func (d *Decoder) endDREDRawMonoFrameCapture() {}

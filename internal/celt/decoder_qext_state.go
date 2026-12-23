@@ -2,25 +2,30 @@ package celt
 
 import "github.com/thesyncim/gopus/internal/rangecoding"
 
+// decoderQEXTState is the QEXT state one decoder keeps between calls.
 type decoderQEXTState struct {
 	pendingPayload []byte
-	oldBandE       []celtGLog
-
-	// Native 96 kHz comb-filter phase scratch.
-	hd96kPostPhase hd96kCombPhase
-
-	scratchEnergies  []celtGLog
-	scratchDecode    preparedQEXTDecode
-	scratchBands     bandDecodeScratch
-	scratchPulses    []int32
-	scratchFineQuant []int32
-
-	rangeDecoderScratch rangecoding.Decoder
+	// oldBandE is st->qext_oldBandE, stored in oldBandEBuf. It is empty until
+	// the first extension payload that carries extension bands.
+	oldBandE    []celtGLog
+	oldBandEBuf [2 * nbQEXTBands]celtGLog
 }
 
-// hd96kCombPhase holds reusable scratch for the native 96 kHz comb-filter
-// even/odd phase split (comb_filter_qext). Defined here (non-gated) because it
-// is a field of decoderQEXTState, which the default build references via stubs.
+// qextDecodeScratch is the QEXT part of a DecodeWorkspace.
+type qextDecodeScratch struct {
+	decode       preparedQEXTDecode
+	bands        bandDecodeScratch
+	combPhase    hd96kCombPhase
+	rangeDecoder rangecoding.Decoder
+
+	collapseMasks [2 * nbQEXTBands]byte
+	energies      [2 * nbQEXTBands]celtGLog
+	extraPulses   [qextMaxBaseBands + nbQEXTBands]int32
+	extraQuant    [qextMaxBaseBands + nbQEXTBands]int32
+}
+
+// hd96kCombPhase holds the even/odd phase buffers of the native 96 kHz comb
+// filter (comb_filter_qext).
 type hd96kCombPhase struct {
 	window []float32
 	phase  []float32

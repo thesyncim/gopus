@@ -89,7 +89,7 @@ func (d *Decoder) validFrameSize(frameSize int) bool {
 	if d.customScaleBase > 0 {
 		for lm := 0; lm <= 3; lm++ {
 			if d.customScaleBase<<lm == frameSize {
-				return true
+				return frameSize <= d.customFrameSize
 			}
 		}
 		return false
@@ -261,19 +261,19 @@ func (d *Decoder) SynthesizeFloat32(coeffs []float32, transient bool, shortBlock
 	if len(coeffs) == 0 {
 		return nil
 	}
-	return d.synthesizeOverlapOnly(0, coeffs, transient, shortBlocks, &d.scratchSynthF32, &d.scratchIMDCTF32)
+	return d.synthesizeOverlapOnly(0, coeffs, transient, shortBlocks)
 }
 
 // SynthesizeStereoFloat32 is SynthesizeFloat32 for a stereo frame, returning
-// interleaved L/R output in decoder scratch.
+// interleaved L/R output.
 func (d *Decoder) SynthesizeStereoFloat32(coeffsL, coeffsR []float32, transient bool, shortBlocks int) []float32 {
 	if len(coeffsL) == 0 || len(coeffsR) == 0 || d.channels != 2 {
 		return nil
 	}
-	outL := d.synthesizeOverlapOnly(0, coeffsL, transient, shortBlocks, &d.scratchSynthF32, &d.scratchIMDCTF32)
-	outR := d.synthesizeOverlapOnly(1, coeffsR, transient, shortBlocks, &d.scratchSynthRF32, &d.scratchIMDCTF32)
+	outL := d.synthesizeOverlapOnly(0, coeffsL, transient, shortBlocks)
+	outR := d.synthesizeOverlapOnly(1, coeffsR, transient, shortBlocks)
 	n := min(len(outL), len(outR))
-	stereo := ensureFloat32Slice(&d.scratchStereoF32, n*2)
+	stereo := make([]float32, n*2)
 	for i := range n {
 		stereo[2*i] = outL[i]
 		stereo[2*i+1] = outR[i]
@@ -281,14 +281,14 @@ func (d *Decoder) SynthesizeStereoFloat32(coeffsL, coeffsR []float32, transient 
 	return stereo
 }
 
-func (d *Decoder) synthesizeOverlapOnly(c int, coeffs []float32, transient bool, shortBlocks int, buf *[]float32, scratch *imdctScratchF32) []float32 {
+func (d *Decoder) synthesizeOverlapOnly(c int, coeffs []float32, transient bool, shortBlocks int) []float32 {
 	d.ensureDecodeMem()
 	n := len(coeffs)
 	overlap := d.synthOverlapLen()
-	out := ensureFloat32Slice(buf, n+overlap)
-	shortCoeffs := ensureFloat32Slice(&d.scratchShortCoeffsF32, n)
+	out := make([]float32, n+overlap)
+	shortCoeffs := d.scratchShortCoeffsF32[:n]
 	tail := d.decodeMemChannel(c)[d.decodeMemHistoryLen():]
-	synthesizeChannelWithOverlapScratchF32(coeffs, tail, overlap, transient, shortBlocks, out, scratch, shortCoeffs)
+	synthesizeChannelWithOverlapScratchF32(coeffs, tail, overlap, transient, shortBlocks, out, &d.scratchIMDCTF32, shortCoeffs)
 	copy(tail, out[n:n+overlap])
 	return out[:n]
 }

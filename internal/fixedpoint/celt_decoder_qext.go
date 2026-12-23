@@ -50,10 +50,6 @@ type QEXTCELTDecoder struct {
 	backgroundLogE      []int32
 	qextOldBandE        []int32
 	preemphMem          []int32
-	mdctScratch         QEXTMDCTScratch
-	freq                []int32
-	baseBands           celtDecodeBandsScratch
-	qextBands           celtDecodeBandsScratch
 	decodeAlloc         celt.CELTDecodeAllocation
 	extraPulses         [celt.MaxCustomBands + qextCELTMaxQEXTBands]int32
 	extraQuant          [celt.MaxCustomBands + qextCELTMaxQEXTBands]int32
@@ -79,12 +75,22 @@ type QEXTCELTDecoder struct {
 	synthesisRows       [2][]int32
 	extDec              rangecoding.Decoder
 	dummyDec            rangecoding.Decoder
+
+	*CELTDecodeWorkspace
 }
 
 // NewQEXTCELTDecoder allocates a fixed-point QEXT decoder for an Opus API
 // sample rate and one or two output channels. Rates below 48 kHz use the native
 // 48 kHz CELT mode and emit the requested downsampled output rate.
 func NewQEXTCELTDecoder(channels, sampleRate int) (*QEXTCELTDecoder, error) {
+	workspace := new(CELTDecodeWorkspace)
+	workspace.Reserve(sampleRate)
+	return NewQEXTCELTDecoderWithWorkspace(channels, sampleRate, workspace)
+}
+
+// NewQEXTCELTDecoderWithWorkspace is NewQEXTCELTDecoder with a workspace
+// reserved for sampleRate, which decoders that never run concurrently can share.
+func NewQEXTCELTDecoderWithWorkspace(channels, sampleRate int, workspace *CELTDecodeWorkspace) (*QEXTCELTDecoder, error) {
 	if channels < 1 || channels > 2 {
 		return nil, fmt.Errorf("QEXT CELT channels must be 1 or 2, got %d", channels)
 	}
@@ -128,13 +134,13 @@ func NewQEXTCELTDecoder(channels, sampleRate int) (*QEXTCELTDecoder, error) {
 	return newQEXTCELTDecoderState(channels, coreSampleRate, downsample,
 		shortMDCTSize, overlap, decodeBufSize, celtMaxLM, celt.MaxBands, celt.MaxBands,
 		staticMDCT48000EBands[:], staticMDCT48000LogN[:], qextEdges, qextLogN,
-		qextMaxBands, mdct, window, nil, deemph0, deemph1, deemph3)
+		qextMaxBands, mdct, window, nil, deemph0, deemph1, deemph3, workspace)
 }
 
 func newQEXTCELTDecoderState(channels, sampleRate, downsample, shortMDCTSize, overlap,
 	decodeBufSize, maxLM, nbEBands, effEBands int, eBands, logN, qextEdges, qextLogN []int16,
 	qextMaxBands int, mdct *QEXTMDCTLookup, window []int32, customTables fixedCustomTables,
-	deemph0, deemph1, deemph3 int16,
+	deemph0, deemph1, deemph3 int16, workspace *CELTDecodeWorkspace,
 ) (*QEXTCELTDecoder, error) {
 	if channels < 1 || channels > 2 || sampleRate <= 0 || downsample < 1 || shortMDCTSize <= 0 ||
 		overlap < 0 || overlap > qextCELTOverlapMax || decodeBufSize < 1 || maxLM < 0 || maxLM > celtMaxLM ||
@@ -153,6 +159,8 @@ func newQEXTCELTDecoderState(channels, sampleRate, downsample, shortMDCTSize, ov
 		disableInv: channels == 1, mdct: mdct, window: window, eBands: eBands, logN: logN,
 		qextEdges: qextEdges, qextLogN: qextLogN, customTables: customTables,
 		plcWindow: make([]int16, overlap),
+
+		CELTDecodeWorkspace: workspace,
 	}
 	for i := 0; i < overlap; i++ {
 		d.plcWindow[i] = int16(window[i] >> 16)
@@ -165,16 +173,9 @@ func newQEXTCELTDecoderState(channels, sampleRate, downsample, shortMDCTSize, ov
 	d.backgroundLogE = make([]int32, 2*nbEBands)
 	d.qextOldBandE = make([]int32, 2*qextCELTMaxQEXTBands)
 	d.preemphMem = make([]int32, channels)
-	d.freq = make([]int32, d.maxFrameSize)
-	d.mdctScratch.fft = make([]FFTCpx, mdct.n/4)
 	for i := range d.oldLogE {
 		d.oldLogE[i] = -gconst(28)
 		d.oldLogE2[i] = -gconst(28)
-	}
-	for _, bands := range []*celtDecodeBandsScratch{&d.baseBands, &d.qextBands} {
-		bands.x = make([]int32, 2*d.maxFrameSize)
-		bands.norm = make([]int32, 2*(d.maxFrameSize+d.maxFrameSize/2))
-		bands.lowband = make([]int32, celtMaxBandWidth)
 	}
 	d.dummyDec.Init(nil)
 	return d, nil
@@ -445,8 +446,8 @@ func (d *QEXTCELTDecoder) decodeFrameWithEC(main *rangecoding.Decoder, dataLen, 
 	_, _, collapse := quantAllBandsDecodeMode(main, codedChannels, N, lm, d.start, d.end,
 		alloc.Pulses[:d.nbEBands], alloc.TFRes[:d.nbEBands], shortBlocks, alloc.Spread, alloc.DualStereo, alloc.Intensity,
 		totalBitsQ3, alloc.Balance, alloc.CodedBands, d.disableInv, &seed,
-		d.eBands, d.logN, d.nbEBands, false, false, true, &qextState, d.customTables, &d.baseBands)
-	X := d.baseBands.x[:codedChannels*N]
+		d.eBands, d.logN, d.nbEBands, false, false, true, &qextState, d.customTables, &d.bandScratch)
+	X := d.bandScratch.x[:codedChannels*N]
 
 	if qextEnd > 0 {
 		extBalance := qextTotalBits - d.extDec.TellFrac()

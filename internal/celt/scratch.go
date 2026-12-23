@@ -65,23 +65,19 @@ func ensureUint32Slice(buf *[]uint32, n int) []uint32 {
 	return *buf
 }
 
+// bandDecodeScratch holds the buffers quant_all_bands() decodes into. A
+// DecodeWorkspace sizes them for its mode; a zero value grows them on use.
 type bandDecodeScratch struct {
-	// floatScratch backs the band-decode-local float-family scratch (left, right,
-	// norm, lowband, pvqNorm/foldResult, hadamardTmpNorm, quantWork) with
-	// one contiguous allocation instead of nine. Carved in ensureFloatScratch at the
-	// top of the band decode; the per-field ensure* sizing/getters reslice/clear
-	// within their cap-pinned slot. (coeffs is excluded: it is an IMDCT-stage buffer,
-	// not used here; bandVectors*/bandStorage* hold pointers and stay separate.)
-	floatScratch arena.Bump[celtNorm]
-
 	left     []celtNorm
 	right    []celtNorm
 	collapse []byte
 	norm     []celtNorm
 	lowband  []celtNorm
 
-	// Pre-allocated buffers for band decode
-	coeffs []celtNorm // MDCT coefficients output buffer (size: frameSize or 2*frameSize for stereo)
+	// Buffers used only by DecodeBands and DecodeBandsStereo, which grow them.
+	coeffs     []celtNorm // MDCT coefficients output buffer (size: frameSize or 2*frameSize for stereo)
+	pvqNorm    []celtNorm
+	foldResult []celtNorm
 
 	// Lazily allocated storage used only by legacy DecodeBands/DecodeBandsStereo.
 	// Keeping these 66 slice headers out-of-line avoids scanning them during GC
@@ -89,16 +85,13 @@ type bandDecodeScratch struct {
 	legacyBands *legacyBandDecodeScratch
 
 	// Scratch buffers for PVQ/folding operations
-	pvqPulses  []int32 // Pulse vector from CWRS decode; libopus uses C int.
-	pvqRefine  []int32 // Separate QEXT refinement vector while pulses stay live.
-	pvqNorm    []celtNorm
-	foldResult []celtNorm
-	cwrsU      []uint32 // CWRS u-row scratch buffer
+	pvqPulses []int32  // Pulse vector from CWRS decode; libopus uses C int.
+	pvqRefine []int32  // Separate QEXT refinement vector while pulses stay live.
+	cwrsU     []uint32 // CWRS u-row scratch buffer
 
 	// Scratch buffers for Hadamard interleave/deinterleave (eliminates per-call allocations)
 	hadamardTmpNorm []celtNorm
 	quantWork       []celtNorm // Deinterleaved working buffer for quantBand decode
-
 }
 
 // bandEncodeScratch holds pre-allocated buffers for stereo encoding hot path.
@@ -255,32 +248,7 @@ func (s *bandEncodeScratch) ensureQEXTIy(n int) []int32 {
 // maxBandWidth is the maximum width of any single band (band 20 at LM=3 = 176 bins).
 const maxBandWidth = 176
 
-// ensureCoeffs returns a pre-allocated coefficients buffer of the requested size.
-// ensureFloatScratch backs the band-decode-local float scratch with one
-// contiguous arena, carving a cap-pinned slot per field. Sizes follow the inline
-// and getter requests in quantAllBandsDecodeWithScratchWithMode (left/right at
-// frameSize, norm at channels*normLen, lowband at maxBand, the PVQ/fold buffers at
-// maxBandWidth, hadamard/quantWork at a generous maxBandWidth*16 upper bound). The
-// carved length is 0; the per-field ensure* sizing/getters set length and clearing
-// within their slot. Re-carves only when a frame needs more than the current
-// backing; otherwise a cheap early return. Layout only — bit-exact.
-func (s *bandDecodeScratch) ensureFloatScratch(channels, frameSize, normLen, maxBand int) {
-	bandCap := max(maxBand, maxBandWidth)
-	total := frameSize*2 + channels*normLen + maxBand + bandCap*4
-	if s.floatScratch.Cap() >= total {
-		return
-	}
-	s.floatScratch.Ensure(total)
-	s.left = s.floatScratch.Alloc(frameSize)
-	s.right = s.floatScratch.Alloc(frameSize)
-	s.norm = s.floatScratch.Alloc(channels * normLen)
-	s.lowband = s.floatScratch.Alloc(maxBand)
-	s.pvqNorm = s.floatScratch.Alloc(bandCap)
-	s.foldResult = s.floatScratch.Alloc(bandCap)
-	s.hadamardTmpNorm = s.floatScratch.Alloc(bandCap)
-	s.quantWork = s.floatScratch.Alloc(bandCap)
-}
-
+// ensureCoeffs returns a coefficients buffer of the requested size.
 func (s *bandDecodeScratch) ensureCoeffs(n int) []celtNorm {
 	return ensureNormSlice(&s.coeffs, n)
 }

@@ -79,6 +79,11 @@ type Decoder struct {
 	ignoreExtensions bool
 }
 
+// reservedStreamBytes is the packet size opus.h recommends for one stream
+// (max_data_bytes of opus_encode). It holds the header, padding and 60 ms of the
+// largest frames. Larger multi-frame packets grow the reframing buffer.
+const reservedStreamBytes = 4000
+
 // NewDecoder returns a multistream decoder for channels of interleaved PCM.
 // sampleRate must be 8, 12, 16, 24, or 48 kHz; 96 kHz is available with
 // gopus_qext. channels and streams must be in 1..255, coupledStreams in
@@ -126,9 +131,7 @@ func NewDecoder(sampleRate, channels, streams, coupledStreams int, mapping []byt
 		packetsScratch: make([][]byte, streams),
 	}
 	d.packetParser.reserve()
-	// Room for a TOC byte and one frame of the largest size in every reframed
-	// stream; longer multi-frame packets grow it.
-	d.reframeArena.Ensure((streams - 1) * (1 + maxOpusFrameBytes))
+	d.reframeArena.Ensure((streams - 1) * reservedStreamBytes)
 	maxSamples := sampleRate * 3 / 25 // 120 ms
 	if err := d.scratch.Init(sampleRate, streamChannels(0, coupledStreams), maxSamples); err != nil {
 		return nil, err

@@ -96,7 +96,7 @@ func (d *Decoder) applyPendingPLCPrefilterAndFold() {
 	decodeBufferSize := d.decodeMemHistoryLen()
 	history := d.plcCombFilterHistoryLen()
 	bufLen := history + overlap
-	d.scratchPLCFoldDst = ensureSigSlice(&d.scratchPLCFoldDst, bufLen)
+	dst := d.scratchPLCBuf[:bufLen]
 	window := d.scratchIMDCTF32.modeWindow(overlap)
 	half := overlap >> 1
 
@@ -105,7 +105,6 @@ func (d *Decoder) applyPendingPLCPrefilterAndFold() {
 	for ch := range channels {
 		mem := d.decodeMemChannel(ch)
 		src := mem[decodeBufferSize-history:]
-		dst := d.scratchPLCFoldDst[:bufLen]
 
 		if traceArmed {
 			d.plcStageTrace.captureCombIn(ch, src)
@@ -257,8 +256,7 @@ func (d *Decoder) DecodeHybridFECPLC(frameSize int, out []float32) error {
 	if prevLossDuration == 0 {
 		decayDB = 1.5
 	}
-	d.ensureBackgroundEnergyState()
-	concealEnergy := ensureGLogSlice(&d.scratchPrevEnergyGLog, len(d.prevEnergy))
+	concealEnergy := d.scratchPrevEnergyGLog[:len(d.prevEnergy)]
 	copy(concealEnergy, d.prevEnergy)
 
 	// Match libopus celt_decode_lost() noise PLC cadence: in hybrid mode,
@@ -284,10 +282,8 @@ func (d *Decoder) DecodeHybridFECPLC(frameSize int, out []float32) error {
 
 	seed := d.rng
 	if d.channels == 2 {
-		d.scratchPLCHybridNormL = ensureNormSlice(&d.scratchPLCHybridNormL, frameSize)
-		d.scratchPLCHybridNormR = ensureNormSlice(&d.scratchPLCHybridNormR, frameSize)
-		coeffsL := d.scratchPLCHybridNormL[:frameSize]
-		coeffsR := d.scratchPLCHybridNormR[:frameSize]
+		coeffsL := d.scratchStereoF32[:frameSize]
+		coeffsR := d.scratchSpecRF32[:frameSize]
 		clear(coeffsL)
 		clear(coeffsR)
 		fillHybridPLCNoiseCoeffs(coeffsL, start, end, mode.LM, d.modeEdges(), &seed)
@@ -296,8 +292,7 @@ func (d *Decoder) DecodeHybridFECPLC(frameSize int, out []float32) error {
 		denormalizeHybridPLCNoiseCoeffs(coeffsR, concealEnergy[predStride:], start, end, mode.LM, d.modeEdges(), d.downsampleFactor())
 		d.synthesizeToDecodeMem(coeffsL, coeffsR, frameSize, 1, false)
 	} else {
-		d.scratchPLCHybridNormL = ensureNormSlice(&d.scratchPLCHybridNormL, frameSize)
-		coeffs := d.scratchPLCHybridNormL[:frameSize]
+		coeffs := d.scratchStereoF32[:frameSize]
 		clear(coeffs)
 		fillHybridPLCNoiseCoeffs(coeffs, start, end, mode.LM, d.modeEdges(), &seed)
 		denormalizeHybridPLCNoiseCoeffs(coeffs, concealEnergy[:predStride], start, end, mode.LM, d.modeEdges(), d.downsampleFactor())
@@ -398,11 +393,9 @@ func (d *Decoder) decodePLC(frameSize int) ([]float32, error) {
 	_ = d.plcState.RecordLoss()
 	lossCount := d.plcState.LostCount()
 
-	// Ensure scratch buffer is large enough
 	channels := int(d.channels)
 	outLen := frameSize * channels
 	plcLen := (frameSize + d.synthOverlapLen()) * channels
-	d.scratchPLC = ensureFloat32Slice(&d.scratchPLC, plcLen)
 
 	currFrameType := d.chooseLostFrameType(0, false, false)
 
@@ -431,8 +424,7 @@ func (d *Decoder) decodePLC(frameSize int) ([]float32, error) {
 func (d *Decoder) concealNoisePLC(frameSize, prevLossDuration int) []float32 {
 	channels := int(d.channels)
 	mode := d.modeConfig(frameSize)
-	d.ensureBackgroundEnergyState()
-	concealEnergy := ensureGLogSlice(&d.scratchPrevEnergyGLog, len(d.prevEnergy))
+	concealEnergy := d.scratchPrevEnergyGLog[:len(d.prevEnergy)]
 	copy(concealEnergy, d.prevEnergy)
 
 	decayDB := celtGLog(0.5)
@@ -459,10 +451,8 @@ func (d *Decoder) concealNoisePLC(frameSize, prevLossDuration int) []float32 {
 
 	seed := d.rng
 	if d.channels == 2 {
-		d.scratchPLCHybridNormL = ensureNormSlice(&d.scratchPLCHybridNormL, frameSize)
-		d.scratchPLCHybridNormR = ensureNormSlice(&d.scratchPLCHybridNormR, frameSize)
-		coeffsL := d.scratchPLCHybridNormL[:frameSize]
-		coeffsR := d.scratchPLCHybridNormR[:frameSize]
+		coeffsL := d.scratchStereoF32[:frameSize]
+		coeffsR := d.scratchSpecRF32[:frameSize]
 		clear(coeffsL)
 		clear(coeffsR)
 		d.fillPLCNoiseCoeffs(coeffsL, frameSize, start, end, &seed)
@@ -479,8 +469,7 @@ func (d *Decoder) concealNoisePLC(frameSize, prevLossDuration int) []float32 {
 		}
 		d.synthesizeToDecodeMem(coeffsL, coeffsR, frameSize, 1, false)
 	} else {
-		d.scratchPLCHybridNormL = ensureNormSlice(&d.scratchPLCHybridNormL, frameSize)
-		coeffs := d.scratchPLCHybridNormL[:frameSize]
+		coeffs := d.scratchStereoF32[:frameSize]
 		clear(coeffs)
 		d.fillPLCNoiseCoeffs(coeffs, frameSize, start, end, &seed)
 		if d.plcStageTrace != nil && d.plcStageTrace.armed() {
@@ -638,11 +627,6 @@ func (d *Decoder) concealPeriodicPLCWithLimit(dst []float32, frameSize, lossCoun
 		return false
 	}
 
-	d.scratchPLCExc = ensureSigSlice(&d.scratchPLCExc, maxPeriod+celtPLCLPCOrder)
-	// Pitch changes across losses; reserve the full excitation bound once.
-	d.scratchPLCFIRTmp = ensureSigSlice(&d.scratchPLCFIRTmp, maxPeriod)
-	d.scratchPLCBuf = ensureSigSlice(&d.scratchPLCBuf, decodeBufferSize+overlap)
-
 	window := d.scratchIMDCTF32.modeWindow(overlap)
 	window32 := d.scratchIMDCTF32.modeWindow(overlap)
 	continuePeriodic = lossCount > 1 && continuePeriodic
@@ -764,7 +748,6 @@ func (d *Decoder) computePLCRawAutocorr(frame []celtSig, window []float32, ac []
 	if n <= 0 {
 		return
 	}
-	d.scratchPLCWindowed = ensureSigSlice(&d.scratchPLCWindowed, n)
 	x := d.scratchPLCWindowed[:n]
 	copy(x, frame)
 
@@ -1362,6 +1345,12 @@ func pitchSearchPLC(xLP []float32, y []float32, length, maxPitch int, scratch *p
 	return 2*bestPitch[0] - offset
 }
 
+// Lag range of the concealment pitch search (celt/celt_decoder.c).
+const (
+	plcPitchLagMax = 720
+	plcPitchLagMin = 100
+)
+
 func (d *Decoder) searchPLCPitchPeriod() int {
 	channels := int(d.channels)
 	if channels <= 0 {
@@ -1370,10 +1359,6 @@ func (d *Decoder) searchPLCPitchPeriod() int {
 	d.ensureDecodeMem()
 	decodeBufferSize := d.decodeMemHistoryLen()
 
-	const (
-		plcPitchLagMax = 720
-		plcPitchLagMin = 100
-	)
 	searchLen := plcDecodeBufferSize - plcPitchLagMax
 	maxPitch := plcPitchLagMax - plcPitchLagMin
 	if searchLen <= 0 || maxPitch <= 0 {
@@ -1386,21 +1371,21 @@ func (d *Decoder) searchPLCPitchPeriod() int {
 	if lpLen <= (plcPitchLagMax >> 1) {
 		return 0
 	}
-	d.scratchPLCPitchLP = ensureFloat32Slice(&d.scratchPLCPitchLP, lpLen)
+	pitchLP := d.scratchPLCPitchLP[:lpLen]
 	qextScale := d.qextDecodeScale()
 	// pitch_downsample() reads both channels' decode history; it takes them
 	// as one buffer split in half.
 	hist := d.decodeMemChannel(0)[:decodeBufferSize]
 	if channels == 2 {
-		hist = ensureSigSliceNoClear(&d.scratchPLCPitchHist, 2*decodeBufferSize)
+		hist = d.scratchPLCPitchHist[:2*decodeBufferSize]
 		copy(hist, d.decodeMemChannel(0)[:decodeBufferSize])
 		copy(hist[decodeBufferSize:], d.decodeMemChannel(1)[:decodeBufferSize])
 	}
-	pitchDownsampleSig(hist, d.scratchPLCPitchLP, lpLen, channels, 2*qextScale)
+	pitchDownsampleSig(hist, pitchLP, lpLen, channels, 2*qextScale)
 
 	searchOut := pitchSearchPLC(
-		d.scratchPLCPitchLP[plcPitchLagMax>>1:],
-		d.scratchPLCPitchLP,
+		pitchLP[plcPitchLagMax>>1:],
+		pitchLP,
 		searchLen,
 		maxPitch,
 		&d.scratchPLCPitchSearch,

@@ -3,6 +3,8 @@
 package streamdec
 
 import (
+	"slices"
+
 	"github.com/thesyncim/gopus/internal/celt"
 	"github.com/thesyncim/gopus/internal/extsupport"
 	"github.com/thesyncim/gopus/internal/fixedpoint"
@@ -18,8 +20,8 @@ func (d *Decoder) decodePublicFloat32(data []byte, pcm []float32) (int, error) {
 	}
 	needed := n * int(d.channels)
 	d.fixedApplyDecodeGain(needed)
-	if d.fixedInt16Ready(needed) {
-		for i, sample := range d.fixedRes[:needed] {
+	if d.fixedResReady(needed) {
+		for i, sample := range d.scratch.fixedRes[:needed] {
 			pcm[i] = float32(sample) * (1.0 / 8388608.0)
 		}
 	}
@@ -37,8 +39,8 @@ func (d *Decoder) decodeFECPublicFloat32(data []byte, pcm []float32) (int, error
 	}
 	needed := n * int(d.channels)
 	d.fixedApplyDecodeGain(needed)
-	if d.fixedInt16Ready(needed) {
-		for i, sample := range d.fixedRes[:needed] {
+	if d.fixedResReady(needed) {
+		for i, sample := range d.scratch.fixedRes[:needed] {
 			pcm[i] = float32(sample) * (1.0 / 8388608.0)
 		}
 	}
@@ -58,12 +60,10 @@ func (d *Decoder) fixedCaptureSILKOutput(pcm []float32) bool {
 			return false
 		}
 	}
-	for _, sample := range pcm {
-		s := int16(sample * 32768)
-		d.fixedInt16 = append(d.fixedInt16, s)
-		d.fixedRes = append(d.fixedRes, int32(s)<<8)
+	res := d.extendFixedRes(len(pcm))
+	for i, sample := range pcm {
+		res[i] = int32(int16(sample*32768)) << 8
 	}
-	d.fixedCursor += len(pcm)
 	return true
 }
 
@@ -84,8 +84,8 @@ func (d *Decoder) fixedAccumulateHybridToSILKFade(frameSizeAPI, fadeSamplesAPI i
 	channels := int(d.channels)
 	needed := frameSizeAPI * channels
 	fadeNeeded := fadeSamplesAPI * channels
-	offset := len(d.fixedRes) - needed
-	if offset < 0 || len(d.fixedInt16) != len(d.fixedRes) {
+	res := d.fixedLastFrameRes(needed)
+	if res == nil {
 		return false
 	}
 
@@ -100,19 +100,10 @@ func (d *Decoder) fixedAccumulateHybridToSILKFade(frameSizeAPI, fadeSamplesAPI i
 	if packetStereo {
 		codedChannels = 2
 	}
-	if decoded := d.fixedCELT.DecodeWithECChannels(celtSilenceFrame2B[:], fadeSamplesAPI*downsample, codedChannels, d.fixedCELTScratch(fadeNeeded)); decoded != fadeSamplesAPI {
-		return false
-	}
-	component := d.fixedCELT.LastRes()
-	if len(component) < fadeNeeded {
-		return false
-	}
-	for i := range fadeNeeded {
-		res := d.fixedRes[offset+i] + component[i] // libopus ADD_RES / ADD32.
-		d.fixedRes[offset+i] = res
-		d.fixedInt16[offset+i] = fixedpoint.Res2Int16(res)
-	}
-	return true
+	rd := &d.scratch.rangeDecoder
+	rd.Init(celtSilenceFrame2B[:])
+	decoded := d.fixedCELT.DecodeHybridAccumChannels(rd, len(celtSilenceFrame2B), fadeSamplesAPI*downsample, codedChannels, res[:fadeNeeded])
+	return decoded == fadeSamplesAPI
 }
 
 // celtDecodeFixedAPIRate runs the FIXED_POINT integer CELT decoder
@@ -148,18 +139,14 @@ func (d *Decoder) celtDecodeFixedAPIRate(data []byte, apiFrameSize int, packetSt
 
 	needed := apiFrameSize * channels
 
-	int16Out := d.fixedCELTScratch(needed)
 	codedChannels := 1
 	if packetStereo {
 		codedChannels = 2
 	}
-	if decoded := d.fixedCELT.DecodeWithECChannels(data, coreFrameSize, codedChannels, int16Out); decoded != apiFrameSize {
+	if decoded := d.fixedCELT.DecodeWithECChannels(data, coreFrameSize, codedChannels, d.extendFixedRes(needed)); decoded != apiFrameSize {
+		d.dropFixedRes(needed)
 		return false, nil
 	}
-	res := d.fixedCELT.LastRes()
-
-	// Stash the integer-exact output for the int16/int24 wrappers.
-	d.appendFixedOutput(int16Out[:needed], res[:needed])
 	return true, nil
 }
 
@@ -186,12 +173,11 @@ func (d *Decoder) celtDecodeLostFixedAPIRate(apiFrameSize int) bool {
 	// last received frame, so it is left untouched here.
 	needed := apiFrameSize * channels
 
-	int16Out := d.fixedCELTScratch(needed)
 	coreFrameSize := apiFrameSize * (48000 / int(d.sampleRate))
-	d.fixedCELT.DecodeLost(coreFrameSize, int16Out)
-	res := d.fixedCELT.LastRes()
-
-	d.appendFixedOutput(int16Out[:needed], res[:needed])
+	if d.fixedCELT.DecodeLost(coreFrameSize, d.extendFixedRes(needed)) != apiFrameSize {
+		d.dropFixedRes(needed)
+		return false
+	}
 	return true
 }
 
@@ -224,11 +210,7 @@ func (d *Decoder) armFixedHybridLost(frameSizeAPI int, silkStereo bool) bool {
 	if silkStereo {
 		capLen = frameSizeAPI * 2
 	}
-	if cap(d.fixedHybridPLCSilk) < capLen {
-		d.fixedHybridPLCSilk = make([]int16, capLen)
-	}
-	d.fixedHybridPLCSilk = d.fixedHybridPLCSilk[:capLen]
-	d.SILK.ArmPLCLowbandCapture(d.fixedHybridPLCSilk)
+	d.SILK.ArmPLCLowbandCapture(d.scratch.fixedSILK[:capLen])
 	d.fixedHybridPLCStereo = silkStereo
 	d.fixedHybridPLCChannels = channels
 	return true
@@ -242,7 +224,7 @@ func (d *Decoder) armFixedHybridLost(frameSizeAPI int, silkStereo bool) bool {
 // integer CELT cross-frame state through the loss and accumulates the concealed
 // highband onto the lowband, mirroring opus_decode_frame's
 // celt_decode_with_ec_dred(NULL, celt_accum=1) on a lost hybrid frame. The
-// combined opus_res / int16 output is stashed for the public PCM wrappers.
+// combined opus_res output is stashed for the public PCM wrappers.
 // It returns true when the integer concealment produced a frame.
 func (d *Decoder) finishFixedHybridLost(frameSizeAPI int) bool {
 	filled := d.SILK.PLCLowbandCaptured()
@@ -257,11 +239,8 @@ func (d *Decoder) finishFixedHybridLost(frameSizeAPI int) bool {
 	channels := d.fixedHybridPLCChannels
 	needed := frameSizeAPI * channels
 
-	if cap(d.fixedHybridPLCRes) < needed {
-		d.fixedHybridPLCRes = make([]int32, needed)
-	}
-	res := d.fixedHybridPLCRes[:needed]
-	src := d.fixedHybridPLCSilk
+	res := d.extendFixedRes(needed)
+	src := d.scratch.fixedSILK
 
 	// Build the interleaved opus_res lowband (INT16TORES(a) = a << RES_SHIFT,
 	// RES_SHIFT == 8) from the captured int16 SILK PLC lowband, applying the same
@@ -307,15 +286,6 @@ func (d *Decoder) finishFixedHybridLost(frameSizeAPI int) bool {
 	// PLC bandwidth==0 path), exactly as celt_decode_lost reads st->start / st->end.
 	d.fixedCELT.SetStartBand(celt.HybridCELTStartBand)
 	d.fixedCELT.DecodeLostAccum(coreFrameSize, res)
-
-	if cap(d.fixedHybridPLCInt16) < needed {
-		d.fixedHybridPLCInt16 = make([]int16, needed)
-	}
-	int16Out := d.fixedHybridPLCInt16[:needed]
-	for i := 0; i < needed; i++ {
-		int16Out[i] = fixedpoint.Res2Int16(res[i])
-	}
-	d.appendFixedOutput(int16Out, res)
 	return true
 }
 
@@ -341,24 +311,12 @@ func (d *Decoder) fixedDecodeHybridFEC(pcm []float32, frameSizeAPI, celtFrameSiz
 	}
 	d.fixedCELT.SetBandRange(celt.HybridCELTStartBand, celtBW.EffectiveBands())
 
-	if cap(d.fixedHybridPLCRes) < needed {
-		d.fixedHybridPLCRes = make([]int32, needed)
-	}
-	res := d.fixedHybridPLCRes[:needed]
+	res := d.extendFixedRes(needed)
 	for i, sample := range pcm[:needed] {
 		res[i] = int32(int16(sample*32768)) << 8
 	}
 	concealed := celtFrameSize * channels * int(d.sampleRate) / 48000
 	d.fixedCELT.DecodeLostAccum(celtFrameSize, res[:concealed])
-
-	if cap(d.fixedHybridPLCInt16) < needed {
-		d.fixedHybridPLCInt16 = make([]int16, needed)
-	}
-	int16Out := d.fixedHybridPLCInt16[:needed]
-	for i, sample := range res {
-		int16Out[i] = fixedpoint.Res2Int16(sample)
-	}
-	d.appendFixedOutput(int16Out, res)
 	return true
 }
 
@@ -380,7 +338,7 @@ func (d *Decoder) prepareFixedHybrid(data []byte, celtBW celt.CELTBandwidth, nee
 	d.fixedRedundantValid = false
 	d.fixedTransitionValid = false
 	d.fixedHybridFrameActive = true
-	d.Hybrid.SetFixedHighband((*fixedHybridHighbandHook)(d))
+	d.Hybrid.SetFixedHighband((*fixedHybridHighbandHook)(d), d.scratch.fixedSILK)
 	return true
 }
 
@@ -396,7 +354,7 @@ func (d *Decoder) fixedHybridArmed() bool {
 // celt_decode_with_ec(celt_dec, data+len, redundancy_bytes, redundant_audio, F5,
 // NULL, 0) calls. reset mirrors the OPUS_RESET_STATE applied before the
 // SILK->CELT redundancy decode; start band is always 0. The decoded F5*channels
-// opus_res output is captured in d.fixedRedundantRes. It runs on the same integer
+// opus_res output is captured in d.scratch.fixedRedundant. It runs on the same integer
 // CELT decoder as the main hybrid highband, in the same order as the reference,
 // so the shared decode_mem / energy state stays bit-identical.
 func (d *Decoder) fixedDecodeRedundantCELT(redundantData []byte, celtBW celt.CELTBandwidth, reset bool, codedChannels int) bool {
@@ -421,20 +379,9 @@ func (d *Decoder) fixedDecodeRedundantCELT(redundantData []byte, celtBW celt.CEL
 	}
 	d.fixedCELT.SetBandRange(0, celtBW.EffectiveBands())
 
-	if cap(d.fixedRedundantScratch) < needed {
-		d.fixedRedundantScratch = make([]int16, needed)
-	}
-	scratch := d.fixedRedundantScratch[:needed]
-	if decoded := d.fixedCELT.DecodeWithECChannels(redundantData, coreFrameSize, codedChannels, scratch); decoded != f5API {
+	if decoded := d.fixedCELT.DecodeWithECChannels(redundantData, coreFrameSize, codedChannels, d.scratch.fixedRedundant[:needed]); decoded != f5API {
 		return false
 	}
-	res := d.fixedCELT.LastRes()
-
-	if cap(d.fixedRedundantRes) < needed {
-		d.fixedRedundantRes = make([]int32, needed)
-	}
-	d.fixedRedundantRes = d.fixedRedundantRes[:needed]
-	copy(d.fixedRedundantRes, res[:needed])
 	d.fixedRedundantValid = true
 	return true
 }
@@ -445,7 +392,7 @@ func (d *Decoder) fixedDecodeRedundantCELT(redundantData []byte, celtBW celt.CEL
 // It runs on the integer CELT decoder (start band 0) before the main hybrid
 // accum, whose OPUS_RESET_STATE then discards the PLC decode_mem — matching the
 // reference. The transSizeAPI*channels opus_res output is captured in
-// d.fixedTransitionRes.
+// Scratch.fixedTransition.
 func (d *Decoder) fixedDecodeTransitionPLC(transSizeAPI int) {
 	if d.decodeFixedQEXTTransitionPLC(transSizeAPI) {
 		return
@@ -466,21 +413,10 @@ func (d *Decoder) fixedDecodeTransitionPLC(transSizeAPI int) {
 	// so the transition PLC keeps the previous CELT frame's end band; only the
 	// start band is forced to 0.
 	d.fixedCELT.SetStartBand(0)
-	if cap(d.fixedRedundantScratch) < needed {
-		d.fixedRedundantScratch = make([]int16, needed)
-	}
-	scratch := d.fixedRedundantScratch[:needed]
-	// data == nil selects the PLC path inside DecodeWithEC.
-	d.fixedCELT.DecodeWithEC(nil, coreFrameSize, scratch)
-	res := d.fixedCELT.LastRes()
-
-	if cap(d.fixedTransitionRes) < needed {
-		d.fixedTransitionRes = make([]int32, needed)
-	}
-	d.fixedTransitionRes = d.fixedTransitionRes[:needed]
-	copy(d.fixedTransitionRes, res[:needed])
+	transition := d.scratch.fixedTransition[:needed]
+	d.fixedCELT.DecodeLost(coreFrameSize, transition)
 	if d.decodeGainQ8 != 0 {
-		fixedpoint.ApplyDecodeGainRes(d.fixedTransitionRes, fixedpoint.DecodeGainQ16(int(d.decodeGainQ8)))
+		fixedpoint.ApplyDecodeGainRes(transition, fixedpoint.DecodeGainQ16(int(d.decodeGainQ8)))
 	}
 	d.fixedTransitionValid = true
 }
@@ -492,21 +428,15 @@ func (d *Decoder) fixedDecodeTransitionPLC(transSizeAPI int) {
 func (d *Decoder) fixedCaptureRecursiveTransition(cursor, needed int) {
 	d.fixedTransitionValid = false
 	if cursor < 0 || !d.fixedPacketActive || !d.fixedAllHandled ||
-		d.fixedCursor != cursor+needed || len(d.fixedRes) != d.fixedCursor ||
-		len(d.fixedInt16) != d.fixedCursor {
+		len(d.scratch.fixedRes) != cursor+needed {
 		d.markFixedUnhandled()
 		return
 	}
-	if cap(d.fixedTransitionRes) < needed {
-		d.fixedTransitionRes = make([]int32, needed)
-	}
-	d.fixedTransitionRes = d.fixedTransitionRes[:needed]
-	copy(d.fixedTransitionRes, d.fixedRes[cursor:d.fixedCursor])
-	d.fixedRes = d.fixedRes[:cursor]
-	d.fixedInt16 = d.fixedInt16[:cursor]
-	d.fixedCursor = cursor
+	transition := d.scratch.fixedTransition[:needed]
+	copy(transition, d.scratch.fixedRes[cursor:])
+	d.dropFixedRes(needed)
 	if d.decodeGainQ8 != 0 {
-		fixedpoint.ApplyDecodeGainRes(d.fixedTransitionRes, fixedpoint.DecodeGainQ16(int(d.decodeGainQ8)))
+		fixedpoint.ApplyDecodeGainRes(transition, fixedpoint.DecodeGainQ16(int(d.decodeGainQ8)))
 	}
 	d.fixedTransitionValid = true
 }
@@ -515,7 +445,7 @@ func (d *Decoder) fixedOutputCursor() int {
 	if !d.fixedPacketActive {
 		return -1
 	}
-	return d.fixedCursor
+	return len(d.scratch.fixedRes)
 }
 
 func (d *Decoder) fixedTransitionAvailable() bool {
@@ -550,27 +480,14 @@ func (d *Decoder) fixedSuppressCELTPLC(v bool) bool {
 // currently suppressed for a recursive transition scratch decode.
 func (d *Decoder) fixedCELTPLCHookSuppressed() bool { return d.fixedSuppressCELTPLCHook }
 
-// fixedLastFrameRes returns the most recently appended frame's opus_res and int16
-// slices within the running packet accumulation (length needed interleaved
-// samples), or nil if the integer accumulation is not active / too short.
-func (d *Decoder) fixedLastFrameRes(needed int) ([]int32, []int16) {
-	if !d.fixedPacketActive || d.fixedCursor < needed {
-		return nil, nil
+// fixedLastFrameRes returns the needed most recent interleaved opus_res samples
+// of the in-flight packet, or nil if it holds fewer.
+func (d *Decoder) fixedLastFrameRes(needed int) []int32 {
+	start := len(d.scratch.fixedRes) - needed
+	if !d.fixedPacketActive || start < 0 {
+		return nil
 	}
-	start := d.fixedCursor - needed
-	if len(d.fixedRes) < d.fixedCursor || len(d.fixedInt16) < d.fixedCursor {
-		return nil, nil
-	}
-	return d.fixedRes[start:d.fixedCursor], d.fixedInt16[start:d.fixedCursor]
-}
-
-// fixedRefreshInt16 re-derives the int16 view (Res2Int16) of the opus_res slice
-// after an in-place integer post-processing step (redundancy copy / smooth_fade /
-// transition crossfade) rewrote res.
-func fixedRefreshInt16(res []int32, int16Out []int16) {
-	for i := range res {
-		int16Out[i] = fixedpoint.Res2Int16(res[i])
-	}
+	return d.scratch.fixedRes[start:]
 }
 
 // fixedApplyRedundancySilkToCelt applies the integer SILK->CELT redundancy
@@ -580,10 +497,9 @@ func fixedRefreshInt16(res []int32, int16Out []int16) {
 func (d *Decoder) fixedApplyRedundancySilkToCelt(frameSize, fs int) {
 	channels := int(d.channels)
 	f2_5 := fs / 400
-	f5 := fs / 200
 	needed := frameSize * channels
-	res, int16Out := d.fixedLastFrameRes(needed)
-	if res == nil || !d.fixedRedundantValid || len(d.fixedRedundantRes) < f5*channels {
+	res := d.fixedLastFrameRes(needed)
+	if res == nil || !d.fixedRedundantValid {
 		d.markFixedUnhandled()
 		return
 	}
@@ -592,8 +508,7 @@ func (d *Decoder) fixedApplyRedundancySilkToCelt(frameSize, fs int) {
 		d.markFixedUnhandled()
 		return
 	}
-	d.fixedSmoothFadeRes(res[start:], d.fixedRedundantRes[f2_5*channels:], res[start:], f2_5, channels, fs)
-	fixedRefreshInt16(res, int16Out)
+	d.fixedSmoothFadeRes(res[start:], d.scratch.fixedRedundant[f2_5*channels:], res[start:], f2_5, channels, fs)
 	d.FixedRedundancyApplied++
 	d.FixedRedundancySilkToCeltApplied++
 }
@@ -605,20 +520,18 @@ func (d *Decoder) fixedApplyRedundancySilkToCelt(frameSize, fs int) {
 func (d *Decoder) fixedApplyRedundancyCeltToSilk(frameSize, fs int) {
 	channels := int(d.channels)
 	f2_5 := fs / 400
-	f5 := fs / 200
 	needed := frameSize * channels
-	res, int16Out := d.fixedLastFrameRes(needed)
-	if res == nil || !d.fixedRedundantValid || len(d.fixedRedundantRes) < f5*channels {
+	res := d.fixedLastFrameRes(needed)
+	if res == nil || !d.fixedRedundantValid {
 		d.markFixedUnhandled()
 		return
 	}
 	for c := 0; c < channels; c++ {
 		for i := 0; i < f2_5; i++ {
-			res[channels*i+c] = d.fixedRedundantRes[channels*i+c]
+			res[channels*i+c] = d.scratch.fixedRedundant[channels*i+c]
 		}
 	}
-	d.fixedSmoothFadeRes(d.fixedRedundantRes[f2_5*channels:], res[f2_5*channels:], res[f2_5*channels:], f2_5, channels, fs)
-	fixedRefreshInt16(res, int16Out)
+	d.fixedSmoothFadeRes(d.scratch.fixedRedundant[f2_5*channels:], res[f2_5*channels:], res[f2_5*channels:], f2_5, channels, fs)
 	d.FixedRedundancyApplied++
 	d.FixedRedundancyCeltToSilkApplied++
 }
@@ -630,14 +543,14 @@ func (d *Decoder) fixedApplyTransition(frameSize, audiosize, fs int) {
 	f2_5 := fs / 400
 	f5 := fs / 200
 	needed := frameSize * channels
-	res, int16Out := d.fixedLastFrameRes(needed)
-	if res == nil || !d.fixedTransitionValid || len(d.fixedTransitionRes) < f2_5*channels {
+	res := d.fixedLastFrameRes(needed)
+	if res == nil || !d.fixedTransitionValid {
 		d.markFixedUnhandled()
 		return
 	}
-	trans := d.fixedTransitionRes
+	trans := d.scratch.fixedTransition
 	if audiosize >= f5 {
-		if len(trans) < 2*f2_5*channels || len(res) < 2*f2_5*channels {
+		if len(res) < 2*f2_5*channels {
 			d.markFixedUnhandled()
 			return
 		}
@@ -646,14 +559,13 @@ func (d *Decoder) fixedApplyTransition(frameSize, audiosize, fs int) {
 	} else {
 		d.fixedSmoothFadeRes(trans, res, res, f2_5, channels, fs)
 	}
-	fixedRefreshInt16(res, int16Out)
 	d.FixedTransitionApplied++
 }
 
 // finishFixedHybrid disarms the hook and reports whether the integer hybrid
 // highband decode produced a frame the int16/int24 wrappers can read directly.
 func (d *Decoder) finishFixedHybrid() error {
-	d.Hybrid.SetFixedHighband(nil)
+	d.Hybrid.SetFixedHighband(nil, nil)
 	return d.fixedHybridErr
 }
 
@@ -664,7 +576,7 @@ type fixedHybridHighbandHook Decoder
 // opus_res SILK lowband (INT16TORES: int16 << RES_SHIFT) from the resampled int16
 // SILK output, then accumulates the integer CELT highband (start band 17) onto it
 // from the cloned shared range decoder, matching libopus celt_decode_with_ec_dred
-// with celt_accum=1. The combined opus_res / int16 output is stashed for the
+// with celt_accum=1. The combined opus_res output is stashed for the
 // DecodeInt16 / DecodeInt24 wrappers.
 func (h *fixedHybridHighbandHook) DecodeHybridHighband(silkInt16 []int16, filled int, rd *rangecoding.Decoder, dataLen, frameSizeAPI, frameSize48 int, packetStereo bool) {
 	d := (*Decoder)(h)
@@ -675,10 +587,7 @@ func (h *fixedHybridHighbandHook) DecodeHybridHighband(silkInt16 []int16, filled
 	channels := int(d.channels)
 	needed := frameSizeAPI * channels
 
-	if cap(d.fixedHybridRes) < needed {
-		d.fixedHybridRes = make([]int32, needed)
-	}
-	res := d.fixedHybridRes[:needed]
+	res := d.extendFixedRes(needed)
 	// INT16TORES(a) = SHL32(EXTEND32(a), RES_SHIFT); RES_SHIFT == 8.
 	for i := 0; i < needed; i++ {
 		var s int16
@@ -704,27 +613,15 @@ func (h *fixedHybridHighbandHook) DecodeHybridHighband(silkInt16 []int16, filled
 		codedChannels = 2
 	}
 	d.fixedCELT.DecodeHybridAccumChannels(rd, dataLen, coreFrameSize, codedChannels, res)
-
-	if cap(d.fixedHybridInt16) < needed {
-		d.fixedHybridInt16 = make([]int16, needed)
-	}
-	int16Out := d.fixedHybridInt16[:needed]
-	for i := 0; i < needed; i++ {
-		int16Out[i] = fixedpoint.Res2Int16(res[i])
-	}
-
-	d.appendFixedOutput(int16Out, res)
 }
 
 // beginFixedPacket arms the per-packet opus_res accumulation used by the
 // Decode, DecodeInt16, and DecodeInt24 wrappers. It must be paired with a read of
-// fixedAllHandled / fixedInt16 / fixedRes after the float decode completes.
+// fixedAllHandled and the accumulated samples after the float decode completes.
 func (d *Decoder) beginFixedPacket() {
 	d.fixedPacketActive = true
 	d.fixedAllHandled = true
-	d.fixedCursor = 0
-	d.fixedInt16 = d.fixedInt16[:0]
-	d.fixedRes = d.fixedRes[:0]
+	d.scratch.fixedRes = d.scratch.fixedRes[:0]
 	d.fixedHybridFrameActive = false
 }
 
@@ -733,8 +630,8 @@ func (d *Decoder) beginFixedPacket() {
 // (st->decode_gain != 0): x = MULT32_32_Q16(pcm[i], gain); pcm[i] =
 // SATURATE(x, 32767), with gain = celt_exp2(MULT16_16_P15(QCONST16(6.48814081e-4f,
 // 25), st->decode_gain)). It runs on the accumulated opus_res buffer (the
-// FIXED_POINT pcm is opus_res) and re-derives the int16 view, so the int16/int24
-// wrappers read the gained, integer-exact output. It is a no-op when no integer
+// FIXED_POINT pcm is opus_res), so the public PCM wrappers read the gained,
+// integer-exact output. It is a no-op when no integer
 // frame was accumulated or the gain is zero.
 //
 // libopus applies the gain per opus_decode_frame on frame_size*channels samples;
@@ -744,14 +641,11 @@ func (d *Decoder) fixedApplyDecodeGain(needed int) {
 	if d.decodeGainQ8 == 0 {
 		return
 	}
-	if !d.fixedInt16Ready(needed) || len(d.fixedRes) < needed {
+	if !d.fixedResReady(needed) {
 		return
 	}
 	gain := fixedpoint.DecodeGainQ16(int(d.decodeGainQ8))
-	fixedpoint.ApplyDecodeGainRes(d.fixedRes[:needed], gain)
-	for i := 0; i < needed; i++ {
-		d.fixedInt16[i] = fixedpoint.Res2Int16(d.fixedRes[i])
-	}
+	fixedpoint.ApplyDecodeGainRes(d.scratch.fixedRes, gain)
 }
 
 // fixedClearHybridFrame clears the per-frame integer hybrid flags after a frame's
@@ -770,12 +664,17 @@ func (d *Decoder) endFixedPacket() {
 	d.fixedPacketActive = false
 }
 
-// appendFixedOutput records one frame's int16 and opus_res output at the
-// running packet cursor.
-func (d *Decoder) appendFixedOutput(int16Out []int16, res []int32) {
-	d.fixedInt16 = append(d.fixedInt16, int16Out...)
-	d.fixedRes = append(d.fixedRes, res...)
-	d.fixedCursor += len(int16Out)
+// extendFixedRes appends n opus_res samples to the in-flight packet and returns
+// them for the caller to fill.
+func (d *Decoder) extendFixedRes(n int) []int32 {
+	start := len(d.scratch.fixedRes)
+	d.scratch.fixedRes = slices.Grow(d.scratch.fixedRes, n)[:start+n]
+	return d.scratch.fixedRes[start:]
+}
+
+// dropFixedRes removes the last n samples of the in-flight packet.
+func (d *Decoder) dropFixedRes(n int) {
+	d.scratch.fixedRes = d.scratch.fixedRes[:len(d.scratch.fixedRes)-n]
 }
 
 // fixedAppendSilence adds the zero samples opus_decode_frame returns before any
@@ -784,12 +683,7 @@ func (d *Decoder) fixedAppendSilence(n int) {
 	if !d.fixedPacketActive {
 		return
 	}
-	d.fixedInt16 = append(d.fixedInt16, d.fixedCELTScratch(n)...)
-	clear(d.fixedInt16[len(d.fixedInt16)-n:])
-	for range n {
-		d.fixedRes = append(d.fixedRes, 0)
-	}
-	d.fixedCursor += n
+	clear(d.extendFixedRes(n))
 }
 
 // markFixedUnhandled records that the in-flight packet contains a frame the
@@ -800,11 +694,18 @@ func (d *Decoder) markFixedUnhandled() {
 	d.fixedAllHandled = false
 }
 
-// fixedInt16Ready reports whether the just-decoded packet was produced entirely
-// by the integer CELT path and the accumulated int16 output covers exactly the
+// fixedResReady reports whether the just-decoded packet was produced entirely
+// by the integer CELT path and the accumulated output covers exactly the
 // expected interleaved length.
-func (d *Decoder) fixedInt16Ready(needed int) bool {
-	return d.fixedPacketActive && d.fixedAllHandled && d.fixedCursor == needed && len(d.fixedInt16) == needed
+func (d *Decoder) fixedResReady(needed int) bool {
+	return d.fixedPacketActive && d.fixedAllHandled && len(d.scratch.fixedRes) == needed
+}
+
+// copyFixedInt16 writes RES2INT16 of the accumulated samples to pcm.
+func (d *Decoder) copyFixedInt16(pcm []int16) {
+	for i, sample := range d.scratch.fixedRes {
+		pcm[i] = fixedpoint.Res2Int16(sample)
+	}
 }
 
 // finishInt16Output writes n*channels int16 PCM samples into pcm. When the
@@ -815,8 +716,8 @@ func (d *Decoder) fixedInt16Ready(needed int) bool {
 // default build does. It returns true when the integer path was used.
 func (d *Decoder) finishInt16Output(pcm []int16, scratch []float32, n, channels int) bool {
 	needed := n * channels
-	if d.fixedInt16Ready(needed) {
-		copy(pcm[:needed], d.fixedInt16[:needed])
+	if d.fixedResReady(needed) {
+		d.copyFixedInt16(pcm)
 		return true
 	}
 	d.softClipToInt16(pcm, scratch, n, channels)
@@ -832,8 +733,8 @@ func (d *Decoder) finishInt16Output(pcm []int16, scratch []float32, n, channels 
 // integer path was used.
 func (d *Decoder) finishInt24Output(pcm []int32, scratch []float32, n, channels int) bool {
 	needed := n * channels
-	if d.fixedInt16Ready(needed) && len(d.fixedRes) >= needed {
-		copy(pcm[:needed], d.fixedRes[:needed])
+	if d.fixedResReady(needed) {
+		copy(pcm[:needed], d.scratch.fixedRes)
 		return true
 	}
 	float32ToInt24Slice(pcm, scratch, n, channels)
@@ -847,10 +748,10 @@ func (d *Decoder) finishInt24Output(pcm []int32, scratch []float32, n, channels 
 // fallback (Float32ToInt16NoSoftClip, no soft clip on concealed audio).
 func (d *Decoder) fixedInt16PLCOutput(pcm []int16, n, channels int) bool {
 	needed := n * channels
-	if !d.fixedInt16Ready(needed) {
+	if !d.fixedResReady(needed) {
 		return false
 	}
-	copy(pcm[:needed], d.fixedInt16[:needed])
+	d.copyFixedInt16(pcm)
 	return true
 }
 
@@ -859,10 +760,10 @@ func (d *Decoder) fixedInt16PLCOutput(pcm []int16, n, channels int) bool {
 // integer CELT path; otherwise it returns false for the float fallback.
 func (d *Decoder) fixedInt24PLCOutput(pcm []int32, n, channels int) bool {
 	needed := n * channels
-	if !d.fixedInt16Ready(needed) || len(d.fixedRes) < needed {
+	if !d.fixedResReady(needed) {
 		return false
 	}
-	copy(pcm[:needed], d.fixedRes[:needed])
+	copy(pcm[:needed], d.scratch.fixedRes)
 	return true
 }
 
@@ -875,9 +776,12 @@ func (d *Decoder) resetFixedCELT() {
 }
 
 func (d *Decoder) ensureFixedCELTDecoder() *fixedpoint.CELTDecoder {
-	if d.fixedCELT == nil {
-		d.fixedCELT = fixedpoint.NewCELTDecoderRate(int(d.channels), int(d.sampleRate))
+	if d.fixedCELTCore == nil {
+		// In gopus_qext builds only Hybrid FEC without a usable QEXT decoder
+		// comes here.
+		d.fixedCELTCore = fixedpoint.NewCELTDecoderWithWorkspace(int(d.channels), int(d.sampleRate), &d.scratch.fixedCELT)
 	}
+	d.fixedCELT = d.fixedCELTCore
 	d.fixedCELT.SetPhaseInversionDisabled(d.CELT.PhaseInversionDisabled())
 	return d.fixedCELT
 }
@@ -888,42 +792,62 @@ func (d *Decoder) setFixedCELTPhaseInversionDisabled(disabled bool) {
 	}
 }
 
-func (d *Decoder) fixedCELTScratch(n int) []int16 {
-	if cap(d.fixedCELTPCM) < n {
-		d.fixedCELTPCM = make([]int16, n)
-		return d.fixedCELTPCM
+// initFixed creates the integer CELT decoder of the build.
+func (d *Decoder) initFixed(sampleRate int) error {
+	if extsupport.QEXT {
+		return d.initFixedQEXT(sampleRate)
 	}
-	d.fixedCELTPCM = d.fixedCELTPCM[:n]
-	return d.fixedCELTPCM
+	d.fixedCELTCore = fixedpoint.NewCELTDecoderWithWorkspace(int(d.channels), int(d.sampleRate), &d.scratch.fixedCELT)
+	return nil
+}
+
+// scratchFixedFields holds the integer counterparts of the Scratch buffers.
+type scratchFixedFields struct {
+	// fixedRes accumulates the integer output of the current packet, interleaved
+	// at the API rate (channels stride). It holds the longest packet, and grows
+	// only for a concealment request of more than 120 ms.
+	fixedRes []int32
+	// fixedRedundant holds the 5 ms opus_res redundancy frame, mirroring the
+	// float redundant_audio buffer.
+	fixedRedundant []int32
+	// fixedTransition holds the 5 ms opus_res concealment of the previous mode,
+	// mirroring the float pcm_transition buffer.
+	fixedTransition []int32
+	// fixedSILK receives the resampled int16 SILK lowband of a Hybrid frame, or of
+	// its concealment, which yields two channels for a mono decoder too when the
+	// lost stream is stereo.
+	fixedSILK []int16
+
+	fixedCELT fixedpoint.CELTDecodeWorkspace
+}
+
+func (s *Scratch) initFixed(sampleRate, channels, pcmSamples int) {
+	transLen := sampleRate / 200 * channels
+	packetLen := min(pcmSamples, sampleRate*3/25) * channels // At most 120 ms.
+	buf := make([]int32, packetLen+2*transLen)
+	s.fixedRes = buf[:0:packetLen]
+	s.fixedRedundant = buf[packetLen : packetLen+transLen : packetLen+transLen]
+	s.fixedTransition = buf[packetLen+transLen:]
+	s.fixedSILK = make([]int16, 2*sampleRate/50)
+	s.fixedCELT.Reserve(sampleRate)
 }
 
 type decoderFixedFields struct {
-	fixedCELT    *fixedpoint.CELTDecoder
-	fixedCELTPCM []int16
-
-	// fixedInt16 / fixedRes accumulate the integer CELT output of the current
-	// packet, interleaved at the API rate (channels stride). fixedCursor is the
-	// running write offset (in interleaved elements) used while a packet is
-	// decoded.
-	fixedInt16  []int16
-	fixedRes    []int32
-	fixedCursor int
+	// fixedCELTCore is the integer CELT decoder. fixedCELT is nil until the first
+	// received frame selects it, and concealment before that frame declines the
+	// integer path.
+	fixedCELTCore *fixedpoint.CELTDecoder
+	fixedCELT     *fixedpoint.CELTDecoder
 
 	// fixedAllHandled is true while every frame of the in-flight packet has been
 	// decoded by the integer CELT path (and is therefore recoverable bit-exact
-	// from fixedInt16/fixedRes). It is reset at packet start and cleared the
+	// from Scratch.fixedRes). It is reset at packet start and cleared the
 	// moment any frame falls through to the float decoder.
 	fixedAllHandled bool
 	// fixedPacketActive guards the accumulation: it is true only between
 	// beginFixedPacket and the public PCM wrapper consuming the result.
 	fixedPacketActive bool
 
-	// fixedHybridRes is the per-frame interleaved opus_res scratch that holds the
-	// SILK lowband (INT16TORES) before the integer CELT highband accumulates onto
-	// it; it then carries the combined hybrid opus_res output.
-	fixedHybridRes []int32
-	// fixedHybridInt16 is the per-frame int16 view (Res2Int16) of fixedHybridRes.
-	fixedHybridInt16 []int16
 	// fixedHybridEnd is the CELT end band (CELT_SET_END_BAND) for the in-flight
 	// hybrid frame, captured before the hybrid decode invokes the highband hook.
 	fixedHybridEnd int
@@ -935,23 +859,12 @@ type decoderFixedFields struct {
 	// on a mode transition), set before the hybrid decode.
 	fixedHybridReset bool
 
-	// fixedRedundantRes holds the integer (opus_res) redundancy frame decoded by
-	// the integer CELT decoder for a Hybrid packet carrying CELT redundancy. It is
-	// F5*channels interleaved samples, mirroring the float redundant_audio buffer.
-	fixedRedundantRes []int32
-	// fixedRedundantValid reports that fixedRedundantRes holds a usable integer
+	// fixedRedundantValid reports that Scratch.fixedRedundant holds a usable integer
 	// redundancy frame for the in-flight Hybrid frame.
 	fixedRedundantValid bool
-	// fixedTransitionRes holds the integer (opus_res) 5 ms CELT PLC transition
-	// frame decoded by the integer CELT decoder for a Hybrid frame whose previous
-	// frame was CELT-only, mirroring the float pcm_transition buffer.
-	fixedTransitionRes []int32
-	// fixedTransitionValid reports that fixedTransitionRes holds a usable integer
+	// fixedTransitionValid reports that Scratch.fixedTransition holds a usable integer
 	// transition frame for the in-flight Hybrid frame.
 	fixedTransitionValid bool
-	// fixedRedundantScratch is reusable int16 scratch for the integer redundancy /
-	// transition CELT decodes (whose opus_res output is read via LastRes).
-	fixedRedundantScratch []int16
 	// fixedHybridFrameActive is true between prepareFixedHybrid and the end of the
 	// frame's redundancy / transition post-processing, so the integer redundancy /
 	// transition helpers run even after the highband hook is disarmed.
@@ -974,15 +887,6 @@ type decoderFixedFields struct {
 	FixedRedundancySilkToCeltApplied int
 	FixedRedundancyCeltToSilkApplied int
 
-	// fixedHybridPLCSilk receives the resampled int16 SILK PLC lowband captured
-	// during the float hybrid PLC decode (armed via the SILK decoder), used to
-	// build the opus_res lowband the integer CELT highband concealment accumulates
-	// onto for a lost hybrid frame.
-	fixedHybridPLCSilk []int16
-	// fixedHybridPLCRes / fixedHybridPLCInt16 hold the combined opus_res / int16
-	// integer hybrid PLC output stashed for the int16/int24 wrappers.
-	fixedHybridPLCRes   []int32
-	fixedHybridPLCInt16 []int16
 	// fixedHybridPLCStereo records whether the captured SILK PLC lowband is stereo
 	// (interleaved L/R) or mono (one channel); fixedHybridPLCChannels is the output
 	// channel count for the in-flight lost hybrid frame.

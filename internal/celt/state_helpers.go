@@ -1,7 +1,5 @@
 package celt
 
-import "github.com/thesyncim/gopus/internal/extsupport"
-
 // handleChannelTransition mirrors CELT_SET_CHANNELS in celt_decoder.c.
 // Received mono frames update both energy histories during decoding; changing
 // the coded channel count preserves each output channel's overlap and PLC state.
@@ -11,63 +9,13 @@ func (d *Decoder) handleChannelTransition(streamChannels int) bool {
 	return d.channels == 2 && previous != 0 && previous != int32(streamChannels)
 }
 
-// ensureEnergyState ensures the decoder has room for the requested channel count
-// in its energy/history arrays. This is needed for stereo packets when output is mono.
-func (d *Decoder) ensureEnergyState(channels int) {
-	if channels < 1 {
-		channels = 1
+// qextOldBandE returns st->qext_oldBandE with room for the active channels.
+func (d *Decoder) qextOldBandE() []celtGLog {
+	state := d.qextState()
+	if needed := nbQEXTBands * int(d.channels); len(state.oldBandE) < needed {
+		state.oldBandE = state.oldBandEBuf[:needed]
 	}
-	if channels > 2 {
-		channels = 2
-	}
-	needed := d.predStride() * channels
-	if len(d.prevEnergy) < needed {
-		prev := make([]celtGLog, needed)
-		copy(prev, d.prevEnergy)
-		d.prevEnergy = prev
-	}
-	if len(d.prevLogE) < needed {
-		prev := make([]celtGLog, needed)
-		copy(prev, d.prevLogE)
-		for i := len(d.prevLogE); i < needed; i++ {
-			prev[i] = -28.0
-		}
-		d.prevLogE = prev
-	}
-	if len(d.prevLogE2) < needed {
-		prev := make([]celtGLog, needed)
-		copy(prev, d.prevLogE2)
-		for i := len(d.prevLogE2); i < needed; i++ {
-			prev[i] = -28.0
-		}
-		d.prevLogE2 = prev
-	}
-	if len(d.backgroundEnergy) < needed {
-		prev := make([]celtGLog, needed)
-		copy(prev, d.backgroundEnergy)
-		for i := len(d.backgroundEnergy); i < needed; i++ {
-			prev[i] = 0
-		}
-		d.backgroundEnergy = prev
-	}
-	if extsupport.QEXT {
-		d.growQEXTOldBandE(needed)
-	}
-}
-
-func (d *Decoder) ensureQEXTOldBandE() []celtGLog {
-	needed := nbQEXTBands * int(d.channels)
-	qextState := d.ensureQEXTState()
-	if len(qextState.oldBandE) < needed {
-		prev := make([]celtGLog, needed)
-		copy(prev, qextState.oldBandE)
-		qextState.oldBandE = prev
-	}
-	return qextState.oldBandE
-}
-
-func (d *Decoder) allocationScratch() []int32 {
-	return ensureInt32Slice(&d.scratchAllocWork, d.predStride()*5)
+	return state.oldBandE
 }
 
 // prepareMonoEnergyFromStereo mirrors libopus behavior for mono streams by
@@ -147,24 +95,7 @@ func (d *Decoder) updateLogEGLog(energies []celtGLog, nbBands int, transient boo
 	}
 }
 
-func (d *Decoder) ensureBackgroundEnergyState() {
-	if len(d.backgroundEnergy) == len(d.prevEnergy) {
-		return
-	}
-	if len(d.backgroundEnergy) < len(d.prevEnergy) {
-		prev := make([]celtGLog, len(d.prevEnergy))
-		copy(prev, d.backgroundEnergy)
-		for i := len(d.backgroundEnergy); i < len(prev); i++ {
-			prev[i] = 0
-		}
-		d.backgroundEnergy = prev
-		return
-	}
-	d.backgroundEnergy = d.backgroundEnergy[:len(d.prevEnergy)]
-}
-
 func (d *Decoder) updateBackgroundEnergy(lm int) {
-	d.ensureBackgroundEnergyState()
 	if lm < 0 {
 		lm = 0
 	}

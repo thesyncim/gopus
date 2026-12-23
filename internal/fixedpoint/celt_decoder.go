@@ -46,17 +46,15 @@ type CELTDecoder struct {
 	// 1 for 48k, 2 for 24k, 3 for 16k, 4 for 12k, 6 for 8k.
 	downsample int
 
-	start                int
-	end                  int
-	shortMdctSize        int
-	overlap              int
-	maxLM                int
-	effEBands            int
-	preemph0             int16
-	preemph1             int16
-	preemph3             int16
-	deemphasisScratch    []int32
-	prefilterFoldScratch []int32
+	start         int
+	end           int
+	shortMdctSize int
+	overlap       int
+	maxLM         int
+	effEBands     int
+	preemph0      int16
+	preemph1      int16
+	preemph3      int16
 
 	rng          uint32
 	lossDuration int
@@ -69,7 +67,7 @@ type CELTDecoder struct {
 	prefilterAndFold bool
 	// lpc holds channels*celtLPCOrder opus_val16 LPC coefficients carried
 	// between consecutive lost frames.
-	lpc []int16
+	lpc [2 * celtLPCOrder]int16
 
 	postfilterPeriod    int
 	postfilterPeriodOld int
@@ -95,33 +93,10 @@ type CELTDecoder struct {
 	eBands       []int16
 	customLogN   []int16
 
-	// res holds the opus_res output of the most recent decode (the value
-	// libopus writes via RES2INT24(a)=(a) for the FIXED_POINT ENABLE_RES24
-	// build). int16 output derives from it via Res2Int16; int24 output is the
-	// value itself. Reused across frames to avoid per-frame allocation.
-	res           []int32
 	decodeRows    [2][]int32
 	synthesisRows [2][]int32
-	bandScratch   celtDecodeBandsScratch
-}
 
-// resScratch returns d.res resized to n, growing the backing array as needed.
-func (d *CELTDecoder) resScratch(n int) []int32 {
-	if cap(d.res) < n {
-		d.res = make([]int32, n)
-		return d.res
-	}
-	d.res = d.res[:n]
-	return d.res
-}
-
-// LastRes returns the opus_res output of the most recent DecodeWithEC /
-// DecodeLost call. For the FIXED_POINT ENABLE_RES24 build these int32 values
-// are exactly the int24 PCM samples libopus emits (RES2INT24(a) == a), and the
-// int16 output is Res2Int16 of each. The slice aliases internal scratch and is
-// valid until the next decode.
-func (d *CELTDecoder) LastRes() []int32 {
-	return d.res
+	*CELTDecodeWorkspace
 }
 
 // NewCELTDecoder allocates and resets an integer CELT decoder for the static
@@ -135,7 +110,17 @@ func NewCELTDecoder(channels int) *CELTDecoder {
 // 48000/960 core with output sampling rate sampleRate (48000/24000/16000/12000/
 // 8000), matching celt_decoder_init: st->downsample = resampling_factor(rate).
 func NewCELTDecoderRate(channels, sampleRate int) *CELTDecoder {
+	workspace := new(CELTDecodeWorkspace)
+	workspace.Reserve(48000)
+	return NewCELTDecoderWithWorkspace(channels, sampleRate, workspace)
+}
+
+// NewCELTDecoderWithWorkspace is NewCELTDecoderRate with a reserved workspace,
+// which decoders that never run concurrently can share.
+func NewCELTDecoderWithWorkspace(channels, sampleRate int, workspace *CELTDecodeWorkspace) *CELTDecoder {
 	d := &CELTDecoder{
+		CELTDecodeWorkspace: workspace,
+
 		channels:      channels,
 		skipPLC:       true,
 		downsample:    resamplingFactor(sampleRate),
@@ -157,7 +142,6 @@ func NewCELTDecoderRate(channels, sampleRate int) *CELTDecoder {
 	d.oldLogE2 = make([]int32, 2*celtNbEBands)
 	d.backgroundLogE = make([]int32, 2*celtNbEBands)
 	d.preemphMemD = make([]int32, channels)
-	d.prefilterFoldScratch = make([]int32, celtOverlap)
 	for i := range d.oldLogE {
 		d.oldLogE[i] = -gconst(28)
 		d.oldLogE2[i] = -gconst(28)
@@ -215,7 +199,7 @@ func (d *CELTDecoder) Reset() {
 	d.lastFrameType = 0
 	d.skipPLC = true
 	d.prefilterAndFold = false
-	clear(d.lpc)
+	clear(d.lpc[:])
 	d.postfilterPeriod = 0
 	d.postfilterPeriodOld = 0
 	d.postfilterGain = 0
@@ -230,21 +214,18 @@ func (d *CELTDecoder) FinalRange() uint32 {
 	return d.rng
 }
 
-// DecodeWithEC ports celt_decode_with_ec for a fresh non-PLC frame on the static
-// 48000/960 mode. data is the CELT packet, frameSize the 48k-core per-channel
-// sample count (shortMdctSize<<LM). With st->downsample > 1 the emitted output is
-// decimated, so it writes channels*(frameSize/downsample) interleaved int16 PCM
-// into out and returns the number of per-channel output samples decoded.
-func (d *CELTDecoder) DecodeWithEC(data []byte, frameSize int, out []int16) int {
-	return d.DecodeWithECChannels(data, frameSize, d.channels, out)
-}
-
-// DecodeWithECChannels decodes a received frame whose packet-coded channel
-// count can differ from the decoder's output channel count. codedChannels
-// mirrors OpusDecoder.stream_channels (C in celt_decode_with_ec); d.channels
-// remains the output channel count (CC), and controls synthesis/deemphasis
-// history storage.
-func (d *CELTDecoder) DecodeWithECChannels(data []byte, frameSize, codedChannels int, out []int16) int {
+// DecodeWithECChannels ports celt_decode_with_ec for the static 48000/960 mode.
+// data is the CELT packet and frameSize the 48k-core per-channel sample count
+// (shortMdctSize<<LM). The packet-coded channel count can differ from the
+// decoder's output channel count: codedChannels mirrors
+// OpusDecoder.stream_channels (C in celt_decode_with_ec), while d.channels (CC)
+// controls synthesis and deemphasis history storage.
+//
+// It writes channels*(frameSize/downsample) interleaved opus_res samples to out
+// and returns the number of samples per channel. In the FIXED_POINT ENABLE_RES24
+// build these are the int24 PCM samples (RES2INT24(a) == a), and the int16 output
+// is Res2Int16 of each.
+func (d *CELTDecoder) DecodeWithECChannels(data []byte, frameSize, codedChannels int, out []int32) int {
 	if codedChannels < 1 || codedChannels > 2 {
 		return -1
 	}
@@ -264,11 +245,7 @@ func (d *CELTDecoder) DecodeWithECChannels(data []byte, frameSize, codedChannels
 	if len(out) < d.channels*outSamples {
 		return -1
 	}
-	resPCM := d.resScratch(d.channels * outSamples)
-	d.deemphasisMode(outSyn, resPCM, N, false)
-	for i := range resPCM {
-		out[i] = Res2Int16(resPCM[i])
-	}
+	d.deemphasisMode(outSyn, out[:d.channels*outSamples], N, false)
 	return outSamples
 }
 

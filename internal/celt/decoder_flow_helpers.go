@@ -104,14 +104,14 @@ func (d *Decoder) synthesizeDecodedFrame(frameSize, modeLM, end, lm, shortBlocks
 	if withQEXT {
 		edges = EBands[:]
 	}
-	specL := ensureFloat32Slice(&d.scratchStereoF32, len(coeffsL))
+	specL := d.scratchStereoF32[:len(coeffsL)]
 	denormalizeBandsPackedDownsampleIntoFloat32(specL, coeffsL, energies[:end], 0, end, lm, edges, downsample)
 	if withQEXT && qext.coeffsL != nil {
 		denormalizeBandsPackedDownsampleIntoFloat32(specL, qext.coeffsL, qext.energies[:qext.end], 0, qext.end, lm, qext.cfg.EBands, downsample)
 	}
 	var specR []float32
 	if channels == 2 {
-		specR = ensureFloat32Slice(&d.scratchSpecRF32, len(coeffsR))
+		specR = d.scratchSpecRF32[:len(coeffsR)]
 		denormalizeBandsPackedDownsampleIntoFloat32(specR, coeffsR, energies[end:], 0, end, lm, edges, downsample)
 		if withQEXT && qext.coeffsR != nil {
 			denormalizeBandsPackedDownsampleIntoFloat32(specR, qext.coeffsR, qext.energies[qext.end:], 0, qext.end, lm, qext.cfg.EBands, downsample)
@@ -144,7 +144,6 @@ func (d *Decoder) finalizeDecodedFrameState(frameSize, start, end, lm int, trans
 // channel, advances oldLogE/oldLogE2 and the backgroundLogE floor over both
 // channels, and resets the bands outside [start,end).
 func (d *Decoder) updateEnergyHistory(energies []celtGLog, start, end, lm int, transient bool) {
-	d.ensureBackgroundEnergyState()
 	stride := d.predStride()
 	nbEBands := min(d.modeNbEBands(), stride)
 	oldBandE := d.prevEnergy[:2*stride]

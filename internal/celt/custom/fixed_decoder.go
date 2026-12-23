@@ -7,6 +7,7 @@ import "github.com/thesyncim/gopus/internal/fixedpoint"
 type fixedCustomDecoderState struct {
 	dec      *fixedpoint.CELTDecoder
 	channels int
+	res      []int32
 	floatPCM []float32
 	shortPCM []int16
 }
@@ -22,7 +23,11 @@ func newFixedCustomDecoder(mode *CustomMode, channels int) (fixedCustomDecoder, 
 			return nil, ErrFixedCustomModeUnsupported
 		}
 	}
-	return &fixedCustomDecoderState{dec: dec, channels: channels}, nil
+	n := channels * mode.FrameSize
+	return &fixedCustomDecoderState{
+		dec: dec, channels: channels,
+		res: make([]int32, n), floatPCM: make([]float32, n), shortPCM: make([]int16, n),
+	}, nil
 }
 
 func (s *fixedCustomDecoderState) reset() { s.dec.Reset() }
@@ -34,15 +39,11 @@ func (s *fixedCustomDecoderState) setQEXTPayload([]byte) {}
 func (s *fixedCustomDecoderState) finalRange() uint32 { return s.dec.FinalRange() }
 
 func (s *fixedCustomDecoderState) decodeRes(data []byte, frameSize, codedChannels int) ([]int32, error) {
-	n := frameSize * s.channels
-	if cap(s.shortPCM) < n {
-		s.shortPCM = make([]int16, n)
-	}
-	s.shortPCM = s.shortPCM[:n]
-	if got := s.dec.DecodeWithECChannels(data, frameSize, codedChannels, s.shortPCM); got != frameSize {
+	res := s.res[:frameSize*s.channels]
+	if got := s.dec.DecodeWithECChannels(data, frameSize, codedChannels, res); got != frameSize {
 		return nil, ErrBadArg
 	}
-	return s.dec.LastRes(), nil
+	return res, nil
 }
 
 func (s *fixedCustomDecoderState) decodeFloat(data []byte, frameSize, codedChannels int) ([]float32, error) {
@@ -50,19 +51,21 @@ func (s *fixedCustomDecoderState) decodeFloat(data []byte, frameSize, codedChann
 	if err != nil {
 		return nil, err
 	}
-	if cap(s.floatPCM) < len(res) {
-		s.floatPCM = make([]float32, len(res))
-	}
-	s.floatPCM = s.floatPCM[:len(res)]
+	pcm := s.floatPCM[:len(res)]
 	for i, sample := range res {
-		s.floatPCM[i] = float32(sample) * (1.0 / 32768.0 / 256.0)
+		pcm[i] = float32(sample) * (1.0 / 32768.0 / 256.0)
 	}
-	return s.floatPCM, nil
+	return pcm, nil
 }
 
 func (s *fixedCustomDecoderState) decodeShort(data []byte, frameSize, codedChannels int) ([]int16, error) {
-	if _, err := s.decodeRes(data, frameSize, codedChannels); err != nil {
+	res, err := s.decodeRes(data, frameSize, codedChannels)
+	if err != nil {
 		return nil, err
 	}
-	return s.shortPCM, nil
+	pcm := s.shortPCM[:len(res)]
+	for i, sample := range res {
+		pcm[i] = fixedpoint.Res2Int16(sample)
+	}
+	return pcm, nil
 }

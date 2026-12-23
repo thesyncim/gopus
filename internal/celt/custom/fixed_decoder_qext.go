@@ -31,7 +31,11 @@ func newFixedCustomDecoder(mode *CustomMode, channels int) (fixedCustomDecoder, 
 	if err != nil {
 		return nil, err
 	}
-	return &fixedCustomDecoderState{dec: dec, channels: channels}, nil
+	n := channels * mode.FrameSize
+	return &fixedCustomDecoderState{
+		dec: dec, channels: channels,
+		res: make([]int32, n), floatPCM: make([]float32, n), shortPCM: make([]int16, n),
+	}, nil
 }
 
 func (s *fixedCustomDecoderState) reset() { s.dec.Reset() }
@@ -45,11 +49,7 @@ func (s *fixedCustomDecoderState) setQEXTPayload(payload []byte) {
 func (s *fixedCustomDecoderState) finalRange() uint32 { return s.dec.FinalRange() }
 
 func (s *fixedCustomDecoderState) decodeRes(data []byte, frameSize, codedChannels int) ([]int32, error) {
-	n := frameSize * s.channels
-	if cap(s.res) < n {
-		s.res = make([]int32, n)
-	}
-	s.res = s.res[:n]
+	res := s.res[:frameSize*s.channels]
 	var reader *rangecoding.Decoder
 	if len(data) > 1 {
 		s.reader.Init(data)
@@ -57,10 +57,10 @@ func (s *fixedCustomDecoderState) decodeRes(data []byte, frameSize, codedChannel
 	}
 	qextPayload := s.qextPayload
 	s.qextPayload = nil
-	if got := s.dec.DecodeFrameWithEC(reader, len(data), frameSize, codedChannels, qextPayload, s.res); got != frameSize {
+	if got := s.dec.DecodeFrameWithEC(reader, len(data), frameSize, codedChannels, qextPayload, res); got != frameSize {
 		return nil, ErrBadArg
 	}
-	return s.res, nil
+	return res, nil
 }
 
 func (s *fixedCustomDecoderState) decodeFloat(data []byte, frameSize, codedChannels int) ([]float32, error) {
@@ -68,14 +68,11 @@ func (s *fixedCustomDecoderState) decodeFloat(data []byte, frameSize, codedChann
 	if err != nil {
 		return nil, err
 	}
-	if cap(s.floatPCM) < len(res) {
-		s.floatPCM = make([]float32, len(res))
-	}
-	s.floatPCM = s.floatPCM[:len(res)]
+	pcm := s.floatPCM[:len(res)]
 	for i, sample := range res {
-		s.floatPCM[i] = float32(sample) * (1.0 / 32768.0 / 256.0)
+		pcm[i] = float32(sample) * (1.0 / 32768.0 / 256.0)
 	}
-	return s.floatPCM, nil
+	return pcm, nil
 }
 
 func (s *fixedCustomDecoderState) decodeShort(data []byte, frameSize, codedChannels int) ([]int16, error) {
@@ -83,12 +80,9 @@ func (s *fixedCustomDecoderState) decodeShort(data []byte, frameSize, codedChann
 	if err != nil {
 		return nil, err
 	}
-	if cap(s.shortPCM) < len(res) {
-		s.shortPCM = make([]int16, len(res))
-	}
-	s.shortPCM = s.shortPCM[:len(res)]
+	pcm := s.shortPCM[:len(res)]
 	for i, sample := range res {
-		s.shortPCM[i] = fixedpoint.Res2Int16(sample)
+		pcm[i] = fixedpoint.Res2Int16(sample)
 	}
-	return s.shortPCM, nil
+	return pcm, nil
 }

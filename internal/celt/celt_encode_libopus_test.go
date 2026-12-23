@@ -1640,6 +1640,7 @@ func TestCELTPLCIIRMatchesLibopus(t *testing.T) {
 			want := probeLibopusPLCIIR(t, in, hist, lpc)
 
 			dec := NewDecoder(1)
+			dec.scratchPLCIIRY = make([]float32, length+celtPLCLPCOrder) // 2160 is a 96 kHz length.
 			gotSig := append([]celtSig(nil), in...)
 			dec.celtIIRFloat32(gotSig, hist, lpc, len(gotSig))
 			got := make([]float32, len(gotSig))

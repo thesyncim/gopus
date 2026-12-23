@@ -715,7 +715,7 @@ func (d *Decoder) decodeOpusFrameIntoWithStatePolicyAndQEXT(
 			}
 		} else if data == nil && extsupport.QEXT {
 			// A Hybrid transition already decoded this QEXT CELT PLC frame into
-			// fixedTransitionRes. The recursive float decode only fills the
+			// fixedTransition. The recursive float decode only fills the
 			// pcmTransition scratch and must not advance/append the QEXT sidecar a
 			// second time.
 		} else if data == nil && !extsupport.QEXT && !d.fixedCELTPLCHookSuppressed() {

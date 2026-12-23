@@ -986,6 +986,13 @@ func (d *Decoder) replayDREDSILKRawHistory() bool {
 	return true
 }
 
+// initDREDCaptureHooks binds the SILK frame hooks beginDREDRawMonoFrameCapture
+// installs.
+func (d *Decoder) initDREDCaptureHooks() {
+	d.rawSILKFrameHook = d.recordDREDRawMonoGoodFrame
+	d.rawSILKLossFrameHook = d.recordDREDRawMonoLossFrame
+}
+
 // beginDREDRawMonoFrameCapture retains raw 16 kHz SILK frames and advances
 // the live PLC state when the DRED sidecar is active, matching silk/PLC.c's
 // lpcnet_plc_update cadence before and after the PLC model is loaded.
@@ -1007,14 +1014,8 @@ func (d *Decoder) beginDREDRawMonoFrameCapture(mode Mode) bool {
 			}
 		}
 	}
-	if d.rawSILKFrameHook == nil {
-		d.rawSILKFrameHook = d.recordDREDRawMonoGoodFrame
-	}
 	d.SILK.SetRawMonoFrameHook(d.rawSILKFrameHook)
 	if d.PLCModelLoaded {
-		if d.rawSILKLossFrameHook == nil {
-			d.rawSILKLossFrameHook = d.recordDREDRawMonoLossFrame
-		}
 		d.SILK.SetRawMonoLossFrameHook(d.rawSILKLossFrameHook)
 	} else {
 		d.SILK.SetRawMonoLossFrameHook(nil)

@@ -51,4 +51,6 @@ func (d *Decoder) invalidateFixedQEXTCELT() {}
 
 func (d *Decoder) setFixedQEXTPhaseInversionDisabled(bool) {}
 
+func (d *Decoder) initFixedQEXT(int) error { return nil }
+
 type decoderFixedQEXTFields struct{}

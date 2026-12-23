@@ -131,8 +131,13 @@ func NewCELTDecoderCustom(channels int, mode CELTCustomMode) *CELTDecoder {
 	for i := range d.oldLogE {
 		d.oldLogE[i], d.oldLogE2[i] = -gconst(28), -gconst(28)
 	}
-	d.deemphasisScratch = make([]int32, mode.FrameSize)
-	d.prefilterFoldScratch = make([]int32, mode.Overlap)
+	d.reserve(celtDecodeGeometry{
+		frameSize:   mode.FrameSize,
+		overlap:     mode.Overlap,
+		maxLM:       mode.MaxLM,
+		eBands:      mode.EBands,
+		deemphasis2: d.preemph1 != 0,
+	})
 	return d
 }
 

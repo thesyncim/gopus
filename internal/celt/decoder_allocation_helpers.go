@@ -27,7 +27,7 @@ func (d *Decoder) decodeBandAllocation(rd *rangecoding.Decoder, totalBits, start
 		spread: spreadNormal,
 	}
 
-	allocation.tfRes = ensureInt32Slice(&d.scratchTFRes, end)
+	allocation.tfRes = d.scratchTFRes[:end]
 	tfDecode(start, end, transient, allocation.tfRes, lm, rd)
 
 	tell := rd.Tell()
@@ -35,8 +35,8 @@ func (d *Decoder) decodeBandAllocation(rd *rangecoding.Decoder, totalBits, start
 		allocation.spread = rd.DecodeICDF(spreadICDF, 5)
 	}
 
-	offsets := ensureInt32Slice(&d.scratchOffsets, end)
-	cap := ensureInt32Slice(&d.scratchCaps, end)
+	offsets := d.scratchOffsets[:end]
+	cap := d.scratchCaps[:end]
 	if pm != nil {
 		initCapsIntoMode(cap, end, lm, channels, pm)
 	} else {
@@ -58,12 +58,12 @@ func (d *Decoder) decodeBandAllocation(rd *rangecoding.Decoder, totalBits, start
 	}
 	bitsQ3 -= allocation.antiCollapseRsv
 
-	allocation.pulses = ensureInt32Slice(&d.scratchPulses, end)
-	allocation.fineQuant = ensureInt32Slice(&d.scratchFineQuant, end)
-	allocation.finePriority = ensureInt32Slice(&d.scratchFinePriority, end)
+	allocation.pulses = d.scratchPulses[:end]
+	allocation.fineQuant = d.scratchFineQuant[:end]
+	allocation.finePriority = d.scratchFinePriority[:end]
 	if pm != nil {
 		allocation.codedBands = cltComputeAllocationWithScratchMode(start, end, offsets, cap, allocTrim, &allocation.intensity, &allocation.dualStereo,
-			bitsQ3, &allocation.balance, allocation.pulses, allocation.fineQuant, allocation.finePriority, channels, lm, rd, d.allocationScratch(), pm)
+			bitsQ3, &allocation.balance, allocation.pulses, allocation.fineQuant, allocation.finePriority, channels, lm, rd, d.scratchAllocWork[:], pm)
 	} else {
 		allocation.codedBands = cltComputeAllocation(start, end, offsets, cap, allocTrim, &allocation.intensity, &allocation.dualStereo,
 			bitsQ3, &allocation.balance, allocation.pulses, allocation.fineQuant, allocation.finePriority, channels, lm, rd)

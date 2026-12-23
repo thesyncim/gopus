@@ -69,7 +69,7 @@ func (d *QEXTCELTDecoder) decodeLost(coreFrameSize int, out []int32, accum bool)
 
 func (d *QEXTCELTDecoder) decodeLostNoiseQEXT(N, lm int, lossDuration int32, decodeMem, outSyn [][]int32) {
 	effEnd := imax(d.start, imin(d.end, d.nbEBands))
-	X := d.baseBands.x[:d.channels*N]
+	X := d.bandScratch.x[:d.channels*N]
 	clear(X)
 	moveLen := d.decodeBufSize - N + d.overlap
 	for c := 0; c < d.channels; c++ {

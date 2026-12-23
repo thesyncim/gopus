@@ -65,7 +65,7 @@ func (d *Decoder) decodeFrame(rd *rangecoding.Decoder, frameSize int, qextPayloa
 	silence := decodeSilenceFlag(rd, totalBits)
 	header := d.decodeFrameHeader(rd, totalBits, frameSize, start, end, lm, mode.ShortBlocks)
 
-	energies := d.decodeCoarseEnergyGLogInto(ensureGLogSliceNoClear(&d.scratchEnergies, end*channels), end, header.intra, lm)
+	energies := d.decodeCoarseEnergyGLogInto(d.scratchEnergies[:end*channels], end, header.intra, lm)
 	allocation := d.decodeBandAllocation(rd, totalBits, start, end, lm, header.transient)
 	spectrum := d.decodeFrameSpectrum(qextPayload, rd, totalBits, frameSize, start, end, lm, header.shortBlocks, allocation.spread, allocation.antiCollapseRsv, energies,
 		allocation.fineQuant, allocation.finePriority, allocation.pulses, allocation.tfRes, allocation.intensity, allocation.dualStereo, allocation.balance, allocation.codedBands)
