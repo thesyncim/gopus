@@ -1015,7 +1015,6 @@ func TestWrapperRuntimeStateFieldWidthsMatchLibopusFloatBuild(t *testing.T) {
 	checkWrapperFieldsHaveType(t, reflect.TypeFor[gopus.MultistreamDecoder](), int32Type,
 		"sampleRate",
 		"channels",
-		"lastFrameSize",
 	)
 }
 

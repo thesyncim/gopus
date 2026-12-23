@@ -41,23 +41,12 @@ func (d *Decoder) decodeRes(data []byte, frameSize int) ([]int32, bool, error) {
 		return nil, false, err
 	}
 	needed := n * d.outputChannels
-	d.resFixedBuffer(needed)
-	if err := decodeStreams(d, len(data) == 0, n, d.int24Buffer(n), d.fixedOutput, &int24Format); err != nil {
+	if cap(d.fixedOutput) < needed {
+		d.fixedOutput = make([]int32, needed)
+	}
+	d.fixedOutput = d.fixedOutput[:needed]
+	if err := decodeStreams(d, len(data) == 0, n, d.int24PCM[:], d.fixedOutput, &int24Format); err != nil {
 		return nil, false, err
 	}
 	return d.fixedOutput, true, nil
-}
-
-func (d *Decoder) resFixedBuffer(n int) {
-	if cap(d.fixedOutput) < n {
-		d.fixedOutput = make([]int32, n)
-	}
-	d.fixedOutput = d.fixedOutput[:n]
-}
-
-// ReserveResFixed sizes the buffers of DecodeToResFixed and DecodePLCToResFixed
-// for 120 ms, so that neither allocates.
-func (d *Decoder) ReserveResFixed() {
-	d.resFixedBuffer(d.maxFrameSize() * d.outputChannels)
-	d.int24Buffer(d.maxFrameSize())
 }

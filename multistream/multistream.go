@@ -17,19 +17,26 @@ type pcmSample interface{ float32 | int16 | int32 }
 
 // pcmFormat describes how one output format is decoded and demixed.
 type pcmFormat[T pcmSample] struct {
-	// decode runs one stream through opus_decode_native and its output
-	// conversion. Empty data conceals the whole buffer.
-	decode func(*streamdec.Decoder, []byte, []T) (int, error)
+	// decode runs one stream through opus_decode_native and leaves frameSize
+	// samples per channel in the shared scratch. Empty data conceals them.
+	decode func(dec *streamdec.Decoder, data []byte, frameSize int) (int, error)
+	// samples returns the interleaved samples [start, end) that decode left,
+	// converted to the output type in buf if they need it.
+	samples func(dec *streamdec.Decoder, buf []T, start, end int) []T
 	// demix adds one stream channel, scaled by its matrix column, to every
 	// output channel.
 	demix func(out, in []T, inStride int, column []int16)
 }
 
 var (
-	float32Format = pcmFormat[float32]{(*streamdec.Decoder).Decode, demixFloat32}
-	int16Format   = pcmFormat[int16]{(*streamdec.Decoder).DecodeInt16, demixInt16}
-	int24Format   = pcmFormat[int32]{(*streamdec.Decoder).DecodeInt24, demixInt24}
+	float32Format = pcmFormat[float32]{(*streamdec.Decoder).DecodeScratchFloat32, (*streamdec.Decoder).ScratchFloat32, demixFloat32}
+	int16Format   = pcmFormat[int16]{(*streamdec.Decoder).DecodeScratchInt16, (*streamdec.Decoder).ScratchInt16, demixInt16}
+	int24Format   = pcmFormat[int32]{(*streamdec.Decoder).DecodeScratchInt24, (*streamdec.Decoder).ScratchInt24, demixInt24}
 )
+
+// routeSamples is the number of samples per channel that decodeStreams converts
+// and routes at a time.
+const routeSamples = 240
 
 // maxFrameSize returns 120 ms at the decoder rate.
 func (d *Decoder) maxFrameSize() int {
@@ -71,8 +78,9 @@ func (d *Decoder) prepare(data []byte, frameSize int) (int, error) {
 // decodeStreams decodes the prepared request into out, which holds frameSize
 // interleaved samples per output channel. Like opus_multistream_decode_native,
 // it copies each stream's channels to the output before decoding the next
-// stream, so buf is shared by all of them. Errors are returned unwrapped, so
-// that rejecting a corrupt packet does not allocate.
+// stream, so all of them decode into one scratch. buf holds routeSamples samples
+// of two channels in formats that convert, and is nil otherwise. Errors are
+// returned unwrapped, so that rejecting a corrupt packet does not allocate.
 func decodeStreams[T pcmSample](d *Decoder, lost bool, frameSize int, buf, out []T, format *pcmFormat[T]) error {
 	clear(out)
 	for i := range d.decoders {
@@ -80,26 +88,29 @@ func decodeStreams[T pcmSample](d *Decoder, lost bool, frameSize int, buf, out [
 		if !lost {
 			packet = d.packetsScratch[i]
 		}
-		channels := streamChannels(i, d.coupledStreams)
-		pcm := buf[:frameSize*channels]
-		n, err := format.decode(&d.decoders[i], packet, pcm)
+		n, err := format.decode(&d.decoders[i], packet, frameSize)
 		if err == nil && n != frameSize {
 			err = ErrInvalidPacket
 		}
 		if err != nil {
 			return streamError(err)
 		}
-		routeStream(d, i, pcm, out, format)
+		routeStream(d, i, frameSize, buf, out, format)
 	}
 	return nil
 }
 
-// routeStream copies the channels of stream i from pcm to out.
-func routeStream[T pcmSample](d *Decoder, i int, pcm, out []T, format *pcmFormat[T]) {
+// routeStream copies the channels that stream i has just decoded to out.
+func routeStream[T pcmSample](d *Decoder, i, frameSize int, buf, out []T, format *pcmFormat[T]) {
 	channels := streamChannels(i, d.coupledStreams)
 	firstIndex := i + min(i, d.coupledStreams) // mapping index of the stream's first channel
-	for c := range channels {
-		copyStreamChannel(d, pcm[c:], channels, firstIndex+c, out, format)
+	for start := 0; start < frameSize; start += routeSamples {
+		end := min(start+routeSamples, frameSize)
+		pcm := format.samples(&d.decoders[i], buf, start*channels, end*channels)
+		dst := out[start*d.outputChannels : end*d.outputChannels]
+		for c := range channels {
+			copyStreamChannel(d, pcm[c:], channels, firstIndex+c, dst, format)
+		}
 	}
 }
 
@@ -137,22 +148,6 @@ func streamError(err error) error {
 	return err
 }
 
-func (d *Decoder) int16Buffer(frameSize int) []int16 {
-	n := frameSize * streamChannels(0, d.coupledStreams)
-	if cap(d.int16PCM) < n {
-		d.int16PCM = make([]int16, n)
-	}
-	return d.int16PCM[:n]
-}
-
-func (d *Decoder) int24Buffer(frameSize int) []int32 {
-	n := frameSize * streamChannels(0, d.coupledStreams)
-	if cap(d.int24PCM) < n {
-		d.int24PCM = make([]int32, n)
-	}
-	return d.int24PCM[:n]
-}
-
 // Decode returns a newly allocated interleaved float32 PCM slice. frameSize is
 // the maximum number of samples per channel at SampleRate; requests above 120 ms
 // are capped. A packet returns its actual duration, which must not exceed
@@ -172,7 +167,7 @@ func (d *Decoder) DecodeToFloat32(data []byte, frameSize int) ([]float32, error)
 		return nil, err
 	}
 	output := make([]float32, n*d.outputChannels)
-	if err := decodeStreams(d, len(data) == 0, n, d.scratch.PCM, output, &float32Format); err != nil {
+	if err := decodeStreams(d, len(data) == 0, n, nil, output, &float32Format); err != nil {
 		return nil, err
 	}
 	return output, nil
@@ -184,18 +179,7 @@ func (d *Decoder) DecodeToFloat32(data []byte, frameSize int) ([]float32, error)
 // the decoded duration is written. It returns ErrBufferTooSmall when the packet
 // exceeds frameSize or output is too short.
 func (d *Decoder) DecodeIntoFloat32(data []byte, output []float32, frameSize int) (int, error) {
-	n, err := d.prepare(data, frameSize)
-	if err != nil {
-		return 0, err
-	}
-	needed := n * d.outputChannels
-	if len(output) < needed {
-		return 0, ErrBufferTooSmall
-	}
-	if err := decodeStreams(d, len(data) == 0, n, d.scratch.PCM, output[:needed], &float32Format); err != nil {
-		return 0, err
-	}
-	return n, nil
+	return decodeInto(d, data, nil, output, frameSize, &float32Format)
 }
 
 // DecodeToInt16 returns newly allocated interleaved signed 16-bit PCM.
@@ -208,7 +192,7 @@ func (d *Decoder) DecodeToInt16(data []byte, frameSize int) ([]int16, error) {
 		return nil, err
 	}
 	output := make([]int16, n*d.outputChannels)
-	if err := decodeStreams(d, len(data) == 0, n, d.int16Buffer(n), output, &int16Format); err != nil {
+	if err := decodeStreams(d, len(data) == 0, n, d.int16PCM[:], output, &int16Format); err != nil {
 		return nil, err
 	}
 	return output, nil
@@ -225,8 +209,34 @@ func (d *Decoder) DecodeToInt24(data []byte, frameSize int) ([]int32, error) {
 		return nil, err
 	}
 	output := make([]int32, n*d.outputChannels)
-	if err := decodeStreams(d, len(data) == 0, n, d.int24Buffer(n), output, &int24Format); err != nil {
+	if err := decodeStreams(d, len(data) == 0, n, d.int24PCM[:], output, &int24Format); err != nil {
 		return nil, err
 	}
 	return output, nil
+}
+
+// DecodeIntoInt16 is DecodeIntoFloat32 with signed 16-bit PCM output.
+func (d *Decoder) DecodeIntoInt16(data []byte, output []int16, frameSize int) (int, error) {
+	return decodeInto(d, data, d.int16PCM[:], output, frameSize, &int16Format)
+}
+
+// DecodeIntoInt24 is DecodeIntoFloat32 with signed 24-bit PCM output, stored
+// right-justified in int32 values.
+func (d *Decoder) DecodeIntoInt24(data []byte, output []int32, frameSize int) (int, error) {
+	return decodeInto(d, data, d.int24PCM[:], output, frameSize, &int24Format)
+}
+
+func decodeInto[T pcmSample](d *Decoder, data []byte, buf, output []T, frameSize int, format *pcmFormat[T]) (int, error) {
+	n, err := d.prepare(data, frameSize)
+	if err != nil {
+		return 0, err
+	}
+	needed := n * d.outputChannels
+	if len(output) < needed {
+		return 0, ErrBufferTooSmall
+	}
+	if err := decodeStreams(d, len(data) == 0, n, buf, output[:needed], format); err != nil {
+		return 0, err
+	}
+	return n, nil
 }

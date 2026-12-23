@@ -720,7 +720,7 @@ func (d *Decoder) finishInt16Output(pcm []int16, scratch []float32, n, channels 
 		d.copyFixedInt16(pcm)
 		return true
 	}
-	d.softClipToInt16(pcm, scratch, n, channels)
+	SoftClipAndFloat32ToInt16(pcm, scratch, n, channels, d.SoftClipMem[:])
 	return false
 }
 
@@ -769,6 +769,34 @@ func (d *Decoder) fixedInt24PLCOutput(pcm []int32, n, channels int) bool {
 
 // resetFixedCELT clears the integer CELT decoder cross-frame state on a CELT
 // mode change, mirroring the float path's d.CELT.Reset().
+// keepFixedScratch records whether the integer path produced the needed samples
+// of the packet, for the reads that follow the decode.
+func (d *Decoder) keepFixedScratch(needed int) {
+	d.fixedScratch = d.fixedResReady(needed)
+}
+
+// fixedScratchReady reports whether the last DecodeScratchInt16 or
+// DecodeScratchInt24 left integer samples in Scratch.fixedRes.
+func (d *Decoder) fixedScratchReady() bool { return d.fixedScratch }
+
+func (d *Decoder) fixedScratchInt16(buf []int16, start int) bool {
+	if !d.fixedScratch {
+		return false
+	}
+	for i, sample := range d.scratch.fixedRes[start : start+len(buf)] {
+		buf[i] = fixedpoint.Res2Int16(sample)
+	}
+	return true
+}
+
+func (d *Decoder) fixedScratchInt24(buf []int32, start int) bool {
+	if !d.fixedScratch {
+		return false
+	}
+	copy(buf, d.scratch.fixedRes[start:])
+	return true
+}
+
 func (d *Decoder) resetFixedCELT() {
 	if d.fixedCELT != nil {
 		d.fixedCELT.Reset()
@@ -847,6 +875,9 @@ type decoderFixedFields struct {
 	// fixedPacketActive guards the accumulation: it is true only between
 	// beginFixedPacket and the public PCM wrapper consuming the result.
 	fixedPacketActive bool
+	// fixedScratch reports that Scratch.fixedRes holds the whole output of the
+	// last DecodeScratchInt16 or DecodeScratchInt24.
+	fixedScratch bool
 
 	// fixedHybridEnd is the CELT end band (CELT_SET_END_BAND) for the in-flight
 	// hybrid frame, captured before the hybrid decode invokes the highband hook.
