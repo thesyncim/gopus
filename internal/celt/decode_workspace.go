@@ -221,6 +221,6 @@ func (d *Decoder) reserveWorkspace() {
 	case d.synthOverlap == 240:
 		frameSize, shortSize = 1920, 240
 	}
-	d.DecodeWorkspace.reserve(newDecodeGeometry(
+	d.reserve(newDecodeGeometry(
 		int(d.channels), frameSize, shortSize, d.synthOverlapLen(), d.decodeMemHistoryLen(), d.modeEdges()))
 }
