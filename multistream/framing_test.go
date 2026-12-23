@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/hex"
 	"testing"
+
+	"github.com/thesyncim/gopus/internal/opuspacket"
 )
 
 func mustDecodeHex(t *testing.T, s string) []byte {
@@ -122,15 +124,15 @@ func TestParseOpusPacketRejectsLibopusEnvelopeViolations(t *testing.T) {
 	}{
 		{
 			name:   "code0_implicit_frame_too_large",
-			packet: append([]byte{0x00}, make([]byte, maxOpusFrameBytes+1)...),
+			packet: append([]byte{0x00}, make([]byte, opuspacket.MaxFrameBytes+1)...),
 		},
 		{
 			name:   "code1_implicit_frame_too_large",
-			packet: append([]byte{0x01}, make([]byte, (maxOpusFrameBytes+1)*2)...),
+			packet: append([]byte{0x01}, make([]byte, (opuspacket.MaxFrameBytes+1)*2)...),
 		},
 		{
 			name:   "code2_implicit_last_frame_too_large",
-			packet: append([]byte{0x02, 1, 0xAA}, make([]byte, maxOpusFrameBytes+1)...),
+			packet: append([]byte{0x02, 1, 0xAA}, make([]byte, opuspacket.MaxFrameBytes+1)...),
 		},
 		{
 			name:   "code3_duration_over_120ms",
@@ -143,11 +145,11 @@ func TestParseOpusPacketRejectsLibopusEnvelopeViolations(t *testing.T) {
 		},
 		{
 			name:   "code3_cbr_implicit_frame_too_large",
-			packet: append([]byte{0x83, 0x02}, make([]byte, (maxOpusFrameBytes+1)*2)...),
+			packet: append([]byte{0x83, 0x02}, make([]byte, (opuspacket.MaxFrameBytes+1)*2)...),
 		},
 		{
 			name:   "code3_vbr_implicit_last_frame_too_large",
-			packet: append([]byte{0x83, 0x82, 1, 0xAA}, make([]byte, maxOpusFrameBytes+1)...),
+			packet: append([]byte{0x83, 0x82, 1, 0xAA}, make([]byte, opuspacket.MaxFrameBytes+1)...),
 		},
 	}
 

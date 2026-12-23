@@ -45,8 +45,21 @@ func firstCallPackets(t *testing.T, mode gopus.Mode, layout seqLayout, rate int)
 			gopus.BandwidthSuperwideband, gopus.BandwidthFullband)
 	default:
 		addCELTPackets(t, rate, add)
+		if !layout.plain { // They exceed the default MaxPacketBytes.
+			add("6 largest frames", largestCELTPacket(6))
+		}
 	}
 	return steps
+}
+
+// largestCELTPacket returns a stereo packet of 20 ms fullband frames of the
+// largest size.
+func largestCELTPacket(frames int) []byte {
+	packet := []byte{31<<3 | 1<<2 | 3, byte(frames)}
+	for i := range frames * 1275 {
+		packet = append(packet, byte(i*i>>3))
+	}
+	return packet
 }
 
 // addSpeechPackets adds SILK or Hybrid packets with LBRR data.

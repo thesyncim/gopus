@@ -644,12 +644,12 @@ func (d *Decoder) EnsureDREDNeuralConcealmentRuntime() bool {
 	return true
 }
 
-func (d *Decoder) maybeCacheDREDPayload(packet []byte) {
+func (d *Decoder) maybeCacheDREDPayload(packet *opuspacket.Packet) {
 	p := d.DREDPayloadState()
-	if p == nil || !p.ModelLoaded || d.ignoreExtensions || len(packet) == 0 {
+	if p == nil || !p.ModelLoaded || d.ignoreExtensions {
 		return
 	}
-	payload, frameOffset, ok, err := opuspacket.FindDREDPayload(packet)
+	payload, frameOffset, ok, err := packet.FindDREDPayload()
 	if err != nil || !ok {
 		return
 	}

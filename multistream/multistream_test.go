@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/thesyncim/gopus/internal/opusmath"
+	"github.com/thesyncim/gopus/internal/opuspacket"
 )
 
 // applyChannelMappingForTest routes interleaved stream buffers to the output
@@ -399,7 +400,7 @@ func TestParseSelfDelimitedLength(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			length, consumed, err := parseSelfDelimitedLength(tc.data)
+			length, consumed, err := opuspacket.ParseFrameLength(tc.data, 0)
 			if tc.wantErr {
 				if err == nil {
 					t.Errorf("expected error, got nil")
@@ -620,51 +621,29 @@ func TestGetFrameDuration(t *testing.T) {
 	})
 }
 
-// TestValidateStreamDurations tests duration validation across streams.
-func TestValidateStreamDurations(t *testing.T) {
-	t.Run("matching durations", func(t *testing.T) {
-		// Both streams have CELT FB 20ms (config 31)
-		packets := [][]byte{
-			{0xF8, 0x01, 0x02}, // config 31 = 20ms
-			{0xF8, 0x03, 0x04}, // config 31 = 20ms
-		}
-		dur, err := validateStreamDurations(packets)
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if dur != 960 {
-			t.Errorf("duration = %d, want 960", dur)
-		}
-	})
-
-	t.Run("mismatched durations", func(t *testing.T) {
-		packets := [][]byte{
-			{0xF8, 0x01, 0x02}, // config 31 = 20ms (960)
-			{0xF0, 0x03, 0x04}, // config 30 = 10ms (480)
-		}
-		_, err := validateStreamDurations(packets)
-		if !errors.Is(err, ErrDurationMismatch) {
-			t.Errorf("expected ErrDurationMismatch, got %v", err)
-		}
-	})
-
-	t.Run("empty first packet", func(t *testing.T) {
-		packets := [][]byte{
-			{}, // empty
-			{0xF8, 0x01, 0x02},
-		}
-		_, err := validateStreamDurations(packets)
-		if !errors.Is(err, ErrPacketTooShort) {
-			t.Errorf("expected ErrPacketTooShort, got %v", err)
-		}
-	})
-
-	t.Run("no packets", func(t *testing.T) {
-		_, err := validateStreamDurations([][]byte{})
-		if !errors.Is(err, ErrInvalidStreamCount) {
-			t.Errorf("expected ErrInvalidStreamCount, got %v", err)
-		}
-	})
+// TestPacketDurationAcrossStreams tests duration validation across streams.
+func TestPacketDurationAcrossStreams(t *testing.T) {
+	tests := []struct {
+		name    string
+		data    []byte
+		streams int
+		want    int
+		err     error
+	}{
+		{"matching durations", []byte{0xF8, 1, 0x02, 0xF8, 0x03}, 2, 960, nil},
+		{"mismatched durations", []byte{0xF8, 1, 0x02, 0xF0, 0x03}, 2, 0, ErrDurationMismatch},
+		{"missing last packet", []byte{0xF8, 1, 0x02}, 2, 0, ErrPacketTooShort},
+		{"empty", nil, 1, 0, ErrPacketTooShort},
+		{"no streams", nil, 0, 0, ErrInvalidStreamCount},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := PacketDuration(tt.data, tt.streams)
+			if got != tt.want || !errors.Is(err, tt.err) {
+				t.Fatalf("PacketDuration = (%d, %v), want (%d, %v)", got, err, tt.want, tt.err)
+			}
+		})
+	}
 }
 
 func TestDecoderDecodeRejectsPacketDurationGreaterThanFrameSize(t *testing.T) {

@@ -256,7 +256,7 @@ func fixedSurroundStreamMismatch(enc *Encoder, sampleRate int, gotPacket, refPac
 		if parseErr != nil {
 			return fmt.Sprintf("stream %d cannot parse Go elementary packet: %v", stream, parseErr)
 		}
-		decodedSamples := opusSamplesPerFrameAtRate(goPacket[0], sampleRate) * len(parsedGoPacket.frames)
+		decodedSamples := opuspacket.SamplesPerFrame(goPacket[0], sampleRate) * len(parsedGoPacket.frames)
 		if packetDiff >= 0 || streamRange != trace.finalRange || goPacket[0] != trace.toc ||
 			child.Bitrate() != int(trace.bitrate) || int(child.Bandwidth()) != fixedSurroundBandwidthValue(trace.bandwidth) ||
 			int32(child.ForceChannels()) != fixedSurroundForceChannelsValue(trace.forceChannels) || int32(child.Complexity()) != trace.complexity ||
