@@ -127,7 +127,7 @@ func (d *Decoder) Init(cfg Config, scratch *Scratch) error {
 	if cfg.SampleRate == 96000 {
 		init96kDecoder(d)
 	}
-	d.initOSCELossHook()
+	d.initOSCELACE()
 	d.initDREDCaptureHooks()
 	return d.initFixed(cfg.SampleRate)
 }

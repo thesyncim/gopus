@@ -265,11 +265,6 @@ func TestDecodeFirstCallsDoNotAllocate(t *testing.T) {
 		for _, rate := range rates {
 			var modes [][]firstCallStep
 			for i, mode := range []gopus.Mode{gopus.ModeSILK, gopus.ModeHybrid, gopus.ModeCELT} {
-				if extsupport.OSCERuntime && mode != gopus.ModeCELT {
-					// The first SILK or Hybrid packet of a stream creates its
-					// OSCE postfilter state.
-					continue
-				}
 				packets := firstCallPackets(t, mode, layout, rate)
 				modes = append(modes, packets)
 				testFirstCalls(t, fmt.Sprintf("%s/%dHz/%s", layout.name, rate, [...]string{"SILK", "Hybrid", "CELT"}[i]), layout, rate,

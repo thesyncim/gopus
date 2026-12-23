@@ -44,9 +44,6 @@ func (d *Decoder) installOSCELACESilkPostfilterHook(mode Mode, _ silk.Bandwidth,
 	if mode != ModeSILK && mode != ModeHybrid {
 		return
 	}
-	if d.LACE == nil {
-		d.LACE = &decoderOSCELACEState{}
-	}
 	pickedMode := OSCELACEModeNone
 	if d.osceLACEEnabledForComplexity() {
 		pickedMode = PickOSCELACEMode(int(d.complexity))
@@ -60,9 +57,6 @@ func (d *Decoder) installOSCELACESilkPostfilterHook(mode Mode, _ silk.Bandwidth,
 	d.osceLACEHookChannels = channels
 	d.osceLACEHookStereo = packetStereoLocal
 	d.osceLACEHookMode = pickedMode
-	if d.osceLACEHook == nil {
-		d.osceLACEHook = d.processOSCELACESilkPostfilter
-	}
 	d.SILK.SetNativePostfilterHook(d.osceLACEHook)
 }
 
@@ -94,14 +88,14 @@ func (d *Decoder) applyOSCELACEMonoChannelWithControl(native []int16, mode OSCEL
 	if channelIdx < 0 || channelIdx > 1 {
 		return false
 	}
-	state := d.LACE
+	state, work := d.LACE, &d.scratch.osceLACE
 	// libopus scales by 1/32768.f at the start of osce_enhance_frame; mirror
 	// that so the forward pass receives float32 input. Capture the
 	// pre-enhancement int16 view in applyIn16 so the cross-fade has the raw
 	// input available even after the enhancement overwrites the native lowband.
 	for i := 0; i < OSCELACEFrameSamples; i++ {
-		state.applyIn16[i] = native[i]
-		state.applyInFloat[i] = float32(native[i]) * (1.0 / 32768.0)
+		work.applyIn16[i] = native[i]
+		work.applyInFloat[i] = float32(native[i]) * (1.0 / 32768.0)
 	}
 	// Populate features via the libopus-parity OSCE feature extractor.
 	// libopus calls `osce_calculate_features(psDec, psDecCtrl, features,
@@ -116,14 +110,14 @@ func (d *Decoder) applyOSCELACEMonoChannelWithControl(native []int16, mode OSCEL
 	// fall back to zero features + OSCE_NO_PITCH_VALUE periods so the
 	// forward pass still runs but the AdaComb stages degenerate to a no-op
 	// pitch lag instead of over-reading their history buffers.
-	for i := range state.applyFeatures {
-		state.applyFeatures[i] = 0
+	for i := range work.applyFeatures {
+		work.applyFeatures[i] = 0
 	}
-	for i := range state.applyNumBits {
-		state.applyNumBits[i] = 0
+	for i := range work.applyNumBits {
+		work.applyNumBits[i] = 0
 	}
-	for i := range state.applyPeriods {
-		state.applyPeriods[i] = 7
+	for i := range work.applyPeriods {
+		work.applyPeriods[i] = 7
 	}
 	if ctrlOK && ctrl.FsKHz == 16 && ctrl.NbSubfr == osceLACESubframesPerFrame {
 		var fc osceLACE.FeatureControl
@@ -141,10 +135,10 @@ func (d *Decoder) applyOSCELACEMonoChannelWithControl(native []int16, mode OSCEL
 			numBits = 0
 		}
 		state.Features[channelIdx].CalculateFeatures(
-			state.applyFeatures[:],
-			state.applyNumBits[:],
-			state.applyPeriods[:],
-			state.applyIn16[:OSCELACEFrameSamples],
+			work.applyFeatures[:],
+			work.applyNumBits[:],
+			work.applyPeriods[:],
+			work.applyIn16[:OSCELACEFrameSamples],
 			&fc,
 			numBits,
 		)
@@ -155,38 +149,36 @@ func (d *Decoder) applyOSCELACEMonoChannelWithControl(native []int16, mode OSCEL
 	}
 	switch mode {
 	case OSCELACEModeNone:
-		copy(state.applyOutFloat[:OSCELACEFrameSamples], state.applyInFloat[:OSCELACEFrameSamples])
+		copy(work.applyOutFloat[:OSCELACEFrameSamples], work.applyInFloat[:OSCELACEFrameSamples])
 	case OSCELACEModeNoLACE:
 		if err := state.osceNoLACERuntime[channelIdx].Process(
-			state.applyInFloat[:OSCELACEFrameSamples],
-			state.applyOutFloat[:OSCELACEFrameSamples],
-			state.applyFeatures[:],
-			state.applyNumBits[:],
-			state.applyPeriods[:],
+			work.applyInFloat[:OSCELACEFrameSamples],
+			work.applyOutFloat[:OSCELACEFrameSamples],
+			work.applyFeatures[:],
+			work.applyNumBits[:],
+			work.applyPeriods[:],
 		); err != nil {
 			return false
 		}
 	default:
 		if err := state.osceLACERuntime[channelIdx].Process(
-			state.applyInFloat[:OSCELACEFrameSamples],
-			state.applyOutFloat[:OSCELACEFrameSamples],
-			state.applyFeatures[:],
-			state.applyNumBits[:],
-			state.applyPeriods[:],
+			work.applyInFloat[:OSCELACEFrameSamples],
+			work.applyOutFloat[:OSCELACEFrameSamples],
+			work.applyFeatures[:],
+			work.applyNumBits[:],
+			work.applyPeriods[:],
 		); err != nil {
 			return false
 		}
 	}
-	state.applyOSCELACEOutputReset(channelIdx)
+	state.applyOSCELACEOutputReset(work, channelIdx)
 	// Requantise to int16 and write back into the native lowband so the
 	// downstream silk_resampler / OSCE BWE consumer reads the postfilter
 	// output. libopus mutates psDec->outBuf in place; we mirror that by
 	// overwriting the scratch slice returned by LatestNativeMono /
 	// LatestNativeStereo.
 	for i := 0; i < OSCELACEFrameSamples; i++ {
-		q := OSCEFloatToInt16(state.applyOutFloat[i])
-		state.applyOutInt16[i] = q
-		native[i] = q
+		native[i] = OSCEFloatToInt16(work.applyOutFloat[i])
 	}
 	return true
 }
@@ -221,7 +213,7 @@ func (d *Decoder) prepareOSCELACEPostfilter(mode OSCELACEMode, channels int) {
 	state.PrevActive = true
 }
 
-func (state *decoderOSCELACEState) applyOSCELACEOutputReset(channelIdx int) {
+func (state *decoderOSCELACEState) applyOSCELACEOutputReset(work *osceLACEScratch, channelIdx int) {
 	if state == nil || channelIdx < 0 || channelIdx >= len(state.ResetFrames) {
 		return
 	}
@@ -229,10 +221,10 @@ func (state *decoderOSCELACEState) applyOSCELACEOutputReset(channelIdx int) {
 	case 0:
 		return
 	case 1:
-		osceLACECrossFade10ms(state.applyOutFloat[:OSCELACEFrameSamples], state.applyInFloat[:OSCELACEFrameSamples], OSCELACEFrameSamples)
+		osceLACECrossFade10ms(work.applyOutFloat[:OSCELACEFrameSamples], work.applyInFloat[:OSCELACEFrameSamples], OSCELACEFrameSamples)
 		state.ResetFrames[channelIdx] = 0
 	default:
-		copy(state.applyOutFloat[:OSCELACEFrameSamples], state.applyInFloat[:OSCELACEFrameSamples])
+		copy(work.applyOutFloat[:OSCELACEFrameSamples], work.applyInFloat[:OSCELACEFrameSamples])
 		state.ResetFrames[channelIdx]--
 	}
 }
@@ -310,63 +302,34 @@ func validateOSCELACEModel(blob *dnnblob.Blob, supported bool) error {
 	return err
 }
 
+// BindOSCELACEModel binds the LACE and NoLACE weights of blob, or unbinds them
+// when blob is nil, unsupported or does not load. The filter and feature history
+// of each channel stays, as in silk_LoadOSCEModels (silk/dec_API.c).
 func (d *Decoder) BindOSCELACEModel(blob *dnnblob.Blob, supported bool) error {
 	if d == nil {
 		return nil
 	}
-	if blob == nil || !supported {
-		if d.LACE != nil {
-			for ch := range d.LACE.osceLACERuntime {
-				_ = d.LACE.osceLACERuntime[ch].SetModelPreservingState(nil)
-				_ = d.LACE.osceNoLACERuntime[ch].SetModelPreservingState(nil)
-			}
-			d.LACE.osceLACEModel = nil
-		}
-		return nil
-	}
-	model, err := osceLACE.Load(blob)
-	if err != nil {
-		// Keep d.OSCEModelsLoaded as the blob-level signal (still true) but
-		// drop any prior runtime binding so callers see Loaded()==false.
-		if d.LACE != nil {
-			for ch := range d.LACE.osceLACERuntime {
-				_ = d.LACE.osceLACERuntime[ch].SetModel(nil)
-				_ = d.LACE.osceNoLACERuntime[ch].SetModel(nil)
-			}
-			d.LACE.osceLACEModel = nil
-			d.LACE = nil
-		}
-		return err
-	}
-	if d.LACE == nil {
-		d.LACE = &decoderOSCELACEState{}
-	}
-	d.LACE.osceLACEModel = model
-	// Mirror the OSCE BWE binding: keep all per-channel runtime states in
-	// sync with the loaded model so the forward pass can dispatch on a
-	// per-channel slot without extra plumbing. libopus does the same with a
-	// shared `OSCEModel` and one `LACEState`/`NoLACEState` per channel.
-	for ch := range d.LACE.osceLACERuntime {
-		if err := d.LACE.osceLACERuntime[ch].SetModelPreservingState(model); err != nil {
-			for j := range d.LACE.osceLACERuntime {
-				_ = d.LACE.osceLACERuntime[j].SetModel(nil)
-				_ = d.LACE.osceNoLACERuntime[j].SetModel(nil)
-			}
-			d.LACE.osceLACEModel = nil
-			d.LACE = nil
-			return err
-		}
-		if err := d.LACE.osceNoLACERuntime[ch].SetModelPreservingState(model); err != nil {
-			for j := range d.LACE.osceLACERuntime {
-				_ = d.LACE.osceLACERuntime[j].SetModel(nil)
-				_ = d.LACE.osceNoLACERuntime[j].SetModel(nil)
-			}
-			d.LACE.osceLACEModel = nil
-			d.LACE = nil
-			return err
+	var model *osceLACE.Model
+	var err error
+	if blob != nil && supported {
+		model, err = osceLACE.Load(blob)
+		if err != nil {
+			model = nil
 		}
 	}
-	return nil
+	state := d.LACE
+	state.osceLACEModel = model
+	for ch := range int(d.channels) {
+		if model != nil && state.osceLACERuntime[ch] == nil {
+			state.osceLACERuntime[ch] = new(osceLACE.LACEState)
+			state.osceNoLACERuntime[ch] = new(osceLACE.NoLACEState)
+		}
+		if state.osceLACERuntime[ch] != nil {
+			_ = state.osceLACERuntime[ch].SetModelPreservingState(model)
+			_ = state.osceNoLACERuntime[ch].SetModelPreservingState(model)
+		}
+	}
+	return err
 }
 
 // OSCELACEModelLoadedRuntime reports whether the decoder currently has a
@@ -399,6 +362,18 @@ const (
 	osceLACESubframesPerFrame = 4
 )
 
+// osceLACEScratch holds the working buffers of one osce_enhance_frame call.
+type osceLACEScratch struct {
+	applyIn16     [OSCELACEFrameSamples]int16   // decoded lowband
+	applyInFloat  [OSCELACEFrameSamples]float32 // applyIn16 scaled by 1/32768
+	applyOutFloat [OSCELACEFrameSamples]float32 // enhanced lowband
+
+	// Conditioning features of the LACE and NoLACE networks.
+	applyFeatures [osceLACESubframesPerFrame * osceLACEFeatureDim]float32
+	applyNumBits  [2]float32
+	applyPeriods  [osceLACESubframesPerFrame]int
+}
+
 type decoderOSCELACEState struct {
 	osceLACEModel *osceLACE.Model
 
@@ -413,8 +388,11 @@ type decoderOSCELACEState struct {
 	// Slot 0 carries the mid/left channel, slot 1 the side/right channel
 	// when a stereo packet is decoded on a stereo decoder. Mono decode
 	// paths only use slot 0.
-	osceLACERuntime   [2]osceLACE.LACEState
-	osceNoLACERuntime [2]osceLACE.NoLACEState
+	//
+	// Only a loaded model advances these states, so they are nil, which Reset
+	// accepts, until the first model is bound.
+	osceLACERuntime   [2]*osceLACE.LACEState
+	osceNoLACERuntime [2]*osceLACE.NoLACEState
 
 	// Per-channel OSCE feature extractor state mirroring libopus
 	// `silk_channel_state.osce.features` (the `OSCEFeatureState` struct):
@@ -423,31 +401,6 @@ type decoderOSCELACEState struct {
 	// extractor per channel because libopus emits a single 4 * 93 feature
 	// vector per 20 ms frame independent of the postfilter method.
 	Features [2]osceLACE.FeatureState
-
-	// Pre-allocated working buffers for the post-SILK LACE/NoLACE forward
-	// pass so the decoder hot path does not allocate per-frame. The buffers
-	// are sized for one channel; stereo runs the forward pass sequentially
-	// on each channel re-using the same scratch.
-	//
-	// applyIn16 holds the int16 SILK lowband samples read from
-	// `silk.Decoder.LatestNativeMono()` / `LatestNativeStereo()` before any
-	// scaling. applyInFloat is the float32 view consumed by the LACE /
-	// NoLACE forward pass (libopus scales by 1/32768.f at the start of
-	// `osce_enhance_frame`). applyOutFloat is the enhanced float32 output
-	// the network writes. applyOutInt16 is the requantised int16 view that
-	// downstream consumers (e.g. the silk_resampler PCM path or OSCE BWE
-	// when both are active) read from.
-	applyIn16     [OSCELACEFrameSamples]int16
-	applyInFloat  [OSCELACEFrameSamples]float32
-	applyOutFloat [OSCELACEFrameSamples]float32
-	applyOutInt16 [OSCELACEFrameSamples]int16
-
-	// Per-frame conditioning features consumed by the LACE / NoLACE
-	// pitch / feature embedding net. Sized for the maximum 4-subframe
-	// invocation libopus supports.
-	applyFeatures [osceLACESubframesPerFrame * osceLACEFeatureDim]float32
-	applyNumBits  [2]float32
-	applyPeriods  [osceLACESubframesPerFrame]int
 
 	// PrevActive tracks whether the previous decoded frame ran LACE /
 	// NoLACE. Method and ResetFrames mirror libopus osce.method and
@@ -458,7 +411,10 @@ type decoderOSCELACEState struct {
 	ResetFrames [2]int
 }
 
-func (d *Decoder) initOSCELossHook() {
+// initOSCELACE creates the postfilter state and binds its SILK hooks.
+func (d *Decoder) initOSCELACE() {
+	d.LACE = new(decoderOSCELACEState)
+	d.osceLACEHook = d.processOSCELACESilkPostfilter
 	d.SILK.SetNativeLossHook(d.resetOSCELACELostChannel)
 }
 
@@ -506,3 +462,5 @@ func (d *Decoder) SetOSCEModelState(models dnnblob.DecoderModelState) {
 func (d *Decoder) osceBWEActive() bool {
 	return d != nil && d.osceBWEEnabled
 }
+
+type scratchOSCEFields struct{ osceLACE osceLACEScratch }

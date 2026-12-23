@@ -39,4 +39,6 @@ func (d *Decoder) resetOSCELACEPostfilterState(_ bool) {}
 
 type decoderOSCELACEState struct{}
 
-func (d *Decoder) initOSCELossHook() {}
+func (d *Decoder) initOSCELACE() {}
+
+type scratchOSCEFields struct{}
