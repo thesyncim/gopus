@@ -78,7 +78,10 @@ func (d *Decoder) applyDREDNeuralConcealment48kMono(pcm []float32, samplesPerCha
 }
 
 type decoderDREDFields struct {
-	dred *DREDRuntime
+	// dred and the parts it points to are nil while dormant. Active parts live in
+	// dredStorage.
+	dred        *DREDRuntime
+	dredStorage *dredStorage
 
 	// rawSILKHistory retains the PCM passed to lpcnet_plc_update without loading
 	// the neural runtime. libopus updates it on each good 16 kHz SILK frame and
@@ -106,9 +109,20 @@ func (d *Decoder) ensureDREDState() *DREDRuntime {
 		return nil
 	}
 	if d.dred == nil {
-		d.dred = &DREDRuntime{}
+		runtime := &d.reserveDREDStorage().runtime
+		*runtime = DREDRuntime{}
+		d.dred = runtime
 	}
 	return d.dred
+}
+
+// reserveDREDStorage returns the memory of the neural state. SetDNNBlob reserves
+// it, so that activating the state does not allocate.
+func (d *Decoder) reserveDREDStorage() *dredStorage {
+	if d.dredStorage == nil {
+		d.dredStorage = new(dredStorage)
+	}
+	return d.dredStorage
 }
 
 func (d *Decoder) DREDPayloadState() *DREDPayload {
@@ -156,7 +170,8 @@ func (d *Decoder) EnsureDREDRecoveryState() *DREDRecovery {
 		return nil
 	}
 	if s.DREDRecovery == nil {
-		s.DREDRecovery = &DREDRecovery{}
+		s.DREDRecovery = &d.reserveDREDStorage().recovery
+		*s.DREDRecovery = DREDRecovery{}
 		// PCMHistorySynced describes this particular PLC state. A new state
 		// must be primed from retained history before any stale "synced" value
 		// can suppress replay.
@@ -165,24 +180,14 @@ func (d *Decoder) EnsureDREDRecoveryState() *DREDRecovery {
 	return s.DREDRecovery
 }
 
-func (d *Decoder) ensureDREDNeuralState() *DREDNeural {
-	s := d.ensureDREDState()
-	if s == nil {
-		return nil
-	}
-	if s.DREDNeural == nil {
-		s.DREDNeural = &DREDNeural{}
-	}
-	return s.DREDNeural
-}
-
 func (d *Decoder) ensureDRED48kBridgeState() *DREDBridge48k {
 	s := d.ensureDREDState()
 	if s == nil {
 		return nil
 	}
 	if s.DREDBridge48k == nil {
-		s.DREDBridge48k = &DREDBridge48k{}
+		s.DREDBridge48k = &d.reserveDREDStorage().bridge48k
+		*s.DREDBridge48k = DREDBridge48k{}
 	}
 	return s.DREDBridge48k
 }
@@ -227,37 +232,17 @@ func (d *Decoder) ensureDREDNeuralRuntimeLoaded() bool {
 	if d.DREDNeuralRuntimeLoaded() {
 		return true
 	}
-	var (
-		analysis  lpcnetplc.Analysis
-		predictor lpcnetplc.Predictor
-		fargan    lpcnetplc.FARGAN
-	)
-	if d.PitchDNNLoaded {
-		if err := analysis.SetModel(d.DNNBlob); err != nil {
-			return false
-		}
-	}
-	if d.PLCModelLoaded {
-		if err := predictor.SetModel(d.DNNBlob); err != nil {
-			return false
-		}
-	}
-	if d.FARGANModelLoaded {
-		if err := fargan.SetModel(d.DNNBlob); err != nil {
-			return false
-		}
-	}
-	n := d.ensureDREDNeuralState()
-	if n == nil {
-		return false
-	}
-	n.pitchDNNLoaded = d.PitchDNNLoaded && analysis.Loaded()
-	n.plcModelLoaded = d.PLCModelLoaded && predictor.Loaded()
-	n.farganModelLoaded = d.FARGANModelLoaded && fargan.Loaded()
-	n.Analysis = analysis
-	n.Predictor = predictor
-	n.FARGAN = fargan
-	return true
+	// SetDNNBlob bound the models.
+	n := &d.reserveDREDStorage().neural
+	n.RawHistoryUpdated = false
+	n.Analysis.Reset()
+	n.Predictor.Reset()
+	n.FARGAN.Reset()
+	n.pitchDNNLoaded = d.PitchDNNLoaded && n.Analysis.Loaded()
+	n.plcModelLoaded = d.PLCModelLoaded && n.Predictor.Loaded()
+	n.farganModelLoaded = d.FARGANModelLoaded && n.FARGAN.Loaded()
+	d.ensureDREDState().DREDNeural = n
+	return d.DREDNeuralRuntimeLoaded()
 }
 
 func (d *Decoder) dropDREDPayloadStateIfDormant() {
@@ -396,26 +381,21 @@ func ValidateOSCEModels(blob *dnnblob.Blob) error {
 
 // SetDNNBlob mirrors the main libopus decoder OPUS_SET_DNN_BLOB surface.
 func (d *Decoder) SetDNNBlob(blob *dnnblob.Blob) error {
-	var (
-		models    dnnblob.DecoderModelState
-		analysis  lpcnetplc.Analysis
-		predictor lpcnetplc.Predictor
-		fargan    lpcnetplc.FARGAN
-	)
+	var models dnnblob.DecoderModelState
 	if blob != nil {
 		models = blob.DecoderModels()
 		if models.PitchDNN {
-			if err := analysis.SetModel(blob); err != nil {
+			if _, err := lpcnetplc.LoadPitchDNNModel(blob); err != nil {
 				return err
 			}
 		}
 		if models.PLC {
-			if err := predictor.SetModel(blob); err != nil {
+			if _, err := lpcnetplc.LoadModel(blob); err != nil {
 				return err
 			}
 		}
 		if models.FARGAN {
-			if err := fargan.SetModel(blob); err != nil {
+			if _, err := lpcnetplc.LoadFARGANModel(blob); err != nil {
 				return err
 			}
 		}
@@ -466,28 +446,33 @@ func (d *Decoder) SetDNNBlob(blob *dnnblob.Blob) error {
 		return nil
 	}
 
-	if n != nil {
-		if models.PitchDNN {
-			if err := n.Analysis.SetModelPreservingState(blob); err != nil {
-				return err
-			}
-		} else {
-			n.Analysis = lpcnetplc.Analysis{}
+	// A model reload keeps the state of an active runtime.
+	active := n != nil
+	if !active {
+		n = &d.reserveDREDStorage().neural
+	}
+	if models.PitchDNN {
+		if err := n.Analysis.SetModelPreservingState(blob); err != nil {
+			return err
 		}
-		if models.PLC {
-			if err := n.Predictor.SetModelPreservingState(blob); err != nil {
-				return err
-			}
-		} else {
-			n.Predictor = lpcnetplc.Predictor{}
+	} else {
+		n.Analysis = lpcnetplc.Analysis{}
+	}
+	if models.PLC {
+		if err := n.Predictor.SetModelPreservingState(blob); err != nil {
+			return err
 		}
-		if models.FARGAN {
-			if err := n.FARGAN.SetModelPreservingState(blob); err != nil {
-				return err
-			}
-		} else {
-			n.FARGAN = lpcnetplc.FARGAN{}
+	} else {
+		n.Predictor = lpcnetplc.Predictor{}
+	}
+	if models.FARGAN {
+		if err := n.FARGAN.SetModelPreservingState(blob); err != nil {
+			return err
 		}
+	} else {
+		n.FARGAN = lpcnetplc.FARGAN{}
+	}
+	if active {
 		n.pitchDNNLoaded = models.PitchDNN && n.Analysis.Loaded()
 		n.plcModelLoaded = models.PLC && n.Predictor.Loaded()
 		n.farganModelLoaded = models.FARGAN && n.FARGAN.Loaded()
@@ -821,9 +806,6 @@ func (d *Decoder) beginHybridDREDLowbandHook() bool {
 	if !d.silkDREDLowbandHookEligible() || r == nil || n == nil {
 		return false
 	}
-	if d.deepPLCLossHook == nil {
-		d.deepPLCLossHook = d.renderDeepPLCLossMono
-	}
 	d.SILK.SetDeepPLCLossMonoHook(d.deepPLCLossHook)
 	return true
 }
@@ -991,6 +973,7 @@ func (d *Decoder) replayDREDSILKRawHistory() bool {
 func (d *Decoder) initDREDCaptureHooks() {
 	d.rawSILKFrameHook = d.recordDREDRawMonoGoodFrame
 	d.rawSILKLossFrameHook = d.recordDREDRawMonoLossFrame
+	d.deepPLCLossHook = d.renderDeepPLCLossMono
 }
 
 // beginDREDRawMonoFrameCapture retains raw 16 kHz SILK frames and advances
@@ -1322,4 +1305,14 @@ type DREDRuntime struct {
 	*DREDRecovery
 	*DREDNeural
 	*DREDBridge48k
+}
+
+// dredStorage is the memory behind DREDRuntime.
+type dredStorage struct {
+	runtime   DREDRuntime
+	recovery  DREDRecovery
+	neural    DREDNeural
+	bridge48k DREDBridge48k
+
+	lowbandSnapshot silk.DeepPLCLowbandSnapshot // of one DecodeDRED call
 }

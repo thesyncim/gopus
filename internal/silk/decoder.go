@@ -641,18 +641,18 @@ func (d *Decoder) updateMonoHistoryFromInt16(samples []int16) {
 }
 
 // SnapshotDeepPLCLowbandMono captures the current mono low-band decoder state
-// for later restore, returning nil if the decoder or its wideband resampler is
-// unavailable.
-func (d *Decoder) SnapshotDeepPLCLowbandMono() *DeepPLCLowbandSnapshot {
+// in snap for later restore. It returns false if the decoder or its wideband
+// resampler is unavailable.
+func (d *Decoder) SnapshotDeepPLCLowbandMono(snap *DeepPLCLowbandSnapshot) bool {
 	if d == nil {
-		return nil
+		return false
 	}
 	resampler := d.GetResampler(BandwidthWideband)
 	if resampler == nil {
-		return nil
+		return false
 	}
 	d.syncOutputHistory()
-	snap := &DeepPLCLowbandSnapshot{
+	*snap = DeepPLCLowbandSnapshot{
 		stereo:        d.stereo,
 		state:         d.state[0],
 		resampler:     resampler.snapshot(),
@@ -664,7 +664,7 @@ func (d *Decoder) SnapshotDeepPLCLowbandMono() *DeepPLCLowbandSnapshot {
 		snap.silkPLCState = *d.silkPLCState[0]
 		snap.hasPLCState = true
 	}
-	return snap
+	return true
 }
 
 // RestoreDeepPLCLowbandMono restores the mono low-band decoder state previously
