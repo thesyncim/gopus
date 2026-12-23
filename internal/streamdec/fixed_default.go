@@ -77,7 +77,7 @@ func (d *Decoder) fixedApplyDecodeGain(_ int) {}
 // finishInt16Output / finishInt24Output always use the shared float conversion
 // in the default build.
 func (d *Decoder) finishInt16Output(pcm []int16, scratch []float32, n, channels int) bool {
-	d.softClipToInt16(pcm, scratch, n, channels)
+	SoftClipAndFloat32ToInt16(pcm, scratch, n, channels, d.SoftClipMem[:])
 	return false
 }
 
@@ -90,6 +90,12 @@ func (d *Decoder) finishInt24Output(pcm []int32, scratch []float32, n, channels 
 // default build; the int16/int24 PLC wrappers always use the float fallback.
 func (d *Decoder) fixedInt16PLCOutput(_ []int16, _, _ int) bool { return false }
 func (d *Decoder) fixedInt24PLCOutput(_ []int32, _, _ int) bool { return false }
+
+// The default build never leaves integer samples in the Scratch.
+func (d *Decoder) keepFixedScratch(int)                    {}
+func (d *Decoder) fixedScratchReady() bool                 { return false }
+func (d *Decoder) fixedScratchInt16(_ []int16, _ int) bool { return false }
+func (d *Decoder) fixedScratchInt24(_ []int32, _ int) bool { return false }
 
 func (d *Decoder) initFixed(int) error { return nil }
 

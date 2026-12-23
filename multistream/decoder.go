@@ -61,8 +61,6 @@ type Decoder struct {
 	// Everything from here to the scalar fields is working storage for one
 	// call, shared by all streams.
 	scratch        streamdec.Scratch
-	int16PCM       []int16
-	int24PCM       []int32
 	packetsScratch [][]byte
 	packetParser   packetScratch
 	reframeArena   arena.Bump[byte]
@@ -77,6 +75,10 @@ type Decoder struct {
 	coupledStreams   int
 	projectionCols   int
 	ignoreExtensions bool
+
+	// Samples of one stream on their way to the output.
+	int16PCM [2 * routeSamples]int16
+	int24PCM [2 * routeSamples]int32
 }
 
 // reservedStreamBytes is the packet size opus.h recommends for one stream
@@ -142,7 +144,6 @@ func NewDecoder(sampleRate, channels, streams, coupledStreams int, mapping []byt
 			Channels:         streamChannels(i, coupledStreams),
 			MaxPacketSamples: maxSamples,
 			MaxPacketBytes:   math.MaxInt,
-			ScalarInt16:      true,
 		}, &d.scratch); err != nil {
 			return nil, err
 		}

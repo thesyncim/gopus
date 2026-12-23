@@ -4,11 +4,23 @@ package gopus
 
 import (
 	"fmt"
+	"reflect"
 	"slices"
 	"testing"
 
 	"github.com/thesyncim/gopus/internal/libopustest"
 )
+
+// clipHistory returns the soft-clip history of the first stream of dec.
+func clipHistory(dec *MultistreamDecoder) []float64 {
+	stream := reflect.ValueOf(dec.dec).Elem().FieldByName("decoders").Index(0)
+	mem := stream.FieldByName("SoftClipMem")
+	history := make([]float64, mem.Len())
+	for i := range history {
+		history[i] = mem.Index(i).Float()
+	}
+	return history
+}
 
 func TestMultistreamOutputFormatHistoryMatchesLibopus(t *testing.T) {
 	libopustest.RequireOracle(t)
@@ -77,18 +89,18 @@ func TestMultistreamOutputFormatHistoryMatchesLibopus(t *testing.T) {
 							want.Bytes(4 * len(out16))
 						}
 						if step == 0 {
-							history := slices.Clone(dec.softClipMem)
+							history := clipHistory(dec)
 							if _, err := dec.Decode(packet, outFloat[:1]); err != ErrBufferTooSmall {
 								t.Fatalf("short float buffer: %v", err)
 							}
 							if _, err := dec.DecodeInt24(packet, out24[:1]); err != ErrBufferTooSmall {
 								t.Fatalf("short int24 buffer: %v", err)
 							}
-							if !slices.Equal(history, dec.softClipMem) {
+							if !slices.Equal(history, clipHistory(dec)) {
 								t.Fatal("failed decode changed clipping history")
 							}
 							haveHistory := false
-							for _, v := range dec.softClipMem {
+							for _, v := range history {
 								haveHistory = haveHistory || v != 0
 							}
 							if !haveHistory {

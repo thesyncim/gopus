@@ -1340,7 +1340,10 @@ func TestApplyProjectionDemixingSwapsChannels(t *testing.T) {
 	}
 
 	pcm := make([]float32, 4)
-	routeStream(dec, 0, []float32{1, 2, 3, 4}, pcm, &float32Format)
+	stream := []float32{1, 2, 3, 4}
+	for c := range 2 {
+		copyStreamChannel(dec, stream[c:], 2, c, pcm, &float32Format)
+	}
 
 	scale := float32(32767.0 / 32768.0)
 	want := []float32{2 * scale, 1 * scale, 4 * scale, 3 * scale}

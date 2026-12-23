@@ -1,7 +1,6 @@
 package gopus
 
 import (
-	"github.com/thesyncim/gopus/internal/streamdec"
 	"github.com/thesyncim/gopus/multistream"
 )
 
@@ -35,35 +34,30 @@ func (d *MultistreamDecoder) requestedOutputFrameSize(sampleCount int) (int, err
 	return frameSize, nil
 }
 
-func (d *MultistreamDecoder) decodeFrameSize(data []byte, sampleCount int) (int, error) {
-	// A nil OR zero-length packet is packet loss: libopus opus_multistream_decode
-	// sets do_plc=1 for len==0 (opus_multistream_decoder.c:213) and conceals the
-	// requested output frame size, exactly as for a NULL packet.
+// decodeMultistream runs decode, one of the DecodeInto methods of d.dec. The
+// whole request goes to the stream decoders in one call: opus_decode_native
+// splits a concealment into frames and reports the full count as
+// OPUS_GET_LAST_PACKET_DURATION.
+func decodeMultistream[T float32 | int16 | int32](d *MultistreamDecoder, data []byte, pcm []T, decode func(*multistream.Decoder, []byte, []T, int) (int, error)) (int, error) {
+	channels := int(d.channels)
 	if len(data) == 0 {
-		return d.requestedOutputFrameSize(sampleCount)
+		frameSize, err := d.requestedOutputFrameSize(len(pcm))
+		if err != nil {
+			return 0, err
+		}
+		return decode(d.dec, nil, pcm, frameSize)
 	}
-	return d.dec.PacketDurationAtRate(data)
-}
-
-func (d *MultistreamDecoder) decodeScratchFor(n int) []float32 {
-	if cap(d.decodeScratch) < n {
-		d.decodeScratch = make([]float32, n)
+	if len(pcm) < channels {
+		return 0, ErrBufferTooSmall
 	}
-	return d.decodeScratch[:n]
-}
-
-// decodePLC conceals frameSize samples per channel into pcm. The whole request
-// goes to the stream decoders in one call: opus_decode_native splits it into
-// frames and reports the full count as OPUS_GET_LAST_PACKET_DURATION.
-func (d *MultistreamDecoder) decodePLC(pcm []float32, frameSize int) error {
-	n, err := d.dec.DecodeIntoFloat32(nil, pcm, frameSize)
+	n, err := decode(d.dec, data, pcm, len(pcm)/channels)
+	if err == multistream.ErrBufferTooSmall {
+		return 0, ErrBufferTooSmall
+	}
 	if err != nil {
-		return err
+		return 0, err
 	}
-	if n != frameSize {
-		return ErrBufferTooSmall
-	}
-	return nil
+	return n, nil
 }
 
 // Decode decodes a packet into interleaved float32 PCM, or performs packet loss
@@ -77,36 +71,7 @@ func (d *MultistreamDecoder) decodePLC(pcm []float32, frameSize int) error {
 // packet or a PLC frame returns ErrBufferTooSmall. A malformed PLC frame length
 // returns ErrInvalidFrameSize.
 func (d *MultistreamDecoder) Decode(data []byte, pcm []float32) (int, error) {
-	channels := int(d.channels)
-	if len(data) != 0 {
-		if len(pcm) < channels {
-			return 0, ErrBufferTooSmall
-		}
-		n, err := d.dec.DecodeIntoFloat32(data, pcm, len(pcm)/channels)
-		if err == multistream.ErrBufferTooSmall {
-			return 0, ErrBufferTooSmall
-		}
-		if err != nil {
-			return 0, err
-		}
-		// opus_decode_native clears soft-clip history after a successful
-		// packet decoded without clipping. PLC and errors preserve it.
-		clear(d.softClipMem)
-		d.lastFrameSize = int32(n)
-		return n, nil
-	}
-	frameSize, err := d.requestedOutputFrameSize(len(pcm))
-	if err != nil {
-		return 0, err
-	}
-	needed := frameSize * channels
-	if len(pcm) < needed {
-		return 0, ErrBufferTooSmall
-	}
-	if err := d.decodePLC(pcm[:needed], frameSize); err != nil {
-		return 0, err
-	}
-	return frameSize, nil
+	return decodeMultistream(d, data, pcm, (*multistream.Decoder).DecodeIntoFloat32)
 }
 
 // DecodeInt16 decodes a packet into interleaved signed 16-bit PCM, or performs
@@ -115,50 +80,7 @@ func (d *MultistreamDecoder) Decode(data []byte, pcm []float32) (int, error) {
 // per-channel request size is inferred from the whole interleaved frames in
 // pcm and is capped at 120 ms. A short buffer returns ErrBufferTooSmall.
 func (d *MultistreamDecoder) DecodeInt16(data []byte, pcm []int16) (int, error) {
-	channels := int(d.channels)
-	frameSize, err := d.decodeFrameSize(data, len(pcm))
-	if err != nil {
-		return 0, err
-	}
-	needed := frameSize * channels
-	if len(pcm) < needed {
-		return 0, ErrBufferTooSmall
-	}
-
-	if len(data) == 0 {
-		if handled, err := d.fixedDecodeInt16(nil, pcm[:needed], frameSize); err != nil {
-			return 0, err
-		} else if handled {
-			return frameSize, nil
-		}
-		samples := d.decodeScratchFor(needed)
-		if err := d.decodePLC(samples, frameSize); err != nil {
-			return 0, err
-		}
-		streamdec.Float32ToInt16NoSoftClipScalar(pcm[:needed], samples, frameSize, channels)
-		return frameSize, nil
-	}
-
-	if handled, err := d.fixedDecodeInt16(data, pcm, frameSize); err != nil {
-		return 0, err
-	} else if handled {
-		d.lastFrameSize = int32(frameSize)
-		return frameSize, nil
-	}
-
-	samples := d.decodeScratchFor(needed)
-	n, err := d.dec.DecodeIntoFloat32(data, samples, frameSize)
-	if err != nil {
-		if err == multistream.ErrBufferTooSmall {
-			return 0, ErrBufferTooSmall
-		}
-		return 0, err
-	}
-	total := n * channels
-	streamdec.SoftClipAndFloat32ToInt16Scalar(pcm[:total], samples[:total], n, channels, d.softClipMem)
-	d.lastFrameSize = int32(frameSize)
-
-	return n, nil
+	return decodeMultistream(d, data, pcm, (*multistream.Decoder).DecodeIntoInt16)
 }
 
 // DecodeInt24 decodes a packet into interleaved signed 24-bit PCM stored in
@@ -170,52 +92,7 @@ func (d *MultistreamDecoder) DecodeInt16(data []byte, pcm []int16) (int, error) 
 // interleaved frames in pcm and is capped at 120 ms. A short buffer returns
 // ErrBufferTooSmall.
 func (d *MultistreamDecoder) DecodeInt24(data []byte, pcm []int32) (int, error) {
-	channels := int(d.channels)
-	frameSize, err := d.decodeFrameSize(data, len(pcm))
-	if err != nil {
-		return 0, err
-	}
-	needed := frameSize * channels
-	if len(pcm) < needed {
-		return 0, ErrBufferTooSmall
-	}
-
-	if len(data) == 0 {
-		if handled, err := d.fixedDecodeInt24(nil, pcm[:needed], frameSize); err != nil {
-			return 0, err
-		} else if handled {
-			return frameSize, nil
-		}
-		samples := d.decodeScratchFor(needed)
-		if err := d.decodePLC(samples, frameSize); err != nil {
-			return 0, err
-		}
-		float32ToInt24Slice(pcm[:needed], samples)
-		return frameSize, nil
-	}
-
-	if handled, err := d.fixedDecodeInt24(data, pcm, frameSize); err != nil {
-		return 0, err
-	} else if handled {
-		clear(d.softClipMem)
-		d.lastFrameSize = int32(frameSize)
-		return frameSize, nil
-	}
-
-	samples := d.decodeScratchFor(needed)
-	n, err := d.dec.DecodeIntoFloat32(data, samples, frameSize)
-	if err != nil {
-		if err == multistream.ErrBufferTooSmall {
-			return 0, ErrBufferTooSmall
-		}
-		return 0, err
-	}
-	total := n * channels
-	float32ToInt24Slice(pcm[:total], samples[:total])
-	clear(d.softClipMem)
-	d.lastFrameSize = int32(frameSize)
-
-	return n, nil
+	return decodeMultistream(d, data, pcm, (*multistream.Decoder).DecodeIntoInt24)
 }
 
 // DecodeInt24Slice decodes a packet into interleaved signed 24-bit PCM stored
@@ -243,8 +120,6 @@ func (d *MultistreamDecoder) DecodeInt24Slice(data []byte) ([]int32, error) {
 
 func (d *MultistreamDecoder) Reset() {
 	d.dec.Reset()
-	d.lastFrameSize = d.sampleRate / 50
-	clear(d.softClipMem)
 }
 
 // Channels returns the number of audio channels.

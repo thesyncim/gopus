@@ -14,8 +14,13 @@ import (
 func applyChannelMappingForTest(decodedStreams [][]float32, mapping []byte, coupledStreams, frameSize, outputChannels int) []float32 {
 	d := &Decoder{mapping: mapping, outputChannels: outputChannels, coupledStreams: coupledStreams}
 	out := make([]float32, frameSize*outputChannels)
+	index := 0
 	for i, pcm := range decodedStreams {
-		routeStream(d, i, pcm, out, &float32Format)
+		channels := streamChannels(i, coupledStreams)
+		for c := range channels {
+			copyStreamChannel(d, pcm[c:], channels, index, out, &float32Format)
+			index++
+		}
 	}
 	return out
 }

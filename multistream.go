@@ -159,11 +159,8 @@ type MultistreamDecoder struct {
 	dec              *multistream.Decoder
 	sampleRate       int32
 	channels         int32
-	lastFrameSize    int32
 	ignoreExtensions bool
 	dnnBlob          *dnnblob.Blob
-	softClipMem      []float32
-	decodeScratch    []float32
 }
 
 // NewMultistreamDecoder returns a decoder for an explicit channel mapping.
@@ -229,13 +226,9 @@ func NewMultistreamDecoderDefault(sampleRate, channels int) (*MultistreamDecoder
 }
 
 func newMultistreamDecoder(dec *multistream.Decoder, sampleRate, channels int) *MultistreamDecoder {
-	d := &MultistreamDecoder{
-		dec:           dec,
-		sampleRate:    int32(sampleRate),
-		channels:      int32(channels),
-		lastFrameSize: int32(sampleRate / 50),
-		softClipMem:   make([]float32, channels),
+	return &MultistreamDecoder{
+		dec:        dec,
+		sampleRate: int32(sampleRate),
+		channels:   int32(channels),
 	}
-	d.reserveIntegerOutput()
-	return d
 }
