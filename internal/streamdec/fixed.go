@@ -126,7 +126,7 @@ func (d *Decoder) celtDecodeFixedAPIRate(data []byte, apiFrameSize int, packetSt
 		return false, nil
 	}
 	channels := int(d.channels)
-	d.ensureFixedCELTDecoder()
+	d.selectFixedCELT()
 
 	downsample := 48000 / int(d.sampleRate)
 	if downsample <= 0 {
@@ -294,8 +294,8 @@ func (d *Decoder) finishFixedHybridLost(frameSizeAPI int) bool {
 // celt_accum=1) adds at most one 20 ms CELT concealment frame. The SILK FEC
 // resampler output is int16 scaled by 1/32768 in the float decoder.
 func (d *Decoder) fixedDecodeHybridFEC(pcm []float32, frameSizeAPI, celtFrameSize int, celtBW celt.CELTBandwidth) bool {
-	if d.decodeFixedQEXTHybridFEC(pcm, frameSizeAPI, celtFrameSize, celtBW) {
-		return true
+	if extsupport.QEXT {
+		return d.decodeFixedQEXTHybridFEC(pcm, frameSizeAPI, celtFrameSize, celtBW)
 	}
 	if !d.fixedPacketActive || frameSizeAPI <= 0 {
 		return false
@@ -305,7 +305,7 @@ func (d *Decoder) fixedDecodeHybridFEC(pcm []float32, frameSizeAPI, celtFrameSiz
 	if len(pcm) < needed {
 		return false
 	}
-	d.ensureFixedCELTDecoder()
+	d.selectFixedCELT()
 	if d.HaveDecoded && d.PrevMode != ModeHybrid && !d.PrevRedundancy {
 		d.fixedCELT.Reset()
 	}
@@ -331,7 +331,7 @@ func (d *Decoder) prepareFixedHybrid(data []byte, celtBW celt.CELTBandwidth, nee
 	if !d.fixedPacketActive || len(data) <= 1 {
 		return false
 	}
-	d.ensureFixedCELTDecoder()
+	d.selectFixedCELT()
 	d.fixedHybridEnd = celtBW.EffectiveBands()
 	d.fixedHybridReset = needCeltReset
 	d.fixedHybridErr = nil
@@ -364,7 +364,7 @@ func (d *Decoder) fixedDecodeRedundantCELT(redundantData []byte, celtBW celt.CEL
 	if extsupport.QEXT {
 		return d.decodeFixedQEXTRedundantCELTWithChannels(redundantData, celtBW, reset, codedChannels)
 	}
-	d.ensureFixedCELTDecoder()
+	d.selectFixedCELT()
 	channels := int(d.channels)
 	downsample := 48000 / int(d.sampleRate)
 	if downsample <= 0 {
@@ -803,15 +803,10 @@ func (d *Decoder) resetFixedCELT() {
 	}
 }
 
-func (d *Decoder) ensureFixedCELTDecoder() *fixedpoint.CELTDecoder {
-	if d.fixedCELTCore == nil {
-		// In gopus_qext builds only Hybrid FEC without a usable QEXT decoder
-		// comes here.
-		d.fixedCELTCore = fixedpoint.NewCELTDecoderWithWorkspace(int(d.channels), int(d.sampleRate), &d.scratch.fixedCELT)
-	}
+// selectFixedCELT makes the integer CELT decoder the active one.
+func (d *Decoder) selectFixedCELT() {
 	d.fixedCELT = d.fixedCELTCore
 	d.fixedCELT.SetPhaseInversionDisabled(d.CELT.PhaseInversionDisabled())
-	return d.fixedCELT
 }
 
 func (d *Decoder) setFixedCELTPhaseInversionDisabled(disabled bool) {
@@ -832,8 +827,7 @@ func (d *Decoder) initFixed(sampleRate int) error {
 // scratchFixedFields holds the integer counterparts of the Scratch buffers.
 type scratchFixedFields struct {
 	// fixedRes accumulates the integer output of the current packet, interleaved
-	// at the API rate (channels stride). It holds the longest packet, and grows
-	// only for a concealment request of more than 120 ms.
+	// at the API rate (channels stride). Like PCM, it holds the largest request.
 	fixedRes []int32
 	// fixedRedundant holds the 5 ms opus_res redundancy frame, mirroring the
 	// float redundant_audio buffer.
@@ -851,7 +845,7 @@ type scratchFixedFields struct {
 
 func (s *Scratch) initFixed(sampleRate, channels, pcmSamples int) {
 	transLen := sampleRate / 200 * channels
-	packetLen := min(pcmSamples, sampleRate*3/25) * channels // At most 120 ms.
+	packetLen := pcmSamples * channels
 	buf := make([]int32, packetLen+2*transLen)
 	s.fixedRes = buf[:0:packetLen]
 	s.fixedRedundant = buf[packetLen : packetLen+transLen : packetLen+transLen]
