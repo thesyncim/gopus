@@ -29,7 +29,8 @@ type LibopusResampler struct {
 type libopusResamplerSnapshot struct {
 	sIIR      [6]int32
 	sFIR      [8]int16
-	delayBuf  []int16
+	delayBuf  [48]int16
+	delayLen  int // valid part of delayBuf
 	down      DownsamplingResamplerState
 	hasDown   bool
 	copyMode  bool
@@ -46,9 +47,7 @@ func (r *LibopusResampler) snapshot() libopusResamplerSnapshot {
 		copyMode:  r.copyMode,
 		up2HQMode: r.up2HQMode,
 	}
-	if len(r.delayBuf) != 0 {
-		s.delayBuf = append([]int16(nil), r.delayBuf...)
-	}
+	s.delayLen = copy(s.delayBuf[:], r.delayBuf)
 	if r.down != nil {
 		s.down = r.down.State()
 		s.hasDown = true
@@ -64,16 +63,8 @@ func (r *LibopusResampler) restore(s libopusResamplerSnapshot) {
 	r.sFIR = s.sFIR
 	r.copyMode = s.copyMode
 	r.up2HQMode = s.up2HQMode
-	if len(s.delayBuf) == 0 {
-		r.delayBuf = nil
-	} else {
-		if cap(r.delayBuf) < len(s.delayBuf) {
-			r.delayBuf = make([]int16, len(s.delayBuf))
-		} else {
-			r.delayBuf = r.delayBuf[:len(s.delayBuf)]
-		}
-		copy(r.delayBuf, s.delayBuf)
-	}
+	r.delayBuf = r.delayBufArr[:s.delayLen]
+	copy(r.delayBuf, s.delayBuf[:])
 	if s.hasDown && r.down != nil {
 		r.down.SetState(s.down)
 	}

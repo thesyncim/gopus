@@ -172,7 +172,10 @@ func (d *Decoder) decodeExplicitHybridDREDFloat(dred ProcessedDRED, dredOffsetSa
 	var lowbandSnapshot *silk.DeepPLCLowbandSnapshot
 	hookInstalled := false
 	if d.DREDNeuralConcealmentAvailable() && d.SILK != nil {
-		lowbandSnapshot = d.SILK.SnapshotDeepPLCLowbandMono()
+		snapshot := &d.reserveDREDStorage().lowbandSnapshot
+		if d.SILK.SnapshotDeepPLCLowbandMono(snapshot) {
+			lowbandSnapshot = snapshot
+		}
 		hookInstalled = d.beginHybridDREDLowbandHook()
 	}
 	if hookInstalled {
