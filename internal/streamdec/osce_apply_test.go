@@ -60,33 +60,34 @@ func TestStreamOSCELACEComplexityEnablePrecedence(t *testing.T) {
 
 func TestStreamOSCELACEOutputResetMatchesLibopusSequence(t *testing.T) {
 	var state decoderOSCELACEState
+	var work osceLACEScratch
 	state.ResetFrames[0] = 2
 	for i := 0; i < OSCELACEFrameSamples; i++ {
-		state.applyInFloat[i] = -0.25
-		state.applyOutFloat[i] = 0.75
+		work.applyInFloat[i] = -0.25
+		work.applyOutFloat[i] = 0.75
 	}
-	state.applyOSCELACEOutputReset(0)
+	state.applyOSCELACEOutputReset(&work, 0)
 	if state.ResetFrames[0] != 1 {
 		t.Fatalf("after raw reset frame countdown=%d want 1", state.ResetFrames[0])
 	}
 	for i := 0; i < OSCELACEFrameSamples; i++ {
-		if got := state.applyOutFloat[i]; got != state.applyInFloat[i] {
-			t.Fatalf("raw reset frame sample %d=%g want %g", i, got, state.applyInFloat[i])
+		if got := work.applyOutFloat[i]; got != work.applyInFloat[i] {
+			t.Fatalf("raw reset frame sample %d=%g want %g", i, got, work.applyInFloat[i])
 		}
-		state.applyOutFloat[i] = 0.75
+		work.applyOutFloat[i] = 0.75
 	}
-	state.applyOSCELACEOutputReset(0)
+	state.applyOSCELACEOutputReset(&work, 0)
 	if state.ResetFrames[0] != 0 {
 		t.Fatalf("after cross-fade reset frame countdown=%d want 0", state.ResetFrames[0])
 	}
 	firstWant := osceWindow[0]*0.75 + (1.0-osceWindow[0])*(-0.25)
-	if got := state.applyOutFloat[0]; got != firstWant {
+	if got := work.applyOutFloat[0]; got != firstWant {
 		t.Fatalf("cross-fade sample 0=%g want %g", got, firstWant)
 	}
-	if got := state.applyOutFloat[159]; got == 0.75 || got == -0.25 {
+	if got := work.applyOutFloat[159]; got == 0.75 || got == -0.25 {
 		t.Fatalf("cross-fade sample 159=%g, want blended value", got)
 	}
-	if got := state.applyOutFloat[160]; got != 0.75 {
+	if got := work.applyOutFloat[160]; got != 0.75 {
 		t.Fatalf("cross-fade touched trailing sample 160=%g want 0.75", got)
 	}
 }

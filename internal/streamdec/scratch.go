@@ -24,6 +24,7 @@ type Scratch struct {
 	celt         celt.DecodeWorkspace
 	rangeDecoder rangecoding.Decoder
 	scratchFixedFields
+	scratchOSCEFields
 	buf arena.Bump[float32]
 }
 
