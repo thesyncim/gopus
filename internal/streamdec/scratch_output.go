@@ -5,13 +5,14 @@ import "github.com/thesyncim/gopus/internal/opusmath"
 // The methods below decode into the shared Scratch, as opus_decode_native
 // decodes into the buf of opus_multistream_decode_native, and hand out the
 // samples in pieces. The samples are valid until the next decode of any decoder
-// that shares the Scratch.
+// that shares the Scratch. selfDelimited says how data is framed: all packets of
+// a multistream packet but the last are self-delimited.
 
 // DecodeScratchFloat32 is Decode with the output left in the Scratch. frameSize
 // is the packet duration, or the samples per channel to conceal.
-func (d *Decoder) DecodeScratchFloat32(data []byte, frameSize int) (int, error) {
+func (d *Decoder) DecodeScratchFloat32(data []byte, selfDelimited bool, frameSize int) (int, error) {
 	d.scratch.ensurePCM(frameSize * int(d.channels))
-	return d.Decode(data, d.scratch.PCM)
+	return d.decodePublicFloat32(data, selfDelimited, d.scratch.PCM)
 }
 
 // ScratchFloat32 returns the interleaved samples [start, end) left by
@@ -21,8 +22,8 @@ func (d *Decoder) ScratchFloat32(_ []float32, start, end int) []float32 {
 }
 
 // DecodeScratchInt16 is DecodeInt16 with the output left in the Scratch.
-func (d *Decoder) DecodeScratchInt16(data []byte, frameSize int) (int, error) {
-	n, err := d.decodeScratchInteger(data, frameSize, false)
+func (d *Decoder) DecodeScratchInt16(data []byte, selfDelimited bool, frameSize int) (int, error) {
+	n, err := d.decodeScratchInteger(data, selfDelimited, frameSize, false)
 	if err == nil && len(data) != 0 && !d.fixedScratchReady() {
 		opusmath.PCMSoftClip(d.scratch.PCM, n, int(d.channels), d.SoftClipMem[:])
 	}
@@ -44,8 +45,8 @@ func (d *Decoder) ScratchInt16(buf []int16, start, end int) []int16 {
 }
 
 // DecodeScratchInt24 is DecodeInt24 with the output left in the Scratch.
-func (d *Decoder) DecodeScratchInt24(data []byte, frameSize int) (int, error) {
-	return d.decodeScratchInteger(data, frameSize, true)
+func (d *Decoder) DecodeScratchInt24(data []byte, selfDelimited bool, frameSize int) (int, error) {
+	return d.decodeScratchInteger(data, selfDelimited, frameSize, true)
 }
 
 // ScratchInt24 converts the interleaved samples [start, end) left by
@@ -58,11 +59,11 @@ func (d *Decoder) ScratchInt24(buf []int32, start, end int) []int32 {
 	return buf
 }
 
-func (d *Decoder) decodeScratchInteger(data []byte, frameSize int, clearSoftClip bool) (int, error) {
+func (d *Decoder) decodeScratchInteger(data []byte, selfDelimited bool, frameSize int, clearSoftClip bool) (int, error) {
 	d.beginFixedPacket()
 	defer d.endFixedPacket()
 	d.scratch.ensurePCM(frameSize * int(d.channels))
-	n, err := d.decodeFloat32(data, d.scratch.PCM, clearSoftClip)
+	n, err := d.decodeFramedFloat32(data, selfDelimited, d.scratch.PCM, clearSoftClip)
 	if err != nil {
 		return 0, err
 	}

@@ -19,7 +19,7 @@ type pcmSample interface{ float32 | int16 | int32 }
 type pcmFormat[T pcmSample] struct {
 	// decode runs one stream through opus_decode_native and leaves frameSize
 	// samples per channel in the shared scratch. Empty data conceals them.
-	decode func(dec *streamdec.Decoder, data []byte, frameSize int) (int, error)
+	decode func(dec *streamdec.Decoder, data []byte, selfDelimited bool, frameSize int) (int, error)
 	// samples returns the interleaved samples [start, end) that decode left,
 	// converted to the output type in buf if they need it.
 	samples func(dec *streamdec.Decoder, buf []T, start, end int) []T
@@ -44,7 +44,7 @@ func (d *Decoder) maxFrameSize() int {
 }
 
 // prepare validates one decode request and returns the samples per channel it
-// produces. For a packet it also splits data into d.packetsScratch. It runs
+// produces. For a packet it also splits data into d.packets. It runs
 // before any stream state advances.
 func (d *Decoder) prepare(data []byte, frameSize int) (int, error) {
 	if frameSize <= 0 {
@@ -64,11 +64,10 @@ func (d *Decoder) prepare(data []byte, frameSize int) (int, error) {
 		return frameSize, nil
 	}
 
-	packets, duration, err := parseAndValidateMultistreamPacketScratch(d.packetsScratch, &d.packetParser, &d.reframeArena, data, d.streams, int(d.sampleRate))
+	duration, err := splitMultistreamPacket(d.packets, data, d.streams, int(d.sampleRate))
 	if err != nil {
 		return 0, err
 	}
-	d.packetsScratch = packets
 	if duration > frameSize {
 		return 0, ErrBufferTooSmall
 	}
@@ -86,9 +85,9 @@ func decodeStreams[T pcmSample](d *Decoder, lost bool, frameSize int, buf, out [
 	for i := range d.decoders {
 		var packet []byte
 		if !lost {
-			packet = d.packetsScratch[i]
+			packet = d.packets[i]
 		}
-		n, err := format.decode(&d.decoders[i], packet, frameSize)
+		n, err := format.decode(&d.decoders[i], packet, i < len(d.decoders)-1, frameSize)
 		if err == nil && n != frameSize {
 			err = ErrInvalidPacket
 		}

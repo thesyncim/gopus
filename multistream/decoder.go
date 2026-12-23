@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"math"
 
-	"github.com/thesyncim/gopus/internal/arena"
 	"github.com/thesyncim/gopus/internal/dnnblob"
 	"github.com/thesyncim/gopus/internal/extsupport"
 	"github.com/thesyncim/gopus/internal/streamdec"
@@ -60,10 +59,8 @@ type Decoder struct {
 
 	// Everything from here to the scalar fields is working storage for one
 	// call, shared by all streams.
-	scratch        streamdec.Scratch
-	packetsScratch [][]byte
-	packetParser   packetScratch
-	reframeArena   arena.Bump[byte]
+	scratch streamdec.Scratch
+	packets [][]byte // the packet of each stream, inside the caller's data
 
 	projectionDemixing []int16
 	decoderFixedFields
@@ -80,11 +77,6 @@ type Decoder struct {
 	int16PCM [2 * routeSamples]int16
 	int24PCM [2 * routeSamples]int32
 }
-
-// reservedStreamBytes is the packet size opus.h recommends for one stream
-// (max_data_bytes of opus_encode). It holds the header, padding and 60 ms of the
-// largest frames. Larger multi-frame packets grow the reframing buffer.
-const reservedStreamBytes = 4000
 
 // NewDecoder returns a multistream decoder for channels of interleaved PCM.
 // sampleRate must be 8, 12, 16, 24, or 48 kHz; 96 kHz is available with
@@ -130,10 +122,8 @@ func NewDecoder(sampleRate, channels, streams, coupledStreams int, mapping []byt
 		outputChannels: channels,
 		streams:        streams,
 		coupledStreams: coupledStreams,
-		packetsScratch: make([][]byte, streams),
+		packets:        make([][]byte, streams),
 	}
-	d.packetParser.reserve()
-	d.reframeArena.Ensure((streams - 1) * reservedStreamBytes)
 	maxSamples := sampleRate * 3 / 25 // 120 ms
 	if err := d.scratch.Init(sampleRate, streamChannels(0, coupledStreams), maxSamples); err != nil {
 		return nil, err
