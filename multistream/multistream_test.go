@@ -621,8 +621,8 @@ func TestGetFrameDuration(t *testing.T) {
 	})
 }
 
-// TestPacketDurationAcrossStreams tests duration validation across streams.
-func TestPacketDurationAcrossStreams(t *testing.T) {
+// TestValidateStreamDurations tests duration validation across streams.
+func TestValidateStreamDurations(t *testing.T) {
 	tests := []struct {
 		name    string
 		data    []byte
@@ -633,8 +633,8 @@ func TestPacketDurationAcrossStreams(t *testing.T) {
 		{"matching durations", []byte{0xF8, 1, 0x02, 0xF8, 0x03}, 2, 960, nil},
 		{"mismatched durations", []byte{0xF8, 1, 0x02, 0xF0, 0x03}, 2, 0, ErrDurationMismatch},
 		{"missing last packet", []byte{0xF8, 1, 0x02}, 2, 0, ErrPacketTooShort},
-		{"empty", nil, 1, 0, ErrPacketTooShort},
-		{"no streams", nil, 0, 0, ErrInvalidStreamCount},
+		{"empty first packet", nil, 2, 0, ErrPacketTooShort},
+		{"no packets", nil, 0, 0, ErrInvalidStreamCount},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

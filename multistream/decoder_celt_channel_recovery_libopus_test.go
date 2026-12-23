@@ -704,7 +704,9 @@ func TestMultistreamDTXSingleGain(t *testing.T) {
 	}
 }
 
-func TestMultistreamMalformedOversizedPacketDoesNotAllocate(t *testing.T) {
+// TestMultistreamMalformedOversizedPacketDoesNotGrowReframeArena checks that the
+// size of a malformed packet does not drive any allocation.
+func TestMultistreamMalformedOversizedPacketDoesNotGrowReframeArena(t *testing.T) {
 	dec, err := NewDecoder(48000, 4, 2, 2, []byte{0, 1, 2, 3})
 	if err != nil {
 		t.Fatalf("NewDecoder: %v", err)
