@@ -19,6 +19,31 @@ type LatentGenerator struct {
 	initialState  [rdovae.StateDim]float32
 }
 
+// BindPitchModel binds a pre-loaded pitch model family for encoder-side
+// LPCNet analysis and resets retained state. Passing nil clears the binding.
+func (g *LatentGenerator) BindPitchModel(model *lpcnetplc.PitchDNNModel) {
+	if g == nil {
+		return
+	}
+	g.analysis.BindModel(model)
+	if model != nil {
+		g.analysis.SetDREDEncoderMode(true)
+	}
+	g.Reset()
+}
+
+// BindPitchModelPreservingState replaces the pitch model family without
+// clearing retained DRED encoder state. Passing nil clears the binding.
+func (g *LatentGenerator) BindPitchModelPreservingState(model *lpcnetplc.PitchDNNModel) {
+	if g == nil {
+		return
+	}
+	g.analysis.BindModelPreservingState(model)
+	if model != nil {
+		g.analysis.SetDREDEncoderMode(true)
+	}
+}
+
 // SetDNNBlob binds the shared pitch model family needed by the encoder-side
 // LPCNet analysis front end and resets retained state.
 func (g *LatentGenerator) SetDNNBlob(blob *dnnblob.Blob) error {

@@ -962,9 +962,7 @@ func computeLinear(layer *LinearLayer, out, in []float32) {
 		}
 	}
 	if !bias.Empty() {
-		for i := range n {
-			out[i] += bias.At(i)
-		}
+		dnnmath.AddBias(out, bias, n)
 	}
 }
 
@@ -973,20 +971,19 @@ func computeLinear(layer *LinearLayer, out, in []float32) {
 // The selected scalar ARM object contracts every row count; ARM SIMD fuses
 // 8-row blocks and the two-row fallback (see sgemvFused).
 func sgemvFloat(out []float32, w dnnblob.Float32View, rows, cols int, x []float32) {
-	fused := sgemvFused(rows)
-	for i := range rows {
-		var sum float32
-		if fused {
-			for j := range cols {
-				sum += w.At(j*rows+i) * x[j]
-			}
-		} else {
-			for j := range cols {
-				sum += roundMul32(w.At(j*rows+i), x[j])
-			}
+	if sgemvFused(rows) {
+		if dnnmath.ARM64VectorKernels {
+			dnnmath.SGEMVFusedNEON(out, w, rows, cols, rows, x)
+			return
 		}
-		out[i] = sum
+		dnnmath.SGEMVFusedScalar(out, w, rows, cols, rows, x)
+		return
 	}
+	if dnnmath.ARM64VectorKernels {
+		dnnmath.SGEMVSplitNEON(out, w, rows, cols, rows, x)
+		return
+	}
+	dnnmath.SGEMVSplitScalar(out, w, rows, cols, rows, x)
 }
 
 // sgemvFused reports whether libopus' compiled sgemv contracts the
@@ -999,8 +996,8 @@ func sgemvFused(rows int) bool {
 	return rows%8 == 0 || rows == 2 || (scalarOSCEGenericFMA && rows%8 != 0)
 }
 
-// cgemv8x4 selects the AVX2 kernel when active and otherwise mirrors the
-// scalar fallback in libopus dnn/vec.h. LACE model dimensions satisfy
+// cgemv8x4 selects the AVX2 or NEON kernel when active and otherwise mirrors
+// the scalar fallback in libopus dnn/vec.h. LACE model dimensions satisfy
 // rows % 8 == 0 and cols % 4 == 0.
 func cgemv8x4(out []float32, weights dnnblob.Int8View, scale dnnblob.Float32View, rows, cols int, x []float32) {
 	const maxCols = 1024
@@ -1015,34 +1012,16 @@ func cgemv8x4(out []float32, weights dnnblob.Int8View, scale dnnblob.Float32View
 		dnnmath.CGEMV8x4X86(out, weights, scale, rows, cols, x, q[:cols])
 		return
 	}
+	if dnnmath.ARM64VectorKernels {
+		var q [maxCols]byte
+		dnnmath.CGEMV8x4NEON(out, weights, scale, rows, cols, x, q[:cols])
+		return
+	}
 	var q [maxCols]int8
 	for i := range cols {
 		q[i] = dnnmath.Cgemv8x4QuantizeInput(x[i])
 	}
-	for i := range rows {
-		out[i] = 0
-	}
-	wOffset := 0
-	for row := 0; row < rows; row += 8 {
-		var acc [8]int32
-		for col := 0; col < cols; col += 4 {
-			x0 := int32(q[col])
-			x1 := int32(q[col+1])
-			x2 := int32(q[col+2])
-			x3 := int32(q[col+3])
-			for r := range 8 {
-				base := wOffset + r*4
-				acc[r] += int32(weights.At(base))*x0 +
-					int32(weights.At(base+1))*x1 +
-					int32(weights.At(base+2))*x2 +
-					int32(weights.At(base+3))*x3
-			}
-			wOffset += 32
-		}
-		for r := range 8 {
-			out[row+r] = float32(acc[r]) * scale.At(row+r)
-		}
-	}
+	dnnmath.CGEMV8x4IntAccumScalar(out, weights, scale, rows, cols, q[:cols])
 }
 
 // computeActivation applies one of the libopus ACTIVATION_* nonlinearities in

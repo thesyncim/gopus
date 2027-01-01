@@ -294,12 +294,22 @@ func osceLACECrossFade10ms(xEnhanced, xIn []float32, length int) {
 	}
 }
 
-func validateOSCELACEModel(blob *dnnblob.Blob, supported bool) error {
-	if blob == nil || !supported {
-		return nil
+func (d *Decoder) bindOSCELACEModelPrepared(model *osceLACE.Model) {
+	if d == nil {
+		return
 	}
-	_, err := osceLACE.Load(blob)
-	return err
+	state := d.LACE
+	state.osceLACEModel = model
+	for ch := range int(d.channels) {
+		if model != nil && state.osceLACERuntime[ch] == nil {
+			state.osceLACERuntime[ch] = new(osceLACE.LACEState)
+			state.osceNoLACERuntime[ch] = new(osceLACE.NoLACEState)
+		}
+		if state.osceLACERuntime[ch] != nil {
+			_ = state.osceLACERuntime[ch].SetModelPreservingState(model)
+			_ = state.osceNoLACERuntime[ch].SetModelPreservingState(model)
+		}
+	}
 }
 
 // BindOSCELACEModel binds the LACE and NoLACE weights of blob, or unbinds them
@@ -317,18 +327,7 @@ func (d *Decoder) BindOSCELACEModel(blob *dnnblob.Blob, supported bool) error {
 			model = nil
 		}
 	}
-	state := d.LACE
-	state.osceLACEModel = model
-	for ch := range int(d.channels) {
-		if model != nil && state.osceLACERuntime[ch] == nil {
-			state.osceLACERuntime[ch] = new(osceLACE.LACEState)
-			state.osceNoLACERuntime[ch] = new(osceLACE.NoLACEState)
-		}
-		if state.osceLACERuntime[ch] != nil {
-			_ = state.osceLACERuntime[ch].SetModelPreservingState(model)
-			_ = state.osceNoLACERuntime[ch].SetModelPreservingState(model)
-		}
-	}
+	d.bindOSCELACEModelPrepared(model)
 	return err
 }
 
