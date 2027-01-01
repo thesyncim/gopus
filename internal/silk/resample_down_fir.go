@@ -91,23 +91,17 @@ type DownsamplingResampler struct {
 // DownsamplingResamplerState holds the internal state of the downsampling resampler.
 type DownsamplingResamplerState struct {
 	sIIR     [2]int32
-	sFIR     []int32
-	delayBuf []int16
+	sFIR     [resamplerDownOrderFIR2]int32
+	delayBuf [48]int16
+	firLen   int // valid part of sFIR
+	delayLen int // valid part of delayBuf
 }
 
 // State returns a snapshot of the current resampler state.
 func (r *DownsamplingResampler) State() DownsamplingResamplerState {
-	s := DownsamplingResamplerState{
-		sIIR: r.sIIR,
-	}
-	if len(r.sFIR) > 0 {
-		s.sFIR = make([]int32, len(r.sFIR))
-		copy(s.sFIR, r.sFIR)
-	}
-	if len(r.delayBuf) > 0 {
-		s.delayBuf = make([]int16, len(r.delayBuf))
-		copy(s.delayBuf, r.delayBuf)
-	}
+	s := DownsamplingResamplerState{sIIR: r.sIIR}
+	s.firLen = copy(s.sFIR[:], r.sFIR)
+	s.delayLen = copy(s.delayBuf[:], r.delayBuf)
 	return s
 }
 
@@ -115,12 +109,12 @@ func (r *DownsamplingResampler) State() DownsamplingResamplerState {
 func (r *DownsamplingResampler) SetState(s DownsamplingResamplerState) {
 	r.sIIR = s.sIIR
 	clear(r.sFIR)
-	if len(s.sFIR) > 0 && len(r.sFIR) >= len(s.sFIR) {
-		copy(r.sFIR, s.sFIR)
+	if len(r.sFIR) >= s.firLen {
+		copy(r.sFIR, s.sFIR[:s.firLen])
 	}
 	clear(r.delayBuf)
-	if len(s.delayBuf) > 0 && len(r.delayBuf) >= len(s.delayBuf) {
-		copy(r.delayBuf, s.delayBuf)
+	if len(r.delayBuf) >= s.delayLen {
+		copy(r.delayBuf, s.delayBuf[:s.delayLen])
 	}
 }
 
