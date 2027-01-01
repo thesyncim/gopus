@@ -3,7 +3,7 @@
 package streamdec
 
 import (
-	"github.com/thesyncim/gopus/internal/dnnblob"
+	"github.com/thesyncim/gopus/internal/dnnmodels"
 	"github.com/thesyncim/gopus/internal/opusmath"
 	osceBWE "github.com/thesyncim/gopus/internal/osce/bwe"
 	"github.com/thesyncim/gopus/internal/silk"
@@ -533,61 +533,43 @@ func OSCEFloatToInt16(x float32) int16 {
 	return opusmath.Float32ToInt16OSCEOutputScale(x)
 }
 
-func validateOSCEBWEModel(blob *dnnblob.Blob, supported bool) error {
-	if blob == nil || !supported {
-		return nil
+func (d *Decoder) bindOSCEPrepared(bundle *dnnmodels.Bundle) {
+	if d == nil {
+		return
 	}
-	_, err := osceBWE.LoadModel(blob)
-	return err
+	var bweModel *osceBWE.Model
+	if bundle != nil {
+		bweModel = bundle.OSCEBWE
+	}
+	d.bindOSCEBWEModelPrepared(bweModel)
+	if bundle != nil {
+		d.bindOSCELACEModelPrepared(bundle.OSCELACE)
+	} else {
+		d.bindOSCELACEModelPrepared(nil)
+	}
 }
 
-func (d *Decoder) bindOSCEBWEModel(blob *dnnblob.Blob, supported bool) error {
+func (d *Decoder) bindOSCEBWEModelPrepared(model *osceBWE.Model) {
 	if d == nil {
-		return nil
+		return
 	}
-	if blob == nil || !supported {
+	if model == nil {
 		if d.BWE != nil {
 			d.BWE.osceBWEModel = nil
 			for ch := range d.BWE.osceBWERuntime {
-				_ = d.BWE.osceBWERuntime[ch].SetModel(nil)
+				d.BWE.osceBWERuntime[ch].BindModelPreservingState(nil)
 			}
 			d.BWE = nil
 		}
-		return nil
-	}
-	model, err := osceBWE.LoadModel(blob)
-	if err != nil {
-		// Keep d.OSCEBWEModelLoaded as the blob-level signal (still true) but
-		// drop any prior runtime binding so callers see Loaded()==false.
-		if d.BWE != nil {
-			d.BWE.osceBWEModel = nil
-			for ch := range d.BWE.osceBWERuntime {
-				_ = d.BWE.osceBWERuntime[ch].SetModel(nil)
-			}
-			d.BWE = nil
-		}
-		return err
+		return
 	}
 	if d.BWE == nil {
 		d.BWE = &decoderOSCEBWEState{}
 	}
 	d.BWE.osceBWEModel = model
-	// Mirror the LPCNet pattern: keep both runtime states in sync with the
-	// loaded model so each channel slot can run the forward pass
-	// independently.
 	for ch := range d.BWE.osceBWERuntime {
-		if err := d.BWE.osceBWERuntime[ch].SetModelPreservingState(blob); err != nil {
-			d.BWE.osceBWEModel = nil
-			// Clear any sibling slot we may have already bound so the
-			// runtime state is fully detached on failure.
-			for j := range d.BWE.osceBWERuntime {
-				_ = d.BWE.osceBWERuntime[j].SetModel(nil)
-			}
-			d.BWE = nil
-			return err
-		}
+		d.BWE.osceBWERuntime[ch].BindModelPreservingState(model)
 	}
-	return nil
 }
 
 // OSCEBWEModelLoadedRuntime reports whether the decoder currently has a bound

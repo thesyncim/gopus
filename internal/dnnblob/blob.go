@@ -41,6 +41,7 @@ type Record struct {
 type Blob struct {
 	Raw     []byte
 	Records []Record
+	index   map[string]int
 }
 
 // DecoderModelState summarizes which decoder-side model families are present in
@@ -55,6 +56,14 @@ type DecoderModelState struct {
 }
 
 var (
+	requiredPitchDNNRecordNames       = filterRequiredRecordNames(pitchDNNRequiredRecordNames)
+	requiredPLCRecordNames            = filterRequiredRecordNames(plcRequiredRecordNames)
+	requiredFARGANRecordNames         = filterRequiredRecordNames(farganRequiredRecordNames)
+	requiredDREDEncoderRecordNames    = filterRequiredRecordNames(dredEncoderRequiredRecordNames)
+	requiredDREDDecoderRecordNames    = filterRequiredRecordNames(dredDecoderRequiredRecordNames)
+	requiredOSCELACERecordNames       = filterRequiredRecordNames(osceLACERequiredRecordNames)
+	requiredOSCENoLACERecordNames     = filterRequiredRecordNames(osceNoLACERequiredRecordNames)
+	requiredOSCEBWERecordNames        = filterRequiredRecordNames(osceBWERequiredRecordNames)
 	requiredDecoderControlCoreRecordNames = sortedRecordNames(
 		pitchDNNRequiredRecordNames,
 		plcRequiredRecordNames,
@@ -79,17 +88,22 @@ var (
 // returns a persistent copy whose record slices point into the copied buffer.
 func Clone(data []byte) (*Blob, error) {
 	raw := append([]byte(nil), data...)
-	records, err := parse(raw)
+	records, index, err := parse(raw)
 	if err != nil {
 		return nil, err
 	}
-	return &Blob{Raw: raw, Records: records}, nil
+	return &Blob{Raw: raw, Records: records, index: index}, nil
 }
 
 // HasRecord reports whether the parsed blob contains a record with the given name.
 func (b *Blob) HasRecord(name string) bool {
 	if b == nil {
 		return false
+	}
+	if b.index != nil {
+		if idx, ok := b.index[name]; ok && idx < len(b.Records) && b.Records[idx].Name == name {
+			return true
+		}
 	}
 	for _, rec := range b.Records {
 		if rec.Name == name {
@@ -104,6 +118,11 @@ func (b *Blob) HasRecord(name string) bool {
 func (b *Blob) Record(name string) (Record, bool) {
 	if b == nil {
 		return Record{}, false
+	}
+	if b.index != nil {
+		if idx, ok := b.index[name]; ok && idx < len(b.Records) && b.Records[idx].Name == name {
+			return b.Records[idx], true
+		}
 	}
 	for _, rec := range b.Records {
 		if rec.Name == name {
@@ -138,11 +157,19 @@ func sortedRecordNames(groups ...[]string) []string {
 	return out
 }
 
-func (b *Blob) validateRecordNames(required []string) error {
+func filterRequiredRecordNames(required []string) []string {
+	out := make([]string, 0, len(required))
 	for _, want := range required {
 		if optionalFloatMirror(required, want) {
 			continue
 		}
+		out = append(out, want)
+	}
+	return out
+}
+
+func (b *Blob) validateRecordNames(required []string) error {
+	for _, want := range required {
 		if !b.HasRecord(want) {
 			return errInvalidBlob
 		}
@@ -161,40 +188,40 @@ func optionalFloatMirror(required []string, name string) bool {
 // SupportsPitchDNN reports whether the required pitch-model record names are
 // present for the libopus DRED and PLC/FARGAN control loaders.
 func (b *Blob) SupportsPitchDNN() bool {
-	return b.validateRecordNames(pitchDNNRequiredRecordNames) == nil
+	return b.validateRecordNames(requiredPitchDNNRecordNames) == nil
 }
 
 // SupportsPLC reports whether the required PLC model record names are present.
 func (b *Blob) SupportsPLC() bool {
-	return b.validateRecordNames(plcRequiredRecordNames) == nil
+	return b.validateRecordNames(requiredPLCRecordNames) == nil
 }
 
 // SupportsFARGAN reports whether the required FARGAN model record names are
 // present.
 func (b *Blob) SupportsFARGAN() bool {
-	return b.validateRecordNames(farganRequiredRecordNames) == nil
+	return b.validateRecordNames(requiredFARGANRecordNames) == nil
 }
 
 // SupportsDREDEncoder reports whether the required DRED encoder record names
 // are present.
 func (b *Blob) SupportsDREDEncoder() bool {
-	return b.validateRecordNames(dredEncoderRequiredRecordNames) == nil
+	return b.validateRecordNames(requiredDREDEncoderRecordNames) == nil
 }
 
 // SupportsDREDDecoder reports whether the required DRED decoder record names
 // are present.
 func (b *Blob) SupportsDREDDecoder() bool {
-	return b.validateRecordNames(dredDecoderRequiredRecordNames) == nil
+	return b.validateRecordNames(requiredDREDDecoderRecordNames) == nil
 }
 
 // SupportsOSCELACE reports whether all required LACE record names are present.
 func (b *Blob) SupportsOSCELACE() bool {
-	return b.validateRecordNames(osceLACERequiredRecordNames) == nil
+	return b.validateRecordNames(requiredOSCELACERecordNames) == nil
 }
 
 // SupportsOSCENoLACE reports whether all required NoLACE record names are present.
 func (b *Blob) SupportsOSCENoLACE() bool {
-	return b.validateRecordNames(osceNoLACERequiredRecordNames) == nil
+	return b.validateRecordNames(requiredOSCENoLACERecordNames) == nil
 }
 
 // SupportsOSCE reports whether the required LACE and NoLACE record names are
@@ -206,7 +233,7 @@ func (b *Blob) SupportsOSCE() bool {
 // SupportsOSCEBWE reports whether the required OSCE_BWE record names are
 // present.
 func (b *Blob) SupportsOSCEBWE() bool {
-	return b.validateRecordNames(osceBWERequiredRecordNames) == nil
+	return b.validateRecordNames(requiredOSCEBWERecordNames) == nil
 }
 
 // DecoderModels reports which decoder-side model families have all required
@@ -279,13 +306,14 @@ func RequiredDREDDecoderRecordNames() []string {
 	return requiredStandaloneDREDDecoderRecordNames
 }
 
-func parse(data []byte) ([]Record, error) {
-	records := make([]Record, 0, 4)
+func parse(data []byte) ([]Record, map[string]int, error) {
+	records := make([]Record, 0, 32)
+	index := make(map[string]int, 32)
 	offset := 0
 	for offset < len(data) {
 		remaining := len(data) - offset
 		if remaining < headerSize {
-			return nil, errInvalidBlob
+			return nil, nil, errInvalidBlob
 		}
 
 		hdr := data[offset : offset+headerSize]
@@ -293,15 +321,15 @@ func parse(data []byte) ([]Record, error) {
 		size := int32(binary.LittleEndian.Uint32(hdr[12:16]))
 		blockSize := int32(binary.LittleEndian.Uint32(hdr[16:20]))
 		if size <= 0 || blockSize < size {
-			return nil, errInvalidBlob
+			return nil, nil, errInvalidBlob
 		}
 		if int(blockSize) > remaining-headerSize {
-			return nil, errInvalidBlob
+			return nil, nil, errInvalidBlob
 		}
 
 		nameBytes := hdr[20:64]
 		if nameBytes[len(nameBytes)-1] != 0 {
-			return nil, errInvalidBlob
+			return nil, nil, errInvalidBlob
 		}
 		nameLen := 0
 		for nameLen < len(nameBytes) && nameBytes[nameLen] != 0 {
@@ -309,8 +337,12 @@ func parse(data []byte) ([]Record, error) {
 		}
 		dataStart := offset + headerSize
 		dataEnd := dataStart + int(size)
+		name := string(nameBytes[:nameLen])
+		if _, exists := index[name]; !exists {
+			index[name] = len(records)
+		}
 		records = append(records, Record{
-			Name: string(nameBytes[:nameLen]),
+			Name: name,
 			Type: typ,
 			Size: size,
 			Data: data[dataStart:dataEnd],
@@ -318,7 +350,7 @@ func parse(data []byte) ([]Record, error) {
 		offset += headerSize + int(blockSize)
 	}
 	if offset != len(data) {
-		return nil, errInvalidBlob
+		return nil, nil, errInvalidBlob
 	}
-	return records, nil
+	return records, index, nil
 }

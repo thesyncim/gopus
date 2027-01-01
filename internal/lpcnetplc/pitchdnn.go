@@ -241,16 +241,33 @@ func LoadPitchDNNModel(blob *dnnblob.Blob) (*PitchDNNModel, error) {
 	return &model, nil
 }
 
+// BindModel binds a pre-loaded pitch model and clears recurrent state.
+// Passing nil clears the binding.
+func (p *PitchDNN) BindModel(model *PitchDNNModel) {
+	if p == nil {
+		return
+	}
+	p.model = model
+	p.Reset()
+}
+
+// BindModelPreservingState replaces the bound pitch model without clearing
+// recurrent state. Passing nil clears the binding.
+func (p *PitchDNN) BindModelPreservingState(model *PitchDNNModel) {
+	if p == nil {
+		return
+	}
+	p.model = model
+}
+
 // SetModel binds a validated pitch model family and clears recurrent state.
 func (p *PitchDNN) SetModel(blob *dnnblob.Blob) error {
 	model, err := LoadPitchDNNModel(blob)
 	if err != nil {
-		p.model = nil
-		p.Reset()
+		p.BindModel(nil)
 		return err
 	}
-	p.model = model
-	p.Reset()
+	p.BindModel(model)
 	return nil
 }
 
@@ -261,7 +278,7 @@ func (p *PitchDNN) SetModelPreservingState(blob *dnnblob.Blob) error {
 	if err != nil {
 		return err
 	}
-	p.model = model
+	p.BindModelPreservingState(model)
 	return nil
 }
 
@@ -386,6 +403,8 @@ func computeConv2D(layer *Conv2DLayer, out, mem, in []float32, height, hstride, 
 	copy(mem[:memSize], inBuf[timeStride:timeStride+memSize])
 	if useX86DNNVectorKernels {
 		dnnmath.Conv2D3x3X86(out, layer.FloatWeights, layer.InChannels, layer.OutChannels, inBuf, height, hstride)
+	} else if dnnmath.ARM64VectorKernels {
+		dnnmath.Conv2D3x3NEON(out, layer.FloatWeights, layer.InChannels, layer.OutChannels, inBuf, height, hstride)
 	} else {
 		conv2D3x3Float(out, layer, inBuf, height, hstride)
 	}

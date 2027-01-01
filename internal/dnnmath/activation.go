@@ -54,16 +54,7 @@ func TanhScalarApprox(x float32) float32 {
 // the NEON tail path used when N is not a multiple of four.
 func SigmoidVectorApprox(out, in []float32, n int) {
 	if useNEONApproxActivation {
-		i := 0
-		for ; i < n-3; i += 4 {
-			out[i] = sigmoidApproxNEON(in[i])
-			out[i+1] = sigmoidApproxNEON(in[i+1])
-			out[i+2] = sigmoidApproxNEON(in[i+2])
-			out[i+3] = sigmoidApproxNEON(in[i+3])
-		}
-		for ; i < n; i++ {
-			out[i] = sigmoidTailNEON(in[i])
-		}
+		sigmoidVectorNEON(out, in, n)
 		return
 	}
 	sigmoidVectorX86(out, in, n)
@@ -80,16 +71,7 @@ func SigmoidVectorScalarApprox(out, in []float32, n int) {
 // NEON tail path used when N is not a multiple of four.
 func TanhVectorApprox(out, in []float32, n int) {
 	if useNEONApproxActivation {
-		i := 0
-		for ; i < n-3; i += 4 {
-			out[i] = tanhApproxNEON(in[i])
-			out[i+1] = tanhApproxNEON(in[i+1])
-			out[i+2] = tanhApproxNEON(in[i+2])
-			out[i+3] = tanhApproxNEON(in[i+3])
-		}
-		for ; i < n; i++ {
-			out[i] = tanhTailNEON(in[i])
-		}
+		tanhVectorNEON(out, in, n)
 		return
 	}
 	tanhVectorX86(out, in, n)
@@ -112,16 +94,7 @@ func ExpApprox(x float32) float32 {
 // normalisation step.
 func ExpVectorApprox(out, in []float32, n int) {
 	if useNEONApproxActivation {
-		i := 0
-		for ; i < n-3; i += 4 {
-			out[i] = expApproxNEON(in[i])
-			out[i+1] = expApproxNEON(in[i+1])
-			out[i+2] = expApproxNEON(in[i+2])
-			out[i+3] = expApproxNEON(in[i+3])
-		}
-		for ; i < n; i++ {
-			out[i] = expApproxNEON(in[i])
-		}
+		expVectorNEON(out, in, n)
 		return
 	}
 	expVectorX86(out, in, n)
@@ -202,28 +175,6 @@ func celtCosNorm2(x float32) float32 {
 		a8 = float32(8.581906440667808055877685546875e-04)
 	)
 	return outputSign * (a0 + x2*(a2+x2*(a4+x2*(a6+x2*a8))))
-}
-
-func sigmoidApproxNEON(x float32) float32 {
-	const (
-		n0 = float32(238.13200378)
-		n1 = float32(6.02452230)
-		n2 = float32(0.00950985)
-		d0 = float32(952.72399902)
-		d1 = float32(103.34200287)
-		d2 = float32(0.74287558)
-	)
-	x2 := x * x
-	num := fma32(x2, fma32(n2, x2, n1), n0)
-	den := fma32(x2, fma32(d2, x2, d1), d0)
-	y := fma32(num*x, reciprocalEstimate32(den), 0.5)
-	if y < 0 {
-		return 0
-	}
-	if y > 1 {
-		return 1
-	}
-	return y
 }
 
 func sigmoidTailNEON(x float32) float32 {

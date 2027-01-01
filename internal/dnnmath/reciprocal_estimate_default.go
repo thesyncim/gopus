@@ -34,12 +34,7 @@ func reciprocalEstimate32(x float32) float32 {
 		return math.Float32frombits(sign | 0x7F80_0000)
 	}
 
-	// Normal input. Build the 8-entry-table estimate from the top fraction bits.
-	// scaled has the form 1.fraction in the [1,2) range; recipEstimate works on
-	// the integer formed by the leading mantissa bits.
-	scaled := uint64(frac>>15) | 0x100 // 9-bit value in [256, 512)
-	estimate := recipEstimateInt(scaled)
-
+	// Normal input. Look up the 8-bit table estimate from the top fraction bits.
 	// Result exponent: 2*bias - 1 - exp for single precision (bias = 127).
 	resultExp := int32(2*127-1) - int32(exp)
 	if resultExp < 1 {
@@ -48,10 +43,17 @@ func reciprocalEstimate32(x float32) float32 {
 		return math.Float32frombits(sign)
 	}
 
-	resultFrac := (uint32(estimate) & 0xFF) << 15
-	out := sign | (uint32(resultExp) << 23) | resultFrac
+	out := sign | (uint32(resultExp) << 23) | recipEstimateFracTable[(frac>>15)&0xFF]
 	return math.Float32frombits(out)
 }
+
+var recipEstimateFracTable = func() [256]uint32 {
+	var table [256]uint32
+	for i := range table {
+		table[i] = (uint32(recipEstimateInt(uint64(i)|0x100)) & 0xFF) << 15
+	}
+	return table
+}()
 
 // recipEstimateInt implements the ARM RecipEstimate integer helper. The input a
 // is a 9-bit value in [256, 512); the result is an 8-bit value in [256, 512)
