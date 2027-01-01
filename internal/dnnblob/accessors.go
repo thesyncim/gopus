@@ -67,6 +67,11 @@ func (v Int32View) At(i int) int32 {
 	return int32(binary.LittleEndian.Uint32(v.data[offset : offset+4]))
 }
 
+// Bytes returns the view's little-endian payload without copying.
+func (v Int32View) Bytes() []byte {
+	return v.data
+}
+
 // Fill copies the view into dst and returns the number of values written.
 func (v Int32View) Fill(dst []int32) int {
 	n := min(v.Len(), len(dst))

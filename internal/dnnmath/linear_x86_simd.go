@@ -34,7 +34,17 @@ func loadBlobFloat32x4(raw []byte, i int) archsimd.Float32x4 {
 // accumulate through ascending-column FMA chains. Scalar row tails retain
 // separate multiply/add rounding, matching the selected native C oracle.
 func SGEMVX86(out []float32, weights dnnblob.Float32View, rows, cols, colStride int, x []float32) {
+	if rows <= 0 {
+		return
+	}
+	if cols <= 0 {
+		clear(out[:rows])
+		return
+	}
 	raw := weights.Bytes()
+	_ = out[rows-1]
+	_ = x[cols-1]
+	_ = raw[4*((cols-1)*colStride+rows)-1]
 	row := 0
 	for ; row+16 <= rows; row += 16 {
 		var acc0, acc1 archsimd.Float32x8
@@ -103,16 +113,31 @@ func SparseSGEMV8x4X86(out []float32, weights dnnblob.Float32View, idx dnnblob.I
 // pair of byte products to int16. q is caller-owned scratch of at least cols
 // bytes; weights use libopus's 8x4 block order.
 func CGEMV8x4X86(out []float32, weights dnnblob.Int8View, scale dnnblob.Float32View, rows, cols int, x []float32, q []uint8) {
+	if rows <= 0 || cols <= 0 {
+		return
+	}
 	quantizeInputX86(q, x, cols)
 	w, sc := weights.Bytes(), scale.Bytes()
+	_ = out[rows-1]
+	_ = w[rows*cols-1]
+	_ = sc[4*rows-1]
+	_ = q[cols-1]
+	ones := archsimd.BroadcastInt16x16(1)
 	wOffset := 0
 	for row := 0; row < rows; row += 8 {
-		var acc archsimd.Int32x8
-		for col := 0; col < cols; col += 4 {
-			acc = dpbusdsX86(acc, q, col, w, wOffset)
+		var acc0, acc1 archsimd.Int32x8
+		col := 0
+		for ; col+8 <= cols; col += 8 {
+			acc0 = dpbusdsX86(acc0, q, col, w, wOffset, ones)
+			acc1 = dpbusdsX86(acc1, q, col+4, w, wOffset+32, ones)
+			wOffset += 64
+		}
+		acc0 = acc0.Add(acc1)
+		for ; col < cols; col += 4 {
+			acc0 = dpbusdsX86(acc0, q, col, w, wOffset, ones)
 			wOffset += 32
 		}
-		storeScaledX86(out, row, acc, sc)
+		storeScaledX86(out, row, acc0, sc)
 	}
 	archsimd.ClearAVXUpperBits()
 }
@@ -120,8 +145,15 @@ func CGEMV8x4X86(out []float32, weights dnnblob.Int8View, scale dnnblob.Float32V
 // SparseCGEMV8x4X86 mirrors dnn/vec_avx.h:sparse_cgemv8x4 with the same
 // quantization and saturating block products as CGEMV8x4X86.
 func SparseCGEMV8x4X86(out []float32, weights dnnblob.Int8View, idx dnnblob.Int32View, scale dnnblob.Float32View, rows, cols int, x []float32, q []uint8) {
+	if rows <= 0 || cols <= 0 {
+		return
+	}
 	quantizeInputX86(q, x, cols)
 	w, sc := weights.Bytes(), scale.Bytes()
+	_ = out[rows-1]
+	_ = sc[4*rows-1]
+	_ = q[cols-1]
+	ones := archsimd.BroadcastInt16x16(1)
 	wOffset := 0
 	idxPos := 0
 	for row := 0; row < rows; row += 8 {
@@ -131,7 +163,7 @@ func SparseCGEMV8x4X86(out []float32, weights dnnblob.Int8View, idx dnnblob.Int3
 		for range colBlocks {
 			col := int(idx.At(idxPos))
 			idxPos++
-			acc = dpbusdsX86(acc, q, col, w, wOffset)
+			acc = dpbusdsX86(acc, q, col, w, wOffset, ones)
 			wOffset += 32
 		}
 		storeScaledX86(out, row, acc, sc)
@@ -176,12 +208,12 @@ func packUS8(v int32) uint8 {
 // the four input bytes at q[col:] are broadcast to every 32-bit lane,
 // multiplied by the 32 weight bytes at w[wOffset:] with VPMADDUBSW, widened
 // by VPMADDWD against ones, and added to acc.
-func dpbusdsX86(acc archsimd.Int32x8, q []uint8, col int, w []byte, wOffset int) archsimd.Int32x8 {
-	packed := uint32(q[col]) | uint32(q[col+1])<<8 | uint32(q[col+2])<<16 | uint32(q[col+3])<<24
+func dpbusdsX86(acc archsimd.Int32x8, q []uint8, col int, w []byte, wOffset int, ones archsimd.Int16x16) archsimd.Int32x8 {
+	packed := binary.LittleEndian.Uint32(q[col : col+4])
 	xj := archsimd.BroadcastUint32x8(packed).AsUint8x32()
-	weights := archsimd.LoadUint8x32(w[wOffset:]).AsInt8x32()
+	weights := archsimd.LoadUint8x32Array((*[32]uint8)(w[wOffset : wOffset+32])).AsInt8x32()
 	pairs := xj.DotProductPairsSaturated(weights)
-	return acc.Add(pairs.DotProductPairs(archsimd.BroadcastInt16x16(1)))
+	return acc.Add(pairs.DotProductPairs(ones))
 }
 
 // storeScaledX86 converts acc to float and stores it times the eight scale

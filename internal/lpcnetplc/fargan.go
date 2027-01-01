@@ -104,7 +104,7 @@ type farganScratch struct {
 	zrh         [3 * farganMaxRNNNeurons]float32
 	recur       [3 * farganMaxRNNNeurons]float32
 	act         [farganMaxActivation]float32
-	quant       [farganMaxLinearInputs]int16
+	quant       [farganMaxLinearInputs]int8
 	quantSU     [farganMaxLinearInputs]uint8
 }
 
@@ -350,6 +350,15 @@ func LoadFARGANModel(blob *dnnblob.Blob) (*FARGANModel, error) {
 	return &model, nil
 }
 
+// BindModelPreservingState replaces the bound model without clearing retained
+// synthesis state. Passing nil clears the binding.
+func (f *FARGAN) BindModelPreservingState(model *FARGANModel) {
+	if f == nil {
+		return
+	}
+	f.model = model
+}
+
 // SetModel binds a validated FARGAN model and clears retained synthesis state.
 func (f *FARGAN) SetModel(blob *dnnblob.Blob) error {
 	model, err := LoadFARGANModel(blob)
@@ -370,7 +379,7 @@ func (f *FARGAN) SetModelPreservingState(blob *dnnblob.Blob) error {
 	if err != nil {
 		return err
 	}
-	f.model = model
+	f.BindModelPreservingState(model)
 	return nil
 }
 
