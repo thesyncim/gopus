@@ -4,6 +4,7 @@ package encoder
 
 import (
 	"github.com/thesyncim/gopus/internal/dnnblob"
+	"github.com/thesyncim/gopus/internal/dnnmodels"
 	internaldred "github.com/thesyncim/gopus/internal/dred"
 	"github.com/thesyncim/gopus/internal/dred/rdovae"
 	"github.com/thesyncim/gopus/internal/extsupport"
@@ -123,6 +124,39 @@ func (e *Encoder) clearInactiveDREDHistory() {
 	runtime.packetSnapshot.valid = false
 }
 
+// SetDNNModels binds pre-parsed, immutable encoder models from bundle without
+// copying or re-parsing weights. A nil bundle clears the retained model.
+func (e *Encoder) SetDNNModels(bundle *dnnmodels.Bundle) {
+	if !extsupport.DREDRuntime {
+		if bundle != nil {
+			e.dnnBlob = bundle.Blob
+		} else {
+			e.dnnBlob = nil
+		}
+		e.pruneDREDExtrasIfDormant()
+		return
+	}
+	if bundle == nil || bundle.DREDEncoder == nil || bundle.PitchDNN == nil {
+		e.dnnBlob = nil
+		if e.dred != nil {
+			e.dred.models = dredEncoderModels{}
+			e.dred.runtime = nil
+		}
+		e.pruneDREDExtrasIfDormant()
+		return
+	}
+	extra := e.ensureDREDExtras()
+	if extra == nil {
+		return
+	}
+	if extra.runtime != nil {
+		extra.runtime.generator.BindPitchModelPreservingState(bundle.PitchDNN)
+	}
+	e.dnnBlob = bundle.Blob
+	extra.models.encoder = bundle.DREDEncoder
+	extra.models.pitch = bundle.PitchDNN
+}
+
 // SetDNNBlob retains a validated USE_WEIGHTS_FILE blob for optional extension
 // paths. A nil blob clears the retained model.
 func (e *Encoder) SetDNNBlob(blob *dnnblob.Blob) {
@@ -132,12 +166,7 @@ func (e *Encoder) SetDNNBlob(blob *dnnblob.Blob) {
 		return
 	}
 	if blob == nil {
-		e.dnnBlob = nil
-		if e.dred != nil {
-			e.dred.models = dredEncoderModels{}
-			e.dred.runtime = nil
-		}
-		e.pruneDREDExtrasIfDormant()
+		e.SetDNNModels(nil)
 		return
 	}
 	encModel, err := rdovae.LoadEncoder(blob)
@@ -159,9 +188,7 @@ func (e *Encoder) SetDNNBlob(blob *dnnblob.Blob) {
 		return
 	}
 	if extra.runtime != nil {
-		if err := extra.runtime.generator.SetDNNBlobPreservingState(blob); err != nil {
-			return
-		}
+		extra.runtime.generator.BindPitchModelPreservingState(pitchModel)
 	}
 	e.dnnBlob = blob
 	extra.models.encoder = encModel
@@ -179,7 +206,9 @@ func (e *Encoder) ensureActiveDREDRuntime() *dredEncoderRuntime {
 		return e.dred.runtime
 	}
 	runtime := &dredEncoderRuntime{}
-	if err := runtime.generator.SetDNNBlob(e.dnnBlob); err != nil {
+	if e.dred.models.pitch != nil {
+		runtime.generator.BindPitchModel(e.dred.models.pitch)
+	} else if err := runtime.generator.SetDNNBlob(e.dnnBlob); err != nil {
 		return nil
 	}
 	e.dred.runtime = runtime

@@ -17,9 +17,21 @@ func (d *Decoder) SetDNNBlob(_ []byte) error {
 	return ErrOptionalExtensionUnavailable
 }
 
+// SetSharedDNNBlob returns ErrOptionalExtensionUnavailable in the default build.
+// Build with -tags gopus_dred or -tags gopus_osce to enable model loading.
+func (d *Decoder) SetSharedDNNBlob(_ *DNNBlob) error {
+	return ErrOptionalExtensionUnavailable
+}
+
 // SetDNNBlob returns ErrOptionalExtensionUnavailable in the default build.
 // Build with -tags gopus_dred or -tags gopus_osce to enable model loading.
 func (e *Encoder) SetDNNBlob(_ []byte) error {
+	return ErrOptionalExtensionUnavailable
+}
+
+// SetSharedDNNBlob returns ErrOptionalExtensionUnavailable in the default build.
+// Build with -tags gopus_dred or -tags gopus_osce to enable model loading.
+func (e *Encoder) SetSharedDNNBlob(_ *DNNBlob) error {
 	return ErrOptionalExtensionUnavailable
 }
 
@@ -29,8 +41,20 @@ func (e *MultistreamEncoder) SetDNNBlob(_ []byte) error {
 	return ErrOptionalExtensionUnavailable
 }
 
+// SetSharedDNNBlob returns ErrOptionalExtensionUnavailable in the default build.
+// Build with -tags gopus_dred or -tags gopus_osce to enable model loading.
+func (e *MultistreamEncoder) SetSharedDNNBlob(_ *DNNBlob) error {
+	return ErrOptionalExtensionUnavailable
+}
+
 // SetDNNBlob returns ErrOptionalExtensionUnavailable in the default build.
 // Build with -tags gopus_dred or -tags gopus_osce to enable model loading.
 func (d *MultistreamDecoder) SetDNNBlob(_ []byte) error {
+	return ErrOptionalExtensionUnavailable
+}
+
+// SetSharedDNNBlob returns ErrOptionalExtensionUnavailable in the default build.
+// Build with -tags gopus_dred or -tags gopus_osce to enable model loading.
+func (d *MultistreamDecoder) SetSharedDNNBlob(_ *DNNBlob) error {
 	return ErrOptionalExtensionUnavailable
 }

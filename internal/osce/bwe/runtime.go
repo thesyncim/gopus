@@ -134,6 +134,15 @@ type State struct {
 	window48     [af3OverlapSize]float32
 }
 
+// BindModelPreservingState replaces the BBWENet weights without resetting the
+// recurrent and filter history. Passing nil clears the binding.
+func (s *State) BindModelPreservingState(model *Model) {
+	if s == nil {
+		return
+	}
+	s.model = model
+}
+
 // SetModel binds (or clears) the BBWENet model on the runtime state. Passing
 // a nil blob clears the binding so subsequent Loaded() calls return false.
 func (s *State) SetModel(blob *dnnblob.Blob) error {
@@ -652,23 +661,19 @@ func computeLinear(layer *LinearLayer, out, in []float32) {
 		// weight(row, col) = w[col*n + row]. Mirrors libopus sgemv layout.
 		if dnnmath.X86VectorKernels {
 			dnnmath.SGEMVX86(out[:n], layer.FloatWeights, n, m, n, in[:m])
-		} else {
-			for i := range n {
-				var sum float32
-				if n == 1 {
-					// dnn/vec.h:sgemv accumulates each product into the
-					// running output. The selected scalar and NEON builds use
-					// different contraction behavior for this one-row tail.
-					for j := range m {
-						sum = accumulateLinearOne(sum, layer.FloatWeights.At(j*n+i), in[j])
-					}
-				} else {
-					for j := range m {
-						sum += layer.FloatWeights.At(j*n+i) * in[j]
-					}
-				}
-				out[i] = sum
+		} else if n == 1 {
+			var sum float32
+			// dnn/vec.h:sgemv accumulates each product into the
+			// running output. The selected scalar and NEON builds use
+			// different contraction behavior for this one-row tail.
+			for j := range m {
+				sum = accumulateLinearOne(sum, layer.FloatWeights.At(j), in[j])
 			}
+			out[0] = sum
+		} else if dnnmath.ARM64VectorKernels {
+			dnnmath.SGEMVFusedNEON(out[:n], layer.FloatWeights, n, m, n, in[:m])
+		} else {
+			dnnmath.SGEMVFusedScalar(out[:n], layer.FloatWeights, n, m, n, in[:m])
 		}
 	case !layer.Weights.Empty():
 		if dnnmath.X86VectorKernels {
@@ -682,9 +687,7 @@ func computeLinear(layer *LinearLayer, out, in []float32) {
 		}
 	}
 	if !bias.Empty() {
-		for i := range n {
-			out[i] += bias.At(i)
-		}
+		dnnmath.AddBias(out, bias, n)
 	}
 }
 
@@ -703,14 +706,12 @@ func EvaluateLayerInt8(layer *LinearLayer, out, in []float32) {
 	m := layer.NbInputs
 	cgemv8x4(out[:n], layer.Weights, layer.Scale, n, m, in[:m])
 	if !layer.Bias.Empty() {
-		for i := range n {
-			out[i] += layer.Bias.At(i)
-		}
+		dnnmath.AddBias(out, layer.Bias, n)
 	}
 }
 
-// cgemv8x4 dispatches to the selected AVX2 path when available; otherwise it
-// mirrors libopus's scalar 8x4 kernel. The scalar input uses
+// cgemv8x4 dispatches to the selected AVX2 or NEON path when available;
+// otherwise it mirrors libopus's scalar 8x4 kernel. The scalar input uses
 // floor(0.5+127*x), while AVX2 uses its unsigned-byte pack sequence.
 //
 // Requires rows % 8 == 0 and cols % 4 == 0 (verified at model load time by
@@ -718,18 +719,6 @@ func EvaluateLayerInt8(layer *LinearLayer, out, in []float32) {
 // these constraints).
 func cgemv8x4(out []float32, weights dnnblob.Int8View, scale dnnblob.Float32View, rows, cols int, x []float32) {
 	const maxCols = 512
-	if dnnmath.X86VectorKernels {
-		if cols > maxCols {
-			for i := range rows {
-				out[i] = 0
-			}
-			return
-		}
-		var q [maxCols]uint8
-		dnnmath.CGEMV8x4X86(out, weights, scale, rows, cols, x, q[:cols])
-		return
-	}
-	var q [maxCols]int8
 	if cols > maxCols {
 		// Should never happen for BBWENet (max int8 cols is 384).
 		for i := range rows {
@@ -737,33 +726,21 @@ func cgemv8x4(out []float32, weights dnnblob.Int8View, scale dnnblob.Float32View
 		}
 		return
 	}
+	if dnnmath.X86VectorKernels {
+		var q [maxCols]uint8
+		dnnmath.CGEMV8x4X86(out, weights, scale, rows, cols, x, q[:cols])
+		return
+	}
+	if dnnmath.ARM64VectorKernels {
+		var q [maxCols]byte
+		dnnmath.CGEMV8x4NEON(out, weights, scale, rows, cols, x, q[:cols])
+		return
+	}
+	var q [maxCols]int8
 	for i := range cols {
 		q[i] = dnnmath.Cgemv8x4QuantizeInput(x[i])
 	}
-	for i := range rows {
-		out[i] = 0
-	}
-	wOffset := 0
-	for row := 0; row < rows; row += 8 {
-		var acc [8]int32
-		for col := 0; col < cols; col += 4 {
-			x0 := int32(q[col])
-			x1 := int32(q[col+1])
-			x2 := int32(q[col+2])
-			x3 := int32(q[col+3])
-			for r := range 8 {
-				base := wOffset + r*4
-				acc[r] += int32(weights.At(base))*x0 +
-					int32(weights.At(base+1))*x1 +
-					int32(weights.At(base+2))*x2 +
-					int32(weights.At(base+3))*x3
-			}
-			wOffset += 32
-		}
-		for r := range 8 {
-			out[row+r] = float32(acc[r]) * scale.At(row+r)
-		}
-	}
+	dnnmath.CGEMV8x4IntAccumScalar(out, weights, scale, rows, cols, q[:cols])
 }
 
 // computeActivation applies one of the libopus ACTIVATION_* nonlinearities in
