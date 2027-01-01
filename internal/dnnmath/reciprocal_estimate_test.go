@@ -44,10 +44,10 @@ func TestReciprocalEstimate32TableMatchesFormula(t *testing.T) {
 		exp := (bits >> 23) & 0xFF
 		frac := bits & 0x007F_FFFF
 		var want uint32
-		switch {
-		case exp == 0xFF:
+		switch exp {
+		case 0xFF:
 			want = sign
-		case exp == 0:
+		case 0:
 			want = sign | 0x7F80_0000
 		default:
 			resultExp := int32(253) - int32(exp)

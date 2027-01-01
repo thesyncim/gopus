@@ -204,6 +204,9 @@ func firstCallSequences(packets []firstCallStep, plain bool, rate int) []firstCa
 	for _, duration := range []int{960, 120, 240, 480, 960, 1920, 960, 960, 960, 960, 960, 5760} {
 		losses = append(losses, conceal(duration))
 	}
+	if plain {
+		losses = append(losses, conceal(9600))
+	}
 	sequences := []firstCallSequence{{"packets", packets}, {"loss", losses}}
 	for i, start := range []int{0, 6, len(packets) - 7} {
 		packet := packets[start]
@@ -303,7 +306,8 @@ func newFirstCallProgram(layout seqLayout, rate int, format seqFormat, steps []f
 	program := seqProgram{name: "first calls", layout: layout, rate: rate}
 	if layout.plain {
 		// A request of exactly MaxPacketSamples conceals the last packet
-		// duration, so a larger limit lets 120 ms requests mean 120 ms.
+		// duration, so a larger limit lets 120 ms requests mean 120 ms. It also
+		// admits the 200 ms request of the loss runs.
 		program.maxPacketSamples = 2 * rate * 3 / 25
 	}
 	for i := range steps {
