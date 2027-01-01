@@ -59,8 +59,8 @@ type Decoder struct {
 
 	// Everything from here to the scalar fields is working storage for one
 	// call, shared by all streams.
-	scratch streamdec.Scratch
-	packets [][]byte // the packet of each stream, inside the caller's data
+	scratch       streamdec.Scratch
+	packetOffsets []int // slice indexes into the current input, including its end
 
 	projectionDemixing []int16
 	decoderFixedFields
@@ -122,7 +122,7 @@ func NewDecoder(sampleRate, channels, streams, coupledStreams int, mapping []byt
 		outputChannels: channels,
 		streams:        streams,
 		coupledStreams: coupledStreams,
-		packets:        make([][]byte, streams),
+		packetOffsets:  make([]int, streams+1),
 	}
 	maxSamples := sampleRate * 3 / 25 // 120 ms
 	if err := d.scratch.Init(sampleRate, streamChannels(0, coupledStreams), maxSamples); err != nil {

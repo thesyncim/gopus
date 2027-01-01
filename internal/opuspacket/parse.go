@@ -11,8 +11,10 @@ type Packet struct {
 	// Padding is the code-3 padding region, which carries the packet extensions.
 	Padding []byte
 
-	frames []byte           // the coded frames, back to back
-	sizes  [MaxFrames]int16 // their sizes in bytes
+	frames []byte // the coded frames, back to back
+	// Offsets are relative to frames, excluding headers and padding. Even
+	// 48 frames of 1275 bytes fit in uint16. The first offset is always zero.
+	offsets [MaxFrames + 1]uint16
 }
 
 // Parse parses the packet at the start of data and returns the bytes it takes.
@@ -24,7 +26,7 @@ func (p *Packet) Parse(data []byte, selfDelimited bool) (int, error) {
 		return 0, err
 	}
 	offset, padding := 1, 0
-	known := 0        // bytes of the frames before the last
+	known := 0        // cumulative bytes of coded frames
 	sameSize := false // the frames share one size
 	switch toc.FrameCode {
 	case 1:
@@ -35,8 +37,8 @@ func (p *Packet) Parse(data []byte, selfDelimited bool) (int, error) {
 			return 0, err
 		}
 		offset += bytesRead
-		p.sizes[0] = int16(n)
 		known = n
+		p.offsets[1] = uint16(known)
 	case 3:
 		offset = 2
 		if data[1]&0x40 != 0 {
@@ -44,7 +46,8 @@ func (p *Packet) Parse(data []byte, selfDelimited bool) (int, error) {
 				return 0, err
 			}
 		}
-		if sameSize = data[1]&0x80 == 0; sameSize {
+		sameSize = data[1]&0x80 == 0
+		if sameSize {
 			break
 		}
 		for i := range count - 1 {
@@ -53,8 +56,8 @@ func (p *Packet) Parse(data []byte, selfDelimited bool) (int, error) {
 				return 0, err
 			}
 			offset += bytesRead
-			p.sizes[i] = int16(n)
 			known += n
+			p.offsets[i+1] = uint16(known)
 		}
 	}
 
@@ -78,14 +81,15 @@ func (p *Packet) Parse(data []byte, selfDelimited bool) (int, error) {
 		}
 	}
 	if sameSize {
-		for i := range count - 1 {
-			p.sizes[i] = int16(last)
+		for i := 1; i < count; i++ {
+			known += last
+			p.offsets[i] = uint16(known)
 		}
-		known = last * (count - 1)
 	}
-	p.sizes[count-1] = int16(last)
 
-	end := offset + known + last
+	known += last
+	p.offsets[count] = uint16(known)
+	end := offset + known
 	size := end + padding
 	if size > len(data) {
 		return 0, ErrInvalidPacket
@@ -93,16 +97,13 @@ func (p *Packet) Parse(data []byte, selfDelimited bool) (int, error) {
 	p.TOC = toc
 	p.FrameCount = count
 	p.Size = size - sizeBytes
-	p.Padding = data[end:size]
-	p.frames = data[offset:end]
+	p.Padding = data[end:size:size]
+	p.frames = data[offset:end:end]
 	return size, nil
 }
 
 // Frame returns the coded data of frame i.
 func (p *Packet) Frame(i int) []byte {
-	start := 0
-	for _, size := range p.sizes[:i] {
-		start += int(size)
-	}
-	return p.frames[start : start+int(p.sizes[i])]
+	start, end := p.offsets[i], p.offsets[i+1]
+	return p.frames[start:end:end]
 }

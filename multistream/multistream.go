@@ -44,7 +44,7 @@ func (d *Decoder) maxFrameSize() int {
 }
 
 // prepare validates one decode request and returns the samples per channel it
-// produces. For a packet it also splits data into d.packets. It runs
+// produces. For a packet it also records the stream boundaries. It runs
 // before any stream state advances.
 func (d *Decoder) prepare(data []byte, frameSize int) (int, error) {
 	if frameSize <= 0 {
@@ -64,7 +64,7 @@ func (d *Decoder) prepare(data []byte, frameSize int) (int, error) {
 		return frameSize, nil
 	}
 
-	duration, err := splitMultistreamPacket(d.packets, data, d.streams, int(d.sampleRate))
+	duration, err := splitMultistreamPacket(d.packetOffsets, data, d.streams, int(d.sampleRate))
 	if err != nil {
 		return 0, err
 	}
@@ -80,12 +80,13 @@ func (d *Decoder) prepare(data []byte, frameSize int) (int, error) {
 // stream, so all of them decode into one scratch. buf holds routeSamples samples
 // of two channels in formats that convert, and is nil otherwise. Errors are
 // returned unwrapped, so that rejecting a corrupt packet does not allocate.
-func decodeStreams[T pcmSample](d *Decoder, lost bool, frameSize int, buf, out []T, format *pcmFormat[T]) error {
+func decodeStreams[T pcmSample](d *Decoder, data []byte, frameSize int, buf, out []T, format *pcmFormat[T]) error {
 	clear(out)
 	for i := range d.decoders {
 		var packet []byte
-		if !lost {
-			packet = d.packets[i]
+		if len(data) != 0 {
+			start, end := d.packetOffsets[i], d.packetOffsets[i+1]
+			packet = data[start:end:end]
 		}
 		n, err := format.decode(&d.decoders[i], packet, i < len(d.decoders)-1, frameSize)
 		if err == nil && n != frameSize {
@@ -166,7 +167,7 @@ func (d *Decoder) DecodeToFloat32(data []byte, frameSize int) ([]float32, error)
 		return nil, err
 	}
 	output := make([]float32, n*d.outputChannels)
-	if err := decodeStreams(d, len(data) == 0, n, nil, output, &float32Format); err != nil {
+	if err := decodeStreams(d, data, n, nil, output, &float32Format); err != nil {
 		return nil, err
 	}
 	return output, nil
@@ -191,7 +192,7 @@ func (d *Decoder) DecodeToInt16(data []byte, frameSize int) ([]int16, error) {
 		return nil, err
 	}
 	output := make([]int16, n*d.outputChannels)
-	if err := decodeStreams(d, len(data) == 0, n, d.int16PCM[:], output, &int16Format); err != nil {
+	if err := decodeStreams(d, data, n, d.int16PCM[:], output, &int16Format); err != nil {
 		return nil, err
 	}
 	return output, nil
@@ -208,7 +209,7 @@ func (d *Decoder) DecodeToInt24(data []byte, frameSize int) ([]int32, error) {
 		return nil, err
 	}
 	output := make([]int32, n*d.outputChannels)
-	if err := decodeStreams(d, len(data) == 0, n, d.int24PCM[:], output, &int24Format); err != nil {
+	if err := decodeStreams(d, data, n, d.int24PCM[:], output, &int24Format); err != nil {
 		return nil, err
 	}
 	return output, nil
@@ -234,7 +235,7 @@ func decodeInto[T pcmSample](d *Decoder, data []byte, buf, output []T, frameSize
 	if len(output) < needed {
 		return 0, ErrBufferTooSmall
 	}
-	if err := decodeStreams(d, len(data) == 0, n, buf, output[:needed], format); err != nil {
+	if err := decodeStreams(d, data, n, buf, output[:needed], format); err != nil {
 		return 0, err
 	}
 	return n, nil

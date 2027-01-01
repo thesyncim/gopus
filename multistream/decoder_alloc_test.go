@@ -81,7 +81,7 @@ func requireZeroAllocDecode[T pcmSample](t *testing.T, buf []T, format *pcmForma
 		for i, s := range steps {
 			n, err := dec.prepare(s.data, s.frameSize)
 			if err == nil {
-				err = decodeStreams(dec, len(s.data) == 0, n, buf, out[:n*3], format)
+				err = decodeStreams(dec, s.data, n, buf, out[:n*3], format)
 			}
 			if (err != nil) != s.rejected {
 				t.Fatalf("step %d (%d bytes, frame size %d): %v", i, len(s.data), s.frameSize, err)

@@ -638,6 +638,7 @@ func FuzzProjectionDemixingMatrix(f *testing.F) {
 func FuzzMultistreamPacketParse(f *testing.F) {
 	f.Add(surroundSeedPacket(f, 6), uint8(4)) // 5.1 -> 4 streams
 	f.Add(surroundSeedPacket(f, 2), uint8(1))
+	f.Add([]byte{0xf8, 1, 0x11, 0xf8, 0x22}, uint8(2))
 	f.Add([]byte(nil), uint8(1))
 	f.Add([]byte{0x00}, uint8(0))
 	f.Add([]byte{0xff, 0xff, 0xff, 0xff}, uint8(3))
@@ -650,7 +651,27 @@ func FuzzMultistreamPacketParse(f *testing.F) {
 		}()
 		// Cap the stream count: each parsed stream is a slice header, so a huge
 		// count just bloats the result without exercising new logic.
-		streams := int(streamsByte%16) + 1
+		const maxStreams = 16
+		streams := 1 + (int(streamsByte)+maxStreams-1)%maxStreams
+
+		// Exercise the decoder's in-place boundaries even when the input is
+		// malformed. Each accepted slice must parse independently and end
+		// exactly at the start of the next stream.
+		var offsets [maxStreams + 1]int
+		duration, splitErr := splitMultistreamPacket(offsets[:], data, streams, 48000)
+		if splitErr == nil {
+			if offsets[0] != 0 || offsets[streams] != len(data) {
+				t.Fatalf("packet boundaries %v do not cover %d bytes", offsets[:streams+1], len(data))
+			}
+			for i := range streams {
+				part := data[offsets[i]:offsets[i+1]]
+				var packet opuspacket.Packet
+				n, err := packet.Parse(part, i < streams-1)
+				if err != nil || n != len(part) || packet.TOC.FrameSize*packet.FrameCount != duration {
+					t.Fatalf("stream %d of %d: consumed %d of %d bytes, duration %d, error %v", i, streams, n, len(part), duration, err)
+				}
+			}
+		}
 
 		packets, err := parseMultistreamPacket(data, streams)
 		if err == nil {

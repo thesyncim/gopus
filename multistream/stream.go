@@ -23,36 +23,39 @@ var (
 
 // splitMultistreamPacket validates the packets of all streams, checks that they
 // share one legal duration (at most 120 ms), and returns that duration in samples
-// per channel at sampleRate. Unless packets is nil, it receives the packet of
-// each stream. They alias data, and all but the last are self-delimited.
-func splitMultistreamPacket(packets [][]byte, data []byte, numStreams, sampleRate int) (int, error) {
+// per channel at sampleRate. When supplied, offsets holds numStreams+1 slice
+// indexes so the decoder can locate each packet without saving the input.
+func splitMultistreamPacket(offsets []int, data []byte, numStreams, sampleRate int) (int, error) {
 	if numStreams < 1 || numStreams > 255 {
 		return 0, ErrInvalidStreamCount
 	}
-	duration := 0
+	offset, duration := 0, 0
 	var packet opuspacket.Packet
 	for i := range numStreams {
-		if len(data) == 0 {
+		if offset == len(data) {
 			return 0, ErrPacketTooShort
 		}
 		selfDelimited := i < numStreams-1
-		size, err := packet.Parse(data, selfDelimited)
+		size, err := packet.Parse(data[offset:], selfDelimited)
 		if err != nil {
 			return 0, framingError(err, selfDelimited)
 		}
-		streamDuration := opuspacket.SamplesPerFrame(data[0], sampleRate) * packet.FrameCount
+		streamDuration := opuspacket.SamplesPerFrame(data[offset], sampleRate) * packet.FrameCount
 		if i == 0 {
 			duration = streamDuration
 		} else if streamDuration != duration {
 			return 0, ErrDurationMismatch
 		}
-		if packets != nil {
-			packets[i] = data[:size]
+		if offsets != nil {
+			offsets[i] = offset
 		}
-		data = data[size:]
+		offset += size
 	}
 	if duration*25 > sampleRate*3 {
 		return 0, ErrInvalidPacket
+	}
+	if offsets != nil {
+		offsets[numStreams] = offset
 	}
 	return duration, nil
 }

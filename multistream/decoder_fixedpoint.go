@@ -45,7 +45,7 @@ func (d *Decoder) decodeRes(data []byte, frameSize int) ([]int32, bool, error) {
 		d.fixedOutput = make([]int32, needed)
 	}
 	d.fixedOutput = d.fixedOutput[:needed]
-	if err := decodeStreams(d, len(data) == 0, n, d.int24PCM[:], d.fixedOutput, &int24Format); err != nil {
+	if err := decodeStreams(d, data, n, d.int24PCM[:], d.fixedOutput, &int24Format); err != nil {
 		return nil, false, err
 	}
 	return d.fixedOutput, true, nil
