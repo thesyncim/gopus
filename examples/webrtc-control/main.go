@@ -119,7 +119,7 @@ func handleOffer(w http.ResponseWriter, r *http.Request) {
 		_ = pc.Close()
 	}()
 
-	track, err := webrtc.NewTrackLocalStaticSample(
+	track, err := webrtc.NewTrackLocalStaticRTP(
 		webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeOpus},
 		"audio", "gopus-control",
 	)
