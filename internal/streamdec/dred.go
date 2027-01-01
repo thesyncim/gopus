@@ -4,6 +4,7 @@ package streamdec
 
 import (
 	"github.com/thesyncim/gopus/internal/dnnblob"
+	"github.com/thesyncim/gopus/internal/dnnmodels"
 	internaldred "github.com/thesyncim/gopus/internal/dred"
 	"github.com/thesyncim/gopus/internal/dred/rdovae"
 	"github.com/thesyncim/gopus/internal/lpcnetplc"
@@ -369,39 +370,26 @@ func (d *Decoder) dredRuntimeSampleRate() int {
 	return int(d.sampleRate)
 }
 
-// ValidateOSCEModels reports whether the OSCE model families blob carries load in
-// this build. Builds without gopus_osce accept any blob.
-func ValidateOSCEModels(blob *dnnblob.Blob) error {
-	models := blob.DecoderModels()
-	if err := validateOSCEBWEModel(blob, models.OSCEBWE); err != nil {
-		return err
-	}
-	return validateOSCELACEModel(blob, models.OSCE)
-}
-
 // SetDNNBlob mirrors the main libopus decoder OPUS_SET_DNN_BLOB surface.
 func (d *Decoder) SetDNNBlob(blob *dnnblob.Blob) error {
+	if blob == nil {
+		return d.SetDNNModels(nil)
+	}
+	bundle, err := dnnmodels.BindDecoderBlob(blob)
+	if err != nil {
+		return err
+	}
+	return d.SetDNNModels(bundle)
+}
+
+// SetDNNModels binds pre-parsed, immutable neural model views from bundle onto
+// d without copying or re-parsing weights. A nil bundle clears every binding.
+func (d *Decoder) SetDNNModels(bundle *dnnmodels.Bundle) error {
+	var blob *dnnblob.Blob
 	var models dnnblob.DecoderModelState
-	if blob != nil {
-		models = blob.DecoderModels()
-		if models.PitchDNN {
-			if _, err := lpcnetplc.LoadPitchDNNModel(blob); err != nil {
-				return err
-			}
-		}
-		if models.PLC {
-			if _, err := lpcnetplc.LoadModel(blob); err != nil {
-				return err
-			}
-		}
-		if models.FARGAN {
-			if _, err := lpcnetplc.LoadFARGANModel(blob); err != nil {
-				return err
-			}
-		}
-		if err := ValidateOSCEModels(blob); err != nil {
-			return err
-		}
+	if bundle != nil {
+		blob = bundle.Blob
+		models = bundle.DecoderModels
 	}
 
 	d.DNNBlob = blob
@@ -415,17 +403,7 @@ func (d *Decoder) SetDNNBlob(blob *dnnblob.Blob) error {
 		d.clearDREDSILKRawHistory()
 	}
 	d.SetOSCEModelState(models)
-	// Bind the extra-control OSCE BWE model when its weights are present. The
-	// helper is a no-op outside of `gopus_osce` builds so the
-	// shared DRED path remains untouched.
-	if err := d.bindOSCEBWEModel(blob, models.OSCEBWE); err != nil {
-		return err
-	}
-	// Bind the extra-control OSCE LACE/NoLACE postfilter models when their
-	// weights are present. Same optional-model pattern as bindOSCEBWEModel.
-	if err := d.BindOSCELACEModel(blob, models.OSCE); err != nil {
-		return err
-	}
+	d.bindOSCEPrepared(bundle)
 
 	n := d.DREDNeuralState()
 	if !models.PitchDNN && !models.PLC && !models.FARGAN {
@@ -452,23 +430,17 @@ func (d *Decoder) SetDNNBlob(blob *dnnblob.Blob) error {
 		n = &d.reserveDREDStorage().neural
 	}
 	if models.PitchDNN {
-		if err := n.Analysis.SetModelPreservingState(blob); err != nil {
-			return err
-		}
+		n.Analysis.BindModelPreservingState(bundle.PitchDNN)
 	} else {
 		n.Analysis = lpcnetplc.Analysis{}
 	}
 	if models.PLC {
-		if err := n.Predictor.SetModelPreservingState(blob); err != nil {
-			return err
-		}
+		n.Predictor.BindModelPreservingState(bundle.PLC)
 	} else {
 		n.Predictor = lpcnetplc.Predictor{}
 	}
 	if models.FARGAN {
-		if err := n.FARGAN.SetModelPreservingState(blob); err != nil {
-			return err
-		}
+		n.FARGAN.BindModelPreservingState(bundle.FARGAN)
 	} else {
 		n.FARGAN = lpcnetplc.FARGAN{}
 	}

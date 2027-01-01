@@ -54,7 +54,7 @@ type farganConditionerScratch struct {
 	convIn   [FARGANCondDense1Size]float32
 	fdense2  [FARGANCondConv1OutSize]float32
 	convTemp [FARGANCondConv1Inputs]float32
-	quant    [FARGANCondConv1Inputs]int16
+	quant    [FARGANCondConv1Inputs]int8
 	quantSU  [FARGANCondConv1Inputs]uint8
 }
 

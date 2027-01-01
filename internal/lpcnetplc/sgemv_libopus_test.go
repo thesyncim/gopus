@@ -78,7 +78,7 @@ func TestCGEMV8x4MatchesLibopusNEONOracle(t *testing.T) {
 				t.Fatalf("Float32ViewFromBytes(scale) error: %v", err)
 			}
 			got := make([]float32, tc.rows)
-			quant := make([]int16, tc.cols)
+			quant := make([]int8, tc.cols)
 			cgemv8x4(got, weightView, scaleView, tc.rows, tc.cols, x, quant)
 			for i := range got {
 				if math.Float32bits(got[i]) != math.Float32bits(want[i]) {

@@ -13,9 +13,6 @@ const (
 
 const maxInputs = 2048
 
-// Match the DNN kernels in the instruction-paired libopus DRED build.
-const useArm64DNNVectorKernels = rdovaeNEONEnabled
-
 // useX86DNNVectorKernels selects libopus's AVX2/FMA compute_linear, whose
 // dnn/vec_avx.h kernels quantize integer-matrix inputs to unsigned bytes and
 // pair them with the USE_SU_BIAS biases.
@@ -257,9 +254,7 @@ func computeLinear(layer *LinearLayer, out, in []float32, scratch *runtimeScratc
 	}
 
 	if !bias.Empty() {
-		for i := range n {
-			out[i] += bias.At(i)
-		}
+		dnnmath.AddBias(out, bias, n)
 	}
 }
 
@@ -268,33 +263,11 @@ func sgemv(out []float32, weights FloatTensor, rows, cols, colStride int, x []fl
 		dnnmath.SGEMVX86(out, weights, rows, cols, colStride, x)
 		return
 	}
-	if useArm64DNNVectorKernels {
-		sgemvFused(out, weights, rows, cols, colStride, x)
+	if dnnmath.ARM64VectorKernels {
+		dnnmath.SGEMVFusedNEON(out, weights, rows, cols, colStride, x)
 		return
 	}
-	sgemvSplit(out, weights, rows, cols, colStride, x)
-}
-
-func sgemvFused(out []float32, weights FloatTensor, rows, cols, colStride int, x []float32) {
-	clear(out[:rows])
-	for i := range rows {
-		var sum float32
-		for j := range cols {
-			sum = fma32(weights.At(j*colStride+i), x[j], sum)
-		}
-		out[i] = sum
-	}
-}
-
-func sgemvSplit(out []float32, weights FloatTensor, rows, cols, colStride int, x []float32) {
-	clear(out[:rows])
-	for i := range rows {
-		var sum float32
-		for j := range cols {
-			sum += weights.At(j*colStride+i) * x[j]
-		}
-		out[i] = sum
-	}
+	dnnmath.SGEMVFusedScalar(out, weights, rows, cols, colStride, x)
 }
 
 func sparseSGEMV(out []float32, weights FloatTensor, idx IntTensor, x []float32) {
@@ -303,30 +276,11 @@ func sparseSGEMV(out []float32, weights FloatTensor, idx IntTensor, x []float32)
 		dnnmath.SparseSGEMV8x4X86(out, weights, idx, rows, x)
 		return
 	}
-	clear(out)
-	wOffset := 0
-	idxPos := 0
-	for row := 0; row < rows; row += 8 {
-		colBlocks := int(idx.At(idxPos))
-		idxPos++
-		y := out[row : row+8]
-		for range colBlocks {
-			pos := int(idx.At(idxPos))
-			idxPos++
-			x0 := x[pos]
-			x1 := x[pos+1]
-			x2 := x[pos+2]
-			x3 := x[pos+3]
-			for k := range 8 {
-				base := wOffset + k
-				y[k] = fma32(weights.At(base), x0, y[k])
-				y[k] = fma32(weights.At(base+8), x1, y[k])
-				y[k] = fma32(weights.At(base+16), x2, y[k])
-				y[k] = fma32(weights.At(base+24), x3, y[k])
-			}
-			wOffset += SparseBlockSize
-		}
+	if dnnmath.ARM64VectorKernels {
+		dnnmath.SparseSGEMV8x4NEON(out, weights, idx, rows, x)
+		return
 	}
+	dnnmath.SparseSGEMV8x4Scalar(out, weights, idx, rows, x)
 }
 
 func cgemv8x4(out []float32, weights Int8Tensor, scale FloatTensor, rows, cols int, x []float32, scratch *runtimeScratch) {
@@ -334,62 +288,15 @@ func cgemv8x4(out []float32, weights Int8Tensor, scale FloatTensor, rows, cols i
 		dnnmath.CGEMV8x4X86(out, weights, scale, rows, cols, x, scratch.quantSU[:cols])
 		return
 	}
+	if dnnmath.ARM64VectorKernels {
+		dnnmath.CGEMV8x4NEON(out, weights, scale, rows, cols, x, scratch.quantSU[:cols])
+		return
+	}
 	q := scratch.quant[:cols]
 	for i := range cols {
 		q[i] = quantizeInput(x[i])
 	}
-	if useArm64DNNVectorKernels {
-		for row := 0; row < rows; row += 8 {
-			var acc0, acc1, acc2, acc3, acc4, acc5, acc6, acc7 int
-			wOffset := row * cols
-			for col := 0; col < cols; col += 4 {
-				x0 := int(q[col])
-				x1 := int(q[col+1])
-				x2 := int(q[col+2])
-				x3 := int(q[col+3])
-				acc0 += int(weights.At(wOffset+0))*x0 + int(weights.At(wOffset+1))*x1 + int(weights.At(wOffset+2))*x2 + int(weights.At(wOffset+3))*x3
-				acc1 += int(weights.At(wOffset+4))*x0 + int(weights.At(wOffset+5))*x1 + int(weights.At(wOffset+6))*x2 + int(weights.At(wOffset+7))*x3
-				acc2 += int(weights.At(wOffset+8))*x0 + int(weights.At(wOffset+9))*x1 + int(weights.At(wOffset+10))*x2 + int(weights.At(wOffset+11))*x3
-				acc3 += int(weights.At(wOffset+12))*x0 + int(weights.At(wOffset+13))*x1 + int(weights.At(wOffset+14))*x2 + int(weights.At(wOffset+15))*x3
-				acc4 += int(weights.At(wOffset+16))*x0 + int(weights.At(wOffset+17))*x1 + int(weights.At(wOffset+18))*x2 + int(weights.At(wOffset+19))*x3
-				acc5 += int(weights.At(wOffset+20))*x0 + int(weights.At(wOffset+21))*x1 + int(weights.At(wOffset+22))*x2 + int(weights.At(wOffset+23))*x3
-				acc6 += int(weights.At(wOffset+24))*x0 + int(weights.At(wOffset+25))*x1 + int(weights.At(wOffset+26))*x2 + int(weights.At(wOffset+27))*x3
-				acc7 += int(weights.At(wOffset+28))*x0 + int(weights.At(wOffset+29))*x1 + int(weights.At(wOffset+30))*x2 + int(weights.At(wOffset+31))*x3
-				wOffset += SparseBlockSize
-			}
-			out[row+0] = float32(acc0) * scale.At(row+0)
-			out[row+1] = float32(acc1) * scale.At(row+1)
-			out[row+2] = float32(acc2) * scale.At(row+2)
-			out[row+3] = float32(acc3) * scale.At(row+3)
-			out[row+4] = float32(acc4) * scale.At(row+4)
-			out[row+5] = float32(acc5) * scale.At(row+5)
-			out[row+6] = float32(acc6) * scale.At(row+6)
-			out[row+7] = float32(acc7) * scale.At(row+7)
-		}
-		return
-	}
-	clear(out[:rows])
-	wOffset := 0
-	for row := 0; row < rows; row += 8 {
-		y := out[row : row+8]
-		for col := 0; col < cols; col += 4 {
-			x0 := int(q[col])
-			x1 := int(q[col+1])
-			x2 := int(q[col+2])
-			x3 := int(q[col+3])
-			for k := range 8 {
-				base := wOffset + k*4
-				y[k] += float32(int(weights.At(base))*x0 +
-					int(weights.At(base+1))*x1 +
-					int(weights.At(base+2))*x2 +
-					int(weights.At(base+3))*x3)
-			}
-			wOffset += SparseBlockSize
-		}
-		for k := range 8 {
-			y[k] *= scale.At(row + k)
-		}
-	}
+	dnnmath.CGEMV8x4FloatAccumScalar(out, weights, scale, rows, cols, q)
 }
 
 func sparseCGEMV8x4(out []float32, weights Int8Tensor, idx IntTensor, scale FloatTensor, rows, cols int, x []float32, scratch *runtimeScratch) {
@@ -397,72 +304,15 @@ func sparseCGEMV8x4(out []float32, weights Int8Tensor, idx IntTensor, scale Floa
 		dnnmath.SparseCGEMV8x4X86(out, weights, idx, scale, rows, cols, x, scratch.quantSU[:cols])
 		return
 	}
+	if dnnmath.ARM64VectorKernels {
+		dnnmath.SparseCGEMV8x4NEON(out, weights, idx, scale, rows, cols, x, scratch.quantSU[:cols])
+		return
+	}
 	q := scratch.quant[:cols]
 	for i := range x {
 		q[i] = quantizeInput(x[i])
 	}
-	if useArm64DNNVectorKernels {
-		wOffset := 0
-		idxPos := 0
-		for row := 0; row < rows; row += 8 {
-			var acc0, acc1, acc2, acc3, acc4, acc5, acc6, acc7 int
-			colBlocks := int(idx.At(idxPos))
-			idxPos++
-			for range colBlocks {
-				pos := int(idx.At(idxPos))
-				idxPos++
-				x0 := int(q[pos])
-				x1 := int(q[pos+1])
-				x2 := int(q[pos+2])
-				x3 := int(q[pos+3])
-				acc0 += int(weights.At(wOffset+0))*x0 + int(weights.At(wOffset+1))*x1 + int(weights.At(wOffset+2))*x2 + int(weights.At(wOffset+3))*x3
-				acc1 += int(weights.At(wOffset+4))*x0 + int(weights.At(wOffset+5))*x1 + int(weights.At(wOffset+6))*x2 + int(weights.At(wOffset+7))*x3
-				acc2 += int(weights.At(wOffset+8))*x0 + int(weights.At(wOffset+9))*x1 + int(weights.At(wOffset+10))*x2 + int(weights.At(wOffset+11))*x3
-				acc3 += int(weights.At(wOffset+12))*x0 + int(weights.At(wOffset+13))*x1 + int(weights.At(wOffset+14))*x2 + int(weights.At(wOffset+15))*x3
-				acc4 += int(weights.At(wOffset+16))*x0 + int(weights.At(wOffset+17))*x1 + int(weights.At(wOffset+18))*x2 + int(weights.At(wOffset+19))*x3
-				acc5 += int(weights.At(wOffset+20))*x0 + int(weights.At(wOffset+21))*x1 + int(weights.At(wOffset+22))*x2 + int(weights.At(wOffset+23))*x3
-				acc6 += int(weights.At(wOffset+24))*x0 + int(weights.At(wOffset+25))*x1 + int(weights.At(wOffset+26))*x2 + int(weights.At(wOffset+27))*x3
-				acc7 += int(weights.At(wOffset+28))*x0 + int(weights.At(wOffset+29))*x1 + int(weights.At(wOffset+30))*x2 + int(weights.At(wOffset+31))*x3
-				wOffset += SparseBlockSize
-			}
-			out[row+0] = float32(acc0) * scale.At(row+0)
-			out[row+1] = float32(acc1) * scale.At(row+1)
-			out[row+2] = float32(acc2) * scale.At(row+2)
-			out[row+3] = float32(acc3) * scale.At(row+3)
-			out[row+4] = float32(acc4) * scale.At(row+4)
-			out[row+5] = float32(acc5) * scale.At(row+5)
-			out[row+6] = float32(acc6) * scale.At(row+6)
-			out[row+7] = float32(acc7) * scale.At(row+7)
-		}
-		return
-	}
-	clear(out[:rows])
-	wOffset := 0
-	idxPos := 0
-	for row := 0; row < rows; row += 8 {
-		colBlocks := int(idx.At(idxPos))
-		idxPos++
-		y := out[row : row+8]
-		for range colBlocks {
-			pos := int(idx.At(idxPos))
-			idxPos++
-			x0 := int(q[pos])
-			x1 := int(q[pos+1])
-			x2 := int(q[pos+2])
-			x3 := int(q[pos+3])
-			for k := range 8 {
-				base := wOffset + k*4
-				y[k] += float32(int(weights.At(base))*x0 +
-					int(weights.At(base+1))*x1 +
-					int(weights.At(base+2))*x2 +
-					int(weights.At(base+3))*x3)
-			}
-			wOffset += SparseBlockSize
-		}
-		for k := range 8 {
-			y[k] *= scale.At(row + k)
-		}
-	}
+	dnnmath.SparseCGEMV8x4FloatAccumScalar(out, weights, idx, scale, rows, cols, q)
 }
 
 func computeActivation(output, input []float32, n, activation int) {
@@ -480,9 +330,6 @@ func computeActivation(output, input []float32, n, activation int) {
 }
 
 func quantizeInput(x float32) int8 {
-	if useArm64DNNVectorKernels {
-		return dnnmath.Cgemv8x4QuantizeInput(x)
-	}
 	return dnnmath.Cgemv8x4QuantizeInputScalar(x)
 }
 

@@ -4,12 +4,13 @@ package gopus
 
 import (
 	"errors"
-	"github.com/thesyncim/gopus/internal/opuspacket"
-	"github.com/thesyncim/gopus/internal/streamdec"
 
 	"github.com/thesyncim/gopus/internal/dnnblob"
+	"github.com/thesyncim/gopus/internal/dnnmodels"
 	internaldred "github.com/thesyncim/gopus/internal/dred"
 	"github.com/thesyncim/gopus/internal/dred/rdovae"
+	"github.com/thesyncim/gopus/internal/opuspacket"
+	"github.com/thesyncim/gopus/internal/streamdec"
 )
 
 // ErrDREDModelNotLoaded reports that the tag-gated standalone DRED
@@ -79,22 +80,27 @@ func (d *DREDDecoder) SetDNNBlob(data []byte) error {
 	if d == nil {
 		return ErrInvalidArgument
 	}
-	if data == nil {
-		return ErrInvalidArgument
-	}
-	blob, err := dnnblob.Clone(data)
+	bundle, err := dnnmodels.LoadDREDDecoder(data)
 	if err != nil {
 		return ErrInvalidArgument
 	}
-	if err := blob.ValidateDREDDecoderControl(); err != nil {
+	d.dnnBlob = bundle.Blob
+	d.model = bundle.DREDDecoder
+	d.modelLoaded = true
+	d.processor = rdovae.Processor{}
+	return nil
+}
+
+// SetSharedDNNBlob binds a pre-validated, immutable DNNBlob loaded via
+// LoadDNNBlob without copying or re-parsing weights. A nil blob or a blob
+// missing the standalone DRED decoder model family returns ErrInvalidArgument
+// and leaves any currently loaded model unchanged.
+func (d *DREDDecoder) SetSharedDNNBlob(blob *DNNBlob) error {
+	if d == nil || blob == nil || blob.bundle.ValidateDREDDecoder() != nil {
 		return ErrInvalidArgument
 	}
-	model, err := rdovae.LoadDecoder(blob)
-	if err != nil {
-		return ErrInvalidArgument
-	}
-	d.dnnBlob = blob
-	d.model = model
+	d.dnnBlob = blob.bundle.Blob
+	d.model = blob.bundle.DREDDecoder
 	d.modelLoaded = true
 	d.processor = rdovae.Processor{}
 	return nil

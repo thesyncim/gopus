@@ -14,7 +14,6 @@ import (
 	"github.com/pion/interceptor"
 	"github.com/pion/rtp"
 	"github.com/pion/webrtc/v4"
-	"github.com/pion/webrtc/v4/pkg/media"
 	"github.com/thesyncim/gopus"
 )
 
@@ -35,7 +34,7 @@ type pipeline struct {
 
 	gen *signalGenerator
 
-	track       *webrtc.TrackLocalStaticSample
+	track       *webrtc.TrackLocalStaticRTP
 	dataChannel *webrtc.DataChannel
 
 	// Current encoder params (protected by mu).
@@ -105,6 +104,26 @@ type incomingRTPState struct {
 	initialized       bool
 }
 
+type outgoingRTPState struct {
+	sequence  uint16
+	timestamp uint32
+}
+
+// Each Opus packet consumes one sequence number and its own duration, even
+// when simulated loss drops it just before transmission. Pion sets the
+// negotiated payload type and SSRC on write.
+func (s *outgoingRTPState) nextHeader(frameSize int) rtp.Header {
+	header := rtp.Header{
+		Version:        2,
+		Marker:         true,
+		SequenceNumber: s.sequence,
+		Timestamp:      s.timestamp,
+	}
+	s.sequence++
+	s.timestamp += uint32(frameSize)
+	return header
+}
+
 func drainLoopbackQueue(ch <-chan []float32) {
 	for {
 		select {
@@ -115,7 +134,7 @@ func drainLoopbackQueue(ch <-chan []float32) {
 	}
 }
 
-func newPipeline(track *webrtc.TrackLocalStaticSample) (*pipeline, error) {
+func newPipeline(track *webrtc.TrackLocalStaticRTP) (*pipeline, error) {
 	channels := 2
 	frameSize := 960
 	app := gopus.ApplicationAudio
@@ -188,6 +207,7 @@ func (p *pipeline) encodeLoop() {
 
 	pcm := make([]float32, frameSize*channels)
 	packet := make([]byte, 4000)
+	outgoing := outgoingRTPState{sequence: uint16(rand.Uint32()), timestamp: rand.Uint32()}
 	frameNum := 0
 	var loopbackPCM pcmFIFO
 	var loopbackGeneration uint64
@@ -268,12 +288,8 @@ func (p *pipeline) encodeLoop() {
 			continue
 		}
 
-		dur := time.Duration(float64(frameSize) / float64(sampleRate) * float64(time.Second))
-		// Advance RTP sequence and timestamp for a simulated drop without sending payload.
+		header := outgoing.nextHeader(frameSize)
 		if curSimLoss > 0 && rand.IntN(100) < curSimLoss {
-			if err := p.track.WriteSample(media.Sample{Duration: dur, PrevDroppedPackets: 1}); err != nil {
-				log.Printf("advance dropped sample: %v", err)
-			}
 			continue
 		}
 
@@ -285,11 +301,8 @@ func (p *pipeline) encodeLoop() {
 		p.packetCount++
 		p.mu.Unlock()
 
-		if err := p.track.WriteSample(media.Sample{
-			Data:     packet[:n],
-			Duration: dur,
-		}); err != nil {
-			log.Printf("write sample error: %v", err)
+		if err := p.track.WriteRTP(&rtp.Packet{Header: header, Payload: packet[:n]}); err != nil {
+			log.Printf("write RTP error: %v", err)
 		}
 	}
 }
