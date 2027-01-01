@@ -10,6 +10,23 @@ import (
 
 const incomingTestFrameSamples = 960
 
+func TestOutgoingRTPLossAcrossFrameSizeChangeAndWrap(t *testing.T) {
+	state := outgoingRTPState{sequence: 65534, timestamp: ^uint32(0) - 959}
+	first := state.nextHeader(960)
+	state.nextHeader(120) // dropped
+	state.nextHeader(480) // dropped
+	next := state.nextHeader(240)
+	if first.SequenceNumber != 65534 || first.Timestamp != ^uint32(0)-959 {
+		t.Fatalf("first RTP header = %+v", first)
+	}
+	if next.SequenceNumber != 1 || next.Timestamp != 600 {
+		t.Fatalf("after two drops, sequence and timestamp = (%d, %d), want (1, 600)", next.SequenceNumber, next.Timestamp)
+	}
+	if got := state.nextHeader(960); got.SequenceNumber != 2 || got.Timestamp != 840 {
+		t.Fatalf("after recovery, sequence and timestamp = (%d, %d), want (2, 840)", got.SequenceNumber, got.Timestamp)
+	}
+}
+
 func TestHandleControlMessageRejectsInvalidValuesWithoutChangingState(t *testing.T) {
 	p, err := newPipeline(nil)
 	if err != nil {
