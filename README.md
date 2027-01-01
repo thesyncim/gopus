@@ -18,7 +18,7 @@ Pure-Go implementation of the Opus audio codec (RFC 6716 / RFC 8251) — no cgo,
 Requires **Go 1.27.4** or newer.
 
 ```sh
-go get github.com/thesyncim/gopus@v0.2.11
+go get github.com/thesyncim/gopus@v0.3.0
 ```
 
 ## Quick start
@@ -100,6 +100,8 @@ if err != nil {
 }
 decoded := output[:samples*channels]
 ```
+
+For multistream audio, `multistream.Decoder` reads each stream directly from the packet. Use `DecodeIntoFloat32`, `DecodeIntoInt16`, or `DecodeIntoInt24` to reuse an interleaved output buffer. Each method returns the number of samples per channel, so the decoded audio occupies `output[:samples*channels]`.
 
 ### Packet loss (PLC & FEC)
 
@@ -228,6 +230,8 @@ Optional features mirror libopus configure flags and link **zero code** in defau
 | `gopus_custom_modes` | `--enable-custom-modes` | Opus Custom modes | — |
 | `gopus_fixed_point` | `--enable-fixed-point` | Fixed-point CELT/SILK pipeline (mutually exclusive with DRED/OSCE) | — |
 
+With `gopus_dred` or `gopus_osce`, call `gopus.LoadDNNBlob(data)` once and pass the result to `SetSharedDNNBlob` on each compatible encoder or decoder. The codecs share immutable model weights and keep their own stream state. The default build returns `ErrOptionalExtensionUnavailable` for both calls.
+
 ## Examples
 
 Run from the repository root (`go run ./examples/<name>`, pass `-h` for flags):
@@ -274,7 +278,7 @@ API is pre-v1 (`v0.1.0` is retracted). Each release requires green CI on the tag
 - `test-windows`
 <!-- required-checks:end -->
 
-- Latest release: [v0.2.11](https://github.com/thesyncim/gopus/releases/tag/v0.2.11)
+- Latest release: [v0.3.0](https://github.com/thesyncim/gopus/releases/tag/v0.3.0)
 - Security: [SECURITY.md](SECURITY.md)
 - Contributing: [CONTRIBUTING.md](CONTRIBUTING.md) · [Code of Conduct](CODE_OF_CONDUCT.md)
 - License: [LICENSE](LICENSE)
