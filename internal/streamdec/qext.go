@@ -67,7 +67,7 @@ func (d *Decoder) is96kHz() bool { return d.apiIs96kHz }
 // The top-level sample rate is 96000 so 20 ms CELT frames decode to 1920
 // samples/channel; the CELT decoder runs the native HD96k mode.
 func (d *Decoder) decode96kFloat32(data []byte, pcm []float32) (int, error) {
-	return d.decodePublicFloat32(data, pcm)
+	return d.decodePublicFloat32(data, false, pcm)
 }
 
 // decodeInt1696k decodes at 96 kHz into int16 through the decoder-owned float

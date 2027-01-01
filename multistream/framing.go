@@ -1,9 +1,8 @@
 package multistream
 
-const (
-	maxOpusFrameBytes       = 1275
-	maxOpusPacketDuration48 = 5760
+import "github.com/thesyncim/gopus/internal/opuspacket"
 
+const (
 	// msFrameTmp mirrors libopus opus_multistream_encoder.c MS_FRAME_TMP
 	// (#define MS_FRAME_TMP (6*1275+12)): the size of the per-stream scratch
 	// buffer and the upper clamp applied to each stream's curr_max budget.
@@ -24,7 +23,6 @@ type parsedOpusPacket struct {
 // only valid until the next parseInto on the same scratch; the hot-path callers
 // parse-then-build atomically before reusing it.
 type packetScratch struct {
-	frameSizes      []int
 	frames          [][]byte
 	lengths         []int // build-side frame length scratch
 	extensions      []packetExtensionData
@@ -33,16 +31,8 @@ type packetScratch struct {
 
 // reserve sizes the frame tables for any packet: one holds at most 48 frames.
 func (p *packetScratch) reserve() {
-	p.sizes(maxPacketExtensionFrames)
 	p.frameSlots(maxPacketExtensionFrames)
 	p.lengthSlots(maxPacketExtensionFrames)
-}
-
-func (p *packetScratch) sizes(n int) []int {
-	if cap(p.frameSizes) < n {
-		p.frameSizes = make([]int, n)
-	}
-	return p.frameSizes[:n]
 }
 
 func (p *packetScratch) frameSlots(n int) [][]byte {
@@ -59,263 +49,38 @@ func (p *packetScratch) lengthSlots(n int) []int {
 	return p.lengths[:n]
 }
 
-// parseOpusPacket parses one Opus packet from data.
-// If selfDelimited is true, data may contain trailing bytes for subsequent
-// packets and this function consumes exactly one self-delimited packet.
-func parseOpusPacket(data []byte, selfDelimited bool) (parsedOpusPacket, error) {
-	return parseOpusPacketInto(nil, data, selfDelimited)
+// parseOpusPacketInto parses one Opus packet from data into scratch, or into new
+// buffers when scratch is nil. If selfDelimited is true, data may contain
+// trailing bytes for subsequent packets and this function consumes exactly one
+// self-delimited packet.
+func parseOpusPacketInto(scratch *packetScratch, data []byte, selfDelimited bool) (parsedOpusPacket, error) {
+	var packet opuspacket.Packet
+	size, err := packet.Parse(data, selfDelimited)
+	if err != nil {
+		return parsedOpusPacket{}, framingError(err, selfDelimited)
+	}
+	if scratch == nil {
+		scratch = new(packetScratch)
+	}
+	frames := scratch.frameSlots(packet.FrameCount)
+	for i := range frames {
+		frames[i] = packet.Frame(i)
+	}
+	return parsedOpusPacket{
+		tocBase:           data[0] & 0xFC,
+		frames:            frames,
+		padding:           packet.Padding,
+		paddingFrameCount: packet.FrameCount,
+		consumed:          size,
+	}, nil
 }
 
-// parseOpusPacketInto is parseOpusPacket with caller-provided reusable scratch.
-// When scratch is nil it allocates fresh working buffers (the legacy behavior).
-func parseOpusPacketInto(scratch *packetScratch, data []byte, selfDelimited bool) (parsedOpusPacket, error) {
-	if len(data) < 1 {
-		if selfDelimited {
-			return parsedOpusPacket{}, ErrInvalidPacket
-		}
-		return parsedOpusPacket{}, ErrPacketTooShort
+// framingError maps a packet parsing error to this package's error.
+func framingError(err error, selfDelimited bool) error {
+	if !selfDelimited && err == opuspacket.ErrTooShort {
+		return ErrPacketTooShort
 	}
-
-	toc := data[0]
-	code := toc & 0x03
-	offset := 1
-	padding := 0
-	frameCount := 1
-	var frameSizes []int
-	if scratch != nil {
-		frameSizes = scratch.sizes(2)[:0]
-	} else {
-		frameSizes = make([]int, 0, 2)
-	}
-
-	switch code {
-	case 0:
-		frameCount = 1
-		if selfDelimited {
-			length, consumed, err := parseSelfDelimitedLength(data[offset:])
-			if err != nil {
-				return parsedOpusPacket{}, ErrInvalidPacket
-			}
-			offset += consumed
-			frameSizes = append(frameSizes, length)
-		} else {
-			frameLen := len(data) - offset
-			if frameLen > maxOpusFrameBytes {
-				return parsedOpusPacket{}, ErrInvalidPacket
-			}
-			frameSizes = append(frameSizes, frameLen)
-		}
-
-	case 1:
-		frameCount = 2
-		if selfDelimited {
-			length, consumed, err := parseSelfDelimitedLength(data[offset:])
-			if err != nil {
-				return parsedOpusPacket{}, ErrInvalidPacket
-			}
-			offset += consumed
-			frameSizes = append(frameSizes, length, length)
-		} else {
-			frameDataLen := len(data) - offset
-			if frameDataLen < 0 || frameDataLen%2 != 0 {
-				return parsedOpusPacket{}, ErrInvalidPacket
-			}
-			frameLen := frameDataLen / 2
-			if frameLen > maxOpusFrameBytes {
-				return parsedOpusPacket{}, ErrInvalidPacket
-			}
-			frameSizes = append(frameSizes, frameLen, frameLen)
-		}
-
-	case 2:
-		length0, consumed, err := parseSelfDelimitedLength(data[offset:])
-		if err != nil {
-			if selfDelimited {
-				return parsedOpusPacket{}, ErrInvalidPacket
-			}
-			return parsedOpusPacket{}, err
-		}
-		offset += consumed
-
-		var length1 int
-		if selfDelimited {
-			length1, consumed, err = parseSelfDelimitedLength(data[offset:])
-			if err != nil {
-				return parsedOpusPacket{}, ErrInvalidPacket
-			}
-			offset += consumed
-		} else {
-			length1 = len(data) - offset - length0
-		}
-
-		if length0 < 0 || length1 < 0 {
-			return parsedOpusPacket{}, ErrInvalidPacket
-		}
-		if !selfDelimited && length1 > maxOpusFrameBytes {
-			return parsedOpusPacket{}, ErrInvalidPacket
-		}
-		frameCount = 2
-		frameSizes = append(frameSizes, length0, length1)
-
-	case 3:
-		if offset >= len(data) {
-			if selfDelimited {
-				return parsedOpusPacket{}, ErrInvalidPacket
-			}
-			return parsedOpusPacket{}, ErrPacketTooShort
-		}
-
-		frameCountByte := data[offset]
-		offset++
-		vbr := (frameCountByte & 0x80) != 0
-		hasPadding := (frameCountByte & 0x40) != 0
-		frameCount = int(frameCountByte & 0x3F)
-		if frameCount == 0 || frameCount > 48 {
-			return parsedOpusPacket{}, ErrInvalidPacket
-		}
-		if opusSamplesPerFrame48k(toc)*frameCount > maxOpusPacketDuration48 {
-			return parsedOpusPacket{}, ErrInvalidPacket
-		}
-
-		if scratch != nil {
-			frameSizes = scratch.sizes(frameCount)
-		} else {
-			frameSizes = make([]int, frameCount)
-		}
-		if hasPadding {
-			for {
-				if offset >= len(data) {
-					if selfDelimited {
-						return parsedOpusPacket{}, ErrInvalidPacket
-					}
-					return parsedOpusPacket{}, ErrPacketTooShort
-				}
-				padByte := int(data[offset])
-				offset++
-				if padByte == 255 {
-					padding += 254
-					if offset+padding > len(data) {
-						return parsedOpusPacket{}, ErrInvalidPacket
-					}
-				} else {
-					padding += padByte
-					if offset+padding > len(data) {
-						return parsedOpusPacket{}, ErrInvalidPacket
-					}
-					break
-				}
-			}
-		}
-
-		if vbr {
-			totalKnown := 0
-			for i := 0; i < frameCount-1; i++ {
-				frameLen, consumed, err := parseSelfDelimitedLength(data[offset:])
-				if err != nil {
-					if selfDelimited {
-						return parsedOpusPacket{}, ErrInvalidPacket
-					}
-					return parsedOpusPacket{}, err
-				}
-				offset += consumed
-				frameSizes[i] = frameLen
-				totalKnown += frameLen
-			}
-
-			if selfDelimited {
-				lastLen, consumed, err := parseSelfDelimitedLength(data[offset:])
-				if err != nil {
-					return parsedOpusPacket{}, ErrInvalidPacket
-				}
-				offset += consumed
-				frameSizes[frameCount-1] = lastLen
-			} else {
-				lastLen := len(data) - offset - padding - totalKnown
-				if lastLen < 0 {
-					return parsedOpusPacket{}, ErrInvalidPacket
-				}
-				if lastLen > maxOpusFrameBytes {
-					return parsedOpusPacket{}, ErrInvalidPacket
-				}
-				frameSizes[frameCount-1] = lastLen
-			}
-		} else {
-			if selfDelimited {
-				frameLen, consumed, err := parseSelfDelimitedLength(data[offset:])
-				if err != nil {
-					return parsedOpusPacket{}, ErrInvalidPacket
-				}
-				offset += consumed
-				for i := 0; i < frameCount; i++ {
-					frameSizes[i] = frameLen
-				}
-			} else {
-				frameDataLen := len(data) - offset - padding
-				if frameDataLen < 0 || frameDataLen%frameCount != 0 {
-					return parsedOpusPacket{}, ErrInvalidPacket
-				}
-				frameLen := frameDataLen / frameCount
-				if frameLen > maxOpusFrameBytes {
-					return parsedOpusPacket{}, ErrInvalidPacket
-				}
-				for i := 0; i < frameCount; i++ {
-					frameSizes[i] = frameLen
-				}
-			}
-		}
-
-	default:
-		return parsedOpusPacket{}, ErrInvalidPacket
-	}
-
-	frameBytes := 0
-	for _, sz := range frameSizes {
-		if sz < 0 {
-			return parsedOpusPacket{}, ErrInvalidPacket
-		}
-		frameBytes += sz
-	}
-
-	consumed := offset + frameBytes + padding
-	if consumed > len(data) {
-		if selfDelimited {
-			return parsedOpusPacket{}, ErrInvalidPacket
-		}
-		return parsedOpusPacket{}, ErrPacketTooShort
-	}
-	if !selfDelimited && consumed != len(data) {
-		return parsedOpusPacket{}, ErrInvalidPacket
-	}
-
-	var frames [][]byte
-	if scratch != nil {
-		frames = scratch.frameSlots(frameCount)
-	} else {
-		frames = make([][]byte, frameCount)
-	}
-	frameOffset := offset
-	frameEnd := offset + frameBytes
-	for i := 0; i < frameCount; i++ {
-		next := frameOffset + frameSizes[i]
-		if next > frameEnd {
-			return parsedOpusPacket{}, ErrInvalidPacket
-		}
-		frames[i] = data[frameOffset:next]
-		frameOffset = next
-	}
-
-	var rawPadding []byte
-	if padding > 0 {
-		rawPadding = data[frameEnd:consumed]
-	}
-
-	return parsedOpusPacket{
-		tocBase:           toc & 0xFC,
-		frames:            frames,
-		padding:           rawPadding,
-		paddingFrameCount: frameCount,
-		consumed:          consumed,
-	}, nil
+	return ErrInvalidPacket
 }
 
 func frameLengthBytes(length int) int {
@@ -472,10 +237,6 @@ func buildOpusPacketFromFramesInto(scratch *packetScratch, tocBase byte, frames 
 	}
 
 	return offset, nil
-}
-
-func buildOpusPacketFromFramesAndPadding(tocBase byte, frames [][]byte, padding []byte, selfDelimited bool, dst []byte) (int, error) {
-	return buildOpusPacketFromFramesAndPaddingInto(nil, tocBase, frames, padding, selfDelimited, dst)
 }
 
 func buildOpusPacketFromFramesAndPaddingInto(scratch *packetScratch, tocBase byte, frames [][]byte, padding []byte, selfDelimited bool, dst []byte) (int, error) {
@@ -911,34 +672,4 @@ func makeSelfDelimitedPacketInto(scratch *packetScratch, dst, packet []byte) (in
 		return buildOpusPacketFromFramesInto(scratch, parsed.tocBase, parsed.frames, true, dst)
 	}
 	return buildOpusPacketFromFramesAndExtensionsInto(scratch, parsed.tocBase, parsed.frames, extensions, true, dst)
-}
-
-func decodeSelfDelimitedPacket(data []byte) ([]byte, int, error) {
-	parsed, err := parseOpusPacket(data, true)
-	if err != nil {
-		return nil, 0, err
-	}
-
-	dst := make([]byte, parsed.consumed)
-	n, err := buildOpusPacketFromFramesAndPadding(parsed.tocBase, parsed.frames, parsed.padding, false, dst)
-	if err != nil {
-		return nil, 0, err
-	}
-	return dst[:n], parsed.consumed, nil
-}
-
-// decodeSelfDelimitedPacketInto reframes the leading self-delimited packet of
-// data into standard form written to dst (which must hold at least the consumed
-// byte count). It returns the bytes written, the bytes consumed from data, and
-// any error. scratch may be nil for the legacy allocating parser behavior.
-func decodeSelfDelimitedPacketInto(scratch *packetScratch, dst, data []byte) (written, consumed int, err error) {
-	parsed, perr := parseOpusPacketInto(scratch, data, true)
-	if perr != nil {
-		return 0, 0, perr
-	}
-	n, berr := buildOpusPacketFromFramesAndPaddingInto(scratch, parsed.tocBase, parsed.frames, parsed.padding, false, dst)
-	if berr != nil {
-		return 0, 0, berr
-	}
-	return n, parsed.consumed, nil
 }

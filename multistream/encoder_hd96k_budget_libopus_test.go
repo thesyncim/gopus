@@ -183,7 +183,7 @@ func runMultistreamHD96kEncodeCase(t *testing.T, layout multistreamHD96kLayout,
 			t.Fatalf("frame %d packet differs: Go len=%d C len=%d first diff=%d Go=%x C=%x",
 				i, len(gotPacket), len(want[i].packet), firstDiff, gotPacket, want[i].packet)
 		}
-		if samples := getFrameDurationAtRateScratch(&enc.packetParser, gotPacket, 96000); samples != frameSize || samples != want[i].samples {
+		if samples := getFrameDuration(gotPacket) * 2; samples != frameSize || samples != want[i].samples {
 			t.Fatalf("frame %d samples=%d C=%d want=%d", i, samples, want[i].samples, frameSize)
 		}
 		if gotRange := enc.GetFinalRange(); gotRange != want[i].range32 {

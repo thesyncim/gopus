@@ -4,6 +4,7 @@ package streamdec
 
 import (
 	"github.com/thesyncim/gopus/internal/dnnblob"
+	"github.com/thesyncim/gopus/internal/opuspacket"
 )
 
 type decoderDREDFields struct{}
@@ -106,7 +107,7 @@ func (d *Decoder) beginDREDRawMonoFrameCapture(_ Mode) bool { return false }
 
 func (d *Decoder) endDREDRawMonoFrameCapture() {}
 
-func (d *Decoder) maybeCacheDREDPayload(_ []byte) {}
+func (d *Decoder) maybeCacheDREDPayload(*opuspacket.Packet) {}
 
 func (d *Decoder) markDREDConcealed() {}
 

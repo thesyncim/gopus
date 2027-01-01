@@ -11,10 +11,10 @@ import (
 	"github.com/thesyncim/gopus/internal/rangecoding"
 )
 
-func (d *Decoder) decodePublicFloat32(data []byte, pcm []float32) (int, error) {
+func (d *Decoder) decodePublicFloat32(data []byte, selfDelimited bool, pcm []float32) (int, error) {
 	d.beginFixedPacket()
 	defer d.endFixedPacket()
-	n, err := d.decodeFloat32(data, pcm, true)
+	n, err := d.decodeFramedFloat32(data, selfDelimited, pcm, true)
 	if err != nil {
 		return n, err
 	}

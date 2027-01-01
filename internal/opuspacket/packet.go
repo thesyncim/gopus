@@ -195,70 +195,11 @@ func ParseFrameLength(data []byte, offset int) (int, int, error) {
 	return 4*secondByte + firstByte, 2, nil
 }
 
-// ValidateFraming checks the same packet-size constraints as ParsePacket
-// without materializing a FrameSizes slice. DecodeWithFEC only needs to reject
-// malformed framing before it changes decoder state.
+// ValidateFraming reports whether data is a well-formed standard packet.
 func ValidateFraming(data []byte) error {
-	toc, count, err := FrameCount(data)
-	if err != nil {
-		return err
-	}
-	switch toc.FrameCode {
-	case 0:
-		if len(data)-1 > MaxFrameBytes {
-			return ErrInvalidPacket
-		}
-	case 1:
-		frameDataLen := len(data) - 1
-		if frameDataLen%2 != 0 || frameDataLen/2 > MaxFrameBytes {
-			return ErrInvalidPacket
-		}
-	case 2:
-		if len(data) < 2 {
-			return ErrTooShort
-		}
-		first, headerBytes, err := ParseFrameLength(data, 1)
-		if err != nil {
-			return err
-		}
-		last := len(data) - 1 - headerBytes - first
-		if last < 0 || last > MaxFrameBytes {
-			return ErrInvalidPacket
-		}
-	case 3:
-		vbr := data[1]&0x80 != 0
-		hasPadding := data[1]&0x40 != 0
-		offset := 2
-		padding := 0
-		if hasPadding {
-			var err error
-			offset, padding, err = ParseCode3Padding(data, offset)
-			if err != nil {
-				return err
-			}
-		}
-		if vbr {
-			total := 0
-			for range count - 1 {
-				n, bytesRead, err := ParseFrameLength(data, offset)
-				if err != nil {
-					return err
-				}
-				total += n
-				offset += bytesRead
-			}
-			last := len(data) - offset - padding - total
-			if last < 0 || last > MaxFrameBytes {
-				return ErrInvalidPacket
-			}
-		} else {
-			frameDataLen := len(data) - offset - padding
-			if frameDataLen < 0 || frameDataLen%count != 0 || frameDataLen/count > MaxFrameBytes {
-				return ErrInvalidPacket
-			}
-		}
-	}
-	return nil
+	var p Packet
+	_, err := p.Parse(data, false)
+	return err
 }
 
 func SamplesPerFrame(toc byte, sampleRate int) int {

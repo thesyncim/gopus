@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	encpkg "github.com/thesyncim/gopus/internal/encoder"
+	"github.com/thesyncim/gopus/internal/opuspacket"
 	"github.com/thesyncim/gopus/types"
 	"math"
 	"testing"
@@ -726,9 +727,9 @@ func TestWriteSelfDelimitedLength(t *testing.T) {
 			}
 
 			// Verify by decoding
-			decoded, consumed, err := parseSelfDelimitedLength(dst[:n])
+			decoded, consumed, err := opuspacket.ParseFrameLength(dst[:n], 0)
 			if err != nil {
-				t.Errorf("parseSelfDelimitedLength error: %v", err)
+				t.Errorf("ParseFrameLength error: %v", err)
 			}
 			if decoded != tt.length {
 				t.Errorf("round-trip: got %d, want %d", decoded, tt.length)

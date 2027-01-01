@@ -704,21 +704,24 @@ func TestMultistreamDTXSingleGain(t *testing.T) {
 	}
 }
 
+// TestMultistreamMalformedOversizedPacketDoesNotGrowReframeArena checks that the
+// size of a malformed packet does not drive any allocation.
 func TestMultistreamMalformedOversizedPacketDoesNotGrowReframeArena(t *testing.T) {
 	dec, err := NewDecoder(48000, 4, 2, 2, []byte{0, 1, 2, 3})
 	if err != nil {
 		t.Fatalf("NewDecoder: %v", err)
 	}
-	// 4 MB malformed packet (code 0 frame exceeding maxOpusFrameBytes).
+	// 4 MB malformed packet (code 0 frame exceeding opuspacket.MaxFrameBytes).
 	bad := make([]byte, 4*1024*1024)
 	bad[0] = 0xfc
 	out := make([]float32, 960*4)
-	want := dec.reframeArena.Cap()
-	if _, err := dec.DecodeIntoFloat32(bad, out, 960); err == nil {
-		t.Fatal("DecodeIntoFloat32(4MB malformed) succeeded; want error")
-	}
-	if got := dec.reframeArena.Cap(); got != want {
-		t.Fatalf("reframeArena cap = %d after malformed packet, want %d", got, want)
+	allocs := testing.AllocsPerRun(10, func() {
+		if _, err := dec.DecodeIntoFloat32(bad, out, 960); err == nil {
+			t.Fatal("DecodeIntoFloat32(4MB malformed) succeeded; want error")
+		}
+	})
+	if allocs != 0 {
+		t.Fatalf("a malformed packet allocates %v times", allocs)
 	}
 }
 

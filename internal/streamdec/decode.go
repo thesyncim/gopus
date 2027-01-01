@@ -22,10 +22,18 @@ func (d *Decoder) Decode(data []byte, pcm []float32) (int, error) {
 	if d.is96kHz() {
 		return d.decode96kFloat32(data, pcm)
 	}
-	return d.decodePublicFloat32(data, pcm)
+	return d.decodePublicFloat32(data, false, pcm)
 }
 
+// decodeFloat32 is Decode without the soft-clip reset, unless
+// clearSoftClipOnPacket is set.
 func (d *Decoder) decodeFloat32(data []byte, pcm []float32, clearSoftClipOnPacket bool) (int, error) {
+	return d.decodeFramedFloat32(data, false, pcm, clearSoftClipOnPacket)
+}
+
+// decodeFramedFloat32 is decodeFloat32 for a packet in standard or self-delimited
+// framing (the self_delimited argument of opus_decode_native).
+func (d *Decoder) decodeFramedFloat32(data []byte, selfDelimited bool, pcm []float32, clearSoftClipOnPacket bool) (int, error) {
 	channels := int(d.channels)
 	sampleRate := int(d.sampleRate)
 	dredPossible := false
@@ -41,29 +49,22 @@ func (d *Decoder) decodeFloat32(data []byte, pcm []float32, clearSoftClipOnPacke
 		return 0, ErrPacketTooLarge
 	}
 
-	tocValue, frameCount, err := opuspacket.FrameCount(data)
+	toc, frameCount, err := opuspacket.FrameCount(data)
 	if err != nil {
 		return 0, err
 	}
-	toc := &tocValue
-	frameCode := data[0] & 0x03
-	frameSize := toc.FrameSize
-	if toc.Mode == ModeSILK || toc.Mode == ModeCELT || toc.Mode == ModeHybrid {
-		frameSize = opuspacket.SamplesPerFrame(data[0], sampleRate)
-	}
+	frameSize := opuspacket.SamplesPerFrame(data[0], sampleRate)
 	totalSamples := frameSize * frameCount
 	if totalSamples > d.maxPacketSamples {
 		return 0, ErrPacketTooLarge
 	}
-
-	needed := totalSamples * channels
-	if len(pcm) < needed {
-		// libopus parses the complete packet before it checks the output
-		// capacity. Keep malformed framing ahead of ErrBufferTooSmall while
-		// limiting this extra parse to the rejected-buffer path.
-		if err := opuspacket.ValidateFraming(data); err != nil {
-			return 0, err
-		}
+	// opus_decode_native parses the whole packet before it checks the output
+	// capacity and before any decoder state changes.
+	var packet opuspacket.Packet
+	if _, err := packet.Parse(data, selfDelimited); err != nil {
+		return 0, err
+	}
+	if len(pcm) < totalSamples*channels {
 		return 0, ErrBufferTooSmall
 	}
 
@@ -72,49 +73,27 @@ func (d *Decoder) decodeFloat32(data []byte, pcm []float32, clearSoftClipOnPacke
 	}
 
 	if d.beginDREDRawMonoFrameCapture(toc.Mode) {
-		return d.decodePacketFloat32Captured(data, pcm, toc, frameCode, frameSize, totalSamples, dredPossible, clearSoftClipOnPacket)
+		return d.decodePacketFloat32Captured(&packet, pcm, frameSize, dredPossible, clearSoftClipOnPacket)
 	}
-	return d.decodePacketFloat32(data, pcm, toc, frameCode, frameSize, totalSamples, dredPossible, clearSoftClipOnPacket)
+	return d.decodePacketFloat32(&packet, pcm, frameSize, dredPossible, clearSoftClipOnPacket)
 }
 
 // decodePacketFloat32Captured is decodePacketFloat32 inside a DRED raw mono
 // frame capture, which it ends once the packet is decoded. The capture's defer
-// lives here so decodeFloat32 itself carries no defer.
-func (d *Decoder) decodePacketFloat32Captured(data []byte, pcm []float32, toc *opuspacket.TOC, frameCode byte, frameSize, totalSamples int, dredPossible, clearSoftClipOnPacket bool) (int, error) {
+// lives here so decodeFramedFloat32 itself carries no defer.
+func (d *Decoder) decodePacketFloat32Captured(packet *opuspacket.Packet, pcm []float32, frameSize int, dredPossible, clearSoftClipOnPacket bool) (int, error) {
 	defer d.endDREDRawMonoFrameCapture()
-	return d.decodePacketFloat32(data, pcm, toc, frameCode, frameSize, totalSamples, dredPossible, clearSoftClipOnPacket)
+	return d.decodePacketFloat32(packet, pcm, frameSize, dredPossible, clearSoftClipOnPacket)
 }
 
-// decodePacketFloat32 decodes the frames of a validated packet into pcm and
-// updates the per-packet decoder state.
-func (d *Decoder) decodePacketFloat32(data []byte, pcm []float32, toc *opuspacket.TOC, frameCode byte, frameSize, totalSamples int, dredPossible, clearSoftClipOnPacket bool) (int, error) {
+// decodePacketFloat32 decodes the frames of a parsed packet into pcm and updates
+// the per-packet decoder state.
+func (d *Decoder) decodePacketFloat32(packet *opuspacket.Packet, pcm []float32, frameSize int, dredPossible, clearSoftClipOnPacket bool) (int, error) {
 	channels := int(d.channels)
-	if frameCode == 0 {
-		// libopus opus_packet_parse_impl (src/opus.c): non-self-delimited last
-		// frame must not exceed 1275 bytes ("last_size > 1275 → OPUS_INVALID_PACKET").
-		// For code-0 the only frame fills all of data[1:].
-		if len(data)-1 > opuspacket.MaxFrameBytes {
-			return 0, opuspacket.ErrInvalidPacket
-		}
-		_, err := d.DecodeOpusFrameIntoWithQEXT(
-			pcm,
-			data[1:],
-			frameSize,
-			frameSize,
-			toc.Mode,
-			toc.Bandwidth,
-			toc.Stereo,
-			nil,
-		)
-		if err != nil {
-			return 0, err
-		}
-		d.PrevPacketStereo = toc.Stereo
-	} else {
-		_, err := d.decodeMultiFrameFloat32(pcm, data, toc, frameCode, frameSize)
-		if err != nil {
-			return 0, err
-		}
+	toc := &packet.TOC
+	totalSamples := frameSize * packet.FrameCount
+	if err := d.decodePacketFrames(packet, pcm, frameSize); err != nil {
+		return 0, err
 	}
 
 	// OSCE BWE transition bookkeeping: when the current packet does not
@@ -141,13 +120,13 @@ func (d *Decoder) decodePacketFloat32(data []byte, pcm []float32, toc *opuspacke
 	d.LastBandwidth = toc.Bandwidth
 	d.BandwidthKnown = true
 	d.LastPacketMode = toc.Mode
-	d.LastDataLen = int32(len(data))
+	d.LastDataLen = int32(packet.Size)
 
 	d.clearFECState()
 
 	if dredPossible {
 		if d.DREDPayloadScannerActive() {
-			d.maybeCacheDREDPayload(data)
+			d.maybeCacheDREDPayload(packet)
 		}
 		if d.DREDGoodPacketMarkerActive() {
 			if r := d.DREDRecoveryState(); r != nil && d.DREDNeuralModelsLoaded() {
@@ -235,169 +214,28 @@ func (d *Decoder) decodeLossFloat32(pcm []float32, dredPossible bool) (int, erro
 	return frameSize, nil
 }
 
-func (d *Decoder) decodeMultiFrameFloat32(pcm []float32, data []byte, toc *opuspacket.TOC, frameCode byte, frameSize int) (int, error) {
-	channels := int(d.channels)
-	offsetSamples := 0
+// decodePacketFrames decodes the frames of packet one after another into pcm.
+func (d *Decoder) decodePacketFrames(packet *opuspacket.Packet, pcm []float32, frameSize int) error {
+	toc := &packet.TOC
 	var qextPayloads decoderQEXTPayloads
-	decodeFrame := func(frameIndex int, frameData []byte) error {
+	hasQEXT := extsupport.QEXT && len(packet.Padding) != 0 && !d.ignoreExtensions && toc.Mode != ModeSILK
+	if hasQEXT {
+		qextPayloads.collect(packet.Padding, packet.FrameCount, opuspacket.QEXTExtensionID)
+	}
+	for i := range packet.FrameCount {
 		var qextPayload []byte
-		if extsupport.QEXT && !d.ignoreExtensions {
-			qextPayload = qextPayloads.frame(frameIndex)
+		if hasQEXT {
+			qextPayload = qextPayloads.frame(i)
 		}
-		n, err := d.DecodeOpusFrameIntoWithQEXT(
-			pcm[offsetSamples*channels:],
-			frameData,
-			frameSize,
-			frameSize,
-			toc.Mode,
-			toc.Bandwidth,
-			toc.Stereo,
-			qextPayload,
-		)
+		n, err := d.DecodeOpusFrameIntoWithQEXT(pcm, packet.Frame(i), frameSize, frameSize,
+			toc.Mode, toc.Bandwidth, toc.Stereo, qextPayload)
 		if err != nil {
 			return err
 		}
-		offsetSamples += n
+		pcm = pcm[n*int(d.channels):]
 		d.PrevPacketStereo = toc.Stereo
-		return nil
 	}
-
-	switch frameCode {
-	case 1:
-		frameDataLen := len(data) - 1
-		if frameDataLen%2 != 0 {
-			return 0, opuspacket.ErrInvalidPacket
-		}
-		frameLen := frameDataLen / 2
-		// libopus opus_packet_parse_impl (src/opus.c): the implicit (CBR) per-frame
-		// size is not coded, so it can exceed 1275; reject when last_size = len/2
-		// > 1275 ("last_size > 1275 → OPUS_INVALID_PACKET").
-		if frameLen > opuspacket.MaxFrameBytes {
-			return 0, opuspacket.ErrInvalidPacket
-		}
-		offset := 1
-		for i := range 2 {
-			if offset+frameLen > len(data) {
-				return 0, opuspacket.ErrInvalidPacket
-			}
-			if err := decodeFrame(i, data[offset:offset+frameLen]); err != nil {
-				return 0, err
-			}
-			offset += frameLen
-		}
-	case 2:
-		if len(data) < 2 {
-			return 0, opuspacket.ErrTooShort
-		}
-		frame1Len, bytesRead, err := opuspacket.ParseFrameLength(data, 1)
-		if err != nil {
-			return 0, err
-		}
-		headerLen := 1 + bytesRead
-		frame2Len := len(data) - headerLen - frame1Len
-		if frame2Len < 0 {
-			return 0, opuspacket.ErrInvalidPacket
-		}
-		if headerLen+frame1Len > len(data) {
-			return 0, opuspacket.ErrInvalidPacket
-		}
-		// libopus opus_packet_parse_impl (src/opus.c): non-self-delimited last
-		// frame must not exceed 1275 bytes ("last_size > 1275 → OPUS_INVALID_PACKET").
-		// For code-2 the last (second) frame is frame2Len.
-		if frame2Len > opuspacket.MaxFrameBytes {
-			return 0, opuspacket.ErrInvalidPacket
-		}
-		if err := decodeFrame(0, data[headerLen:headerLen+frame1Len]); err != nil {
-			return 0, err
-		}
-		offset := headerLen + frame1Len
-		if offset+frame2Len > len(data) {
-			return 0, opuspacket.ErrInvalidPacket
-		}
-		if err := decodeFrame(1, data[offset:offset+frame2Len]); err != nil {
-			return 0, err
-		}
-	case 3:
-		if len(data) < 2 {
-			return 0, opuspacket.ErrTooShort
-		}
-		frameCountByte := data[1]
-		vbr := (frameCountByte & 0x80) != 0
-		hasPadding := (frameCountByte & 0x40) != 0
-		m := int(frameCountByte & 0x3F)
-		if m == 0 || m > 48 {
-			return 0, opuspacket.ErrInvalidFrameCount
-		}
-
-		offset := 2
-		padding := 0
-
-		if hasPadding {
-			var err error
-			offset, padding, err = opuspacket.ParseCode3Padding(data, offset)
-			if err != nil {
-				return 0, err
-			}
-			if extsupport.QEXT && !d.ignoreExtensions && toc.Mode != ModeSILK {
-				qextPayloads.collect(data[len(data)-padding:], m, opuspacket.QEXTExtensionID)
-			}
-		}
-
-		if vbr {
-			var frameLens [48]int
-			explicitTotal := 0
-			for i := 0; i < m-1; i++ {
-				frameLen, bytesRead, err := opuspacket.ParseFrameLength(data, offset)
-				if err != nil {
-					return 0, err
-				}
-				offset += bytesRead
-				frameLens[i] = frameLen
-				explicitTotal += frameLen
-			}
-			// opus_packet_parse_impl validates every length before opus_decode
-			// advances any frame state, including the implicit final length.
-			lastFrameLen := len(data) - offset - padding - explicitTotal
-			if lastFrameLen < 0 || lastFrameLen > opuspacket.MaxFrameBytes {
-				return 0, opuspacket.ErrInvalidPacket
-			}
-			frameLens[m-1] = lastFrameLen
-			frameDataOffset := offset
-			for i := range m {
-				frameLen := frameLens[i]
-				if err := decodeFrame(i, data[frameDataOffset:frameDataOffset+frameLen]); err != nil {
-					return 0, err
-				}
-				frameDataOffset += frameLen
-			}
-		} else {
-			frameDataLen := len(data) - offset - padding
-			if frameDataLen < 0 {
-				return 0, opuspacket.ErrInvalidPacket
-			}
-			if frameDataLen%m != 0 {
-				return 0, opuspacket.ErrInvalidPacket
-			}
-			frameLen := frameDataLen / m
-			// libopus opus_packet_parse_impl (src/opus.c): for the implicit CBR
-			// framing the per-frame size (applied to all frames) is not coded, so
-			// it can exceed 1275; reject when last_size = len/count > 1275.
-			if frameLen > opuspacket.MaxFrameBytes {
-				return 0, opuspacket.ErrInvalidPacket
-			}
-			for i := range m {
-				if offset+frameLen > len(data)-padding {
-					return 0, opuspacket.ErrInvalidPacket
-				}
-				if err := decodeFrame(i, data[offset:offset+frameLen]); err != nil {
-					return 0, err
-				}
-				offset += frameLen
-			}
-		}
-	}
-
-	return offsetSamples, nil
+	return nil
 }
 
 // DecodeWithFEC is Decode with opus_decode's decode_fec argument. When fec is

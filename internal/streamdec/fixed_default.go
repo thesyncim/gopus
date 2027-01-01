@@ -6,8 +6,8 @@ import (
 	"github.com/thesyncim/gopus/internal/celt"
 )
 
-func (d *Decoder) decodePublicFloat32(data []byte, pcm []float32) (int, error) {
-	return d.decodeFloat32(data, pcm, true)
+func (d *Decoder) decodePublicFloat32(data []byte, selfDelimited bool, pcm []float32) (int, error) {
+	return d.decodeFramedFloat32(data, selfDelimited, pcm, true)
 }
 
 func (d *Decoder) decodeFECPublicFloat32(data []byte, pcm []float32) (int, error) {
